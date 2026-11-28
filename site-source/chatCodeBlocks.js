@@ -53,24 +53,44 @@ export function segmentChatContent(content, executedBlocks) {
 	return parts.length ? parts : [{ type: 'text', text }];
 }
 
-function codeWidget(doc, index, code) {
-	const wrap = doc.createElement('div');
-	wrap.className = 'gs-exec-block';
+function blockUi(uiState, index) {
+	const cur = uiState && typeof uiState === 'object' ? uiState[index] : null;
+	return { open: !!(cur && cur.open), wrap: !!(cur && cur.wrap) };
+}
+
+function setBlockUi(uiState, index, patch) {
+	if (!uiState || typeof uiState !== 'object') return;
+	uiState[index] = { ...blockUi(uiState, index), ...patch };
+}
+
+function codeWidget(doc, index, code, uiState) {
+	const state = blockUi(uiState, index);
+	const root = doc.createElement('div');
+	root.className = 'gs-exec-block';
+	const bar = doc.createElement('div');
+	bar.className = 'gs-exec-bar';
 	const btn = doc.createElement('button');
 	btn.type = 'button';
 	btn.className = 'gs-exec-toggle';
-	btn.setAttribute('aria-expanded', 'false');
+	btn.setAttribute('aria-expanded', state.open ? 'true' : 'false');
 	const caret = doc.createElement('span');
 	caret.className = 'gs-exec-caret';
 	caret.setAttribute('aria-hidden', 'true');
-	caret.textContent = '▸';
+	caret.textContent = state.open ? '▾' : '▸';
 	const label = doc.createElement('span');
 	label.className = 'gs-exec-label';
 	label.textContent = `Code block ${index} (executed)`;
 	btn.append(caret, label);
+	const wrapBtn = doc.createElement('button');
+	wrapBtn.type = 'button';
+	wrapBtn.className = 'gs-exec-wrap';
+	wrapBtn.setAttribute('aria-pressed', state.wrap ? 'true' : 'false');
+	wrapBtn.title = state.wrap ? 'Unwrap code' : 'Wrap code';
+	wrapBtn.textContent = 'Wrap';
 	const pre = doc.createElement('pre');
 	pre.className = 'gs-exec-code';
-	pre.hidden = true;
+	pre.hidden = !state.open;
+	pre.classList.toggle('gs-exec-wrap-on', state.wrap);
 	pre.textContent = code;
 	btn.addEventListener('click', (event) => {
 		event.preventDefault();
@@ -79,13 +99,26 @@ function codeWidget(doc, index, code) {
 		pre.hidden = !open;
 		btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 		caret.textContent = open ? '▾' : '▸';
+		setBlockUi(uiState, index, { open });
 	});
-	wrap.append(btn, pre);
-	return wrap;
+	wrapBtn.addEventListener('click', (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		const wrap = !pre.classList.contains('gs-exec-wrap-on');
+		pre.classList.toggle('gs-exec-wrap-on', wrap);
+		wrapBtn.setAttribute('aria-pressed', wrap ? 'true' : 'false');
+		wrapBtn.title = wrap ? 'Unwrap code' : 'Wrap code';
+		setBlockUi(uiState, index, { wrap });
+	});
+	bar.append(btn, wrapBtn);
+	root.append(bar, pre);
+	return root;
 }
 
-/** Fill a bubble's text node. Code is assigned with textContent only. */
-export function fillChatBubbleText(textEl, content, executedBlocks) {
+/** Fill a bubble's text node. Code is assigned with textContent only.
+ *  uiState is a mutable map of block index -> { open, wrap } that survives
+ *  chat re-renders when the caller keeps the same object (e.g. on the message). */
+export function fillChatBubbleText(textEl, content, executedBlocks, uiState) {
 	const parts = segmentChatContent(content, executedBlocks);
 	textEl.replaceChildren();
 	const onlyText = parts.length === 1 && parts[0].type === 'text';
@@ -95,7 +128,7 @@ export function fillChatBubbleText(textEl, content, executedBlocks) {
 	}
 	const doc = textEl.ownerDocument;
 	for (const part of parts) {
-		if (part.type === 'code') textEl.appendChild(codeWidget(doc, part.index, part.code));
+		if (part.type === 'code') textEl.appendChild(codeWidget(doc, part.index, part.code, uiState));
 		else if (part.text) textEl.appendChild(doc.createTextNode(part.text));
 	}
 }

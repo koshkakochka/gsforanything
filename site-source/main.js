@@ -1503,7 +1503,9 @@ function renderDomChat() {
 		bubble.className = 'dchat-msg ' + (msg.role === 'user' ? 'user' : 'assistant');
 		const text = document.createElement('div');
 		text.className = 'dchat-msg-text';
-		fillChatBubbleText(text, msg.content, msg.executedBlocks);
+		// Kept on the message so expand/wrap survive the innerHTML rebuild (desktop and the VR menu share this DOM).
+		if (!msg.execBlockUi || typeof msg.execBlockUi !== 'object') msg.execBlockUi = Object.create(null);
+		fillChatBubbleText(text, msg.content, msg.executedBlocks, msg.execBlockUi);
 		bubble.appendChild(text);
 		if (msg.attachments && msg.attachments.length) {
 			const strip = document.createElement('div');
