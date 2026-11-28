@@ -241,6 +241,7 @@ const TOOLS = [
 	{ name: "gs_status", description: "Read whether the GS session is still paired.", inputSchema: { type: "object", properties: {} } },
 	{ name: "gs_prompts", description: "Fetch the GS scene-coding instructions (system prompt). Follow them when writing vr-exec code.", inputSchema: { type: "object", properties: { baseUrl: { type: "string" } } } },
 	{ name: "gs_transcript", description: "Read chat events after a cursor. Pass waitFor=user to block until the person in GS speaks.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string" }, timeoutMs: { type: "number" } } } },
+	{ name: "gs_wait", description: "Long-poll for new chat events. waitFor=user blocks until the person in GS speaks; waitFor=system waits for a code-error note. Call again with the returned cursor when timedOut is true.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string", description: "user, assistant, system, or any" }, timeoutMs: { type: "number" } } } },
 	{ name: "gs_reply", description: "Post an assistant reply. Include ```vr-exec javascript to change the 3D scene. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" } }, required: ["text"] } },
 	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" } }, required: ["text"] } },
 	{ name: "gs_scene", description: "Read the latest scene snapshot: object names and positions, recent vr-exec code, and a short chat tail.", inputSchema: { type: "object", properties: {} } },
@@ -260,33 +261,56 @@ async function callTool(name, args = {}) {
 }
 
 function mcpWrite(obj) {
-	const json = JSON.stringify(obj);
-	const header = `Content-Length: ${Buffer.byteLength(json)}\r\n\r\n`;
-	process.stdout.write(header + json);
+	// MCP stdio is one JSON-RPC message per line. No Content-Length header.
+	process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+// Pull complete messages out of a stdin buffer. Newline-delimited JSON is the
+// normal path. A Content-Length header (LSP-style) is accepted so an older
+// client still gets a reply.
+function takeMcpMessages(buffer) {
+	const messages = [];
+	let rest = buffer;
+	while (rest.length) {
+		let skip = 0;
+		while (skip < rest.length && (rest[skip] === 0x20 || rest[skip] === 0x09 || rest[skip] === 0x0d || rest[skip] === 0x0a)) skip += 1;
+		if (skip) rest = rest.subarray(skip);
+		if (!rest.length) break;
+		const peek = rest.subarray(0, Math.min(rest.length, 24)).toString("utf8");
+		if (/^content-length:/i.test(peek)) {
+			const headerEnd = rest.indexOf("\r\n\r\n");
+			if (headerEnd < 0) break;
+			const header = rest.subarray(0, headerEnd).toString("utf8");
+			const match = /Content-Length:\s*(\d+)/i.exec(header);
+			if (!match) {
+				rest = rest.subarray(headerEnd + 4);
+				continue;
+			}
+			const length = Number(match[1]);
+			const start = headerEnd + 4;
+			if (rest.length < start + length) break;
+			const body = rest.subarray(start, start + length).toString("utf8");
+			rest = rest.subarray(start + length);
+			try { messages.push(JSON.parse(body)); } catch { /* ignore a bad frame */ }
+			continue;
+		}
+		const nl = rest.indexOf(0x0a);
+		if (nl < 0) break;
+		const line = rest.subarray(0, nl).toString("utf8").replace(/\r$/, "").trim();
+		rest = rest.subarray(nl + 1);
+		if (!line) continue;
+		try { messages.push(JSON.parse(line)); } catch { /* ignore a non-JSON line */ }
+	}
+	return { messages, rest };
 }
 
 async function runMcp() {
 	let buffer = Buffer.alloc(0);
 	process.stdin.on("data", (chunk) => {
 		buffer = Buffer.concat([buffer, chunk]);
-		while (true) {
-			const headerEnd = buffer.indexOf("\r\n\r\n");
-			if (headerEnd < 0) return;
-			const header = buffer.slice(0, headerEnd).toString("utf8");
-			const match = /Content-Length:\s*(\d+)/i.exec(header);
-			if (!match) {
-				buffer = buffer.slice(headerEnd + 4);
-				continue;
-			}
-			const length = Number(match[1]);
-			const start = headerEnd + 4;
-			if (buffer.length < start + length) return;
-			const body = buffer.slice(start, start + length).toString("utf8");
-			buffer = buffer.slice(start + length);
-			let msg;
-			try { msg = JSON.parse(body); } catch { continue; }
-			void handleMcp(msg);
-		}
+		const parsed = takeMcpMessages(buffer);
+		buffer = Buffer.from(parsed.rest);
+		for (const msg of parsed.messages) void handleMcp(msg);
 	});
 }
 

@@ -122,7 +122,9 @@ Each command prints JSON. `timedOut: true` means you should call `wait` again. L
 
 ## MCP tools
 
-`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_reply`, `gs_send`, `gs_scene`, `gs_disconnect`.
+`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_scene`, `gs_disconnect`.
+
+The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`.
 
 ## HTTP (if you cannot run the script)
 

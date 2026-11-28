@@ -270,3 +270,42 @@ test('CLI pairs, replies, and reads the scene', async () => {
 	assert.equal(scene.scene.objects[0].name, 'box');
 	server.close();
 });
+
+test('MCP stdio answers initialize and tools/list as newline-delimited JSON', async () => {
+	const child = spawn(process.execPath, [script, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
+	const messages = [];
+	let raw = '';
+	child.stdout.on('data', (chunk) => {
+		raw += chunk.toString('utf8');
+		let nl;
+		let buf = raw;
+		messages.length = 0;
+		while ((nl = buf.indexOf('\n')) >= 0) {
+			const line = buf.slice(0, nl).trim();
+			buf = buf.slice(nl + 1);
+			if (!line) continue;
+			assert.equal(line.startsWith('Content-Length:'), false, line.slice(0, 40));
+			messages.push(JSON.parse(line));
+		}
+	});
+	const send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
+	send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } });
+	send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+	send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+	const ping = { jsonrpc: '2.0', id: 3, method: 'ping' };
+	const framed = JSON.stringify(ping);
+	child.stdin.write(`Content-Length: ${Buffer.byteLength(framed)}\r\n\r\n${framed}`);
+	const deadline = Date.now() + 5000;
+	while (Date.now() < deadline && messages.filter((m) => m.id === 1 || m.id === 2 || m.id === 3).length < 3) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	child.kill();
+	const init = messages.find((m) => m.id === 1);
+	const listed = messages.find((m) => m.id === 2);
+	const pong = messages.find((m) => m.id === 3);
+	assert.equal(init?.result?.serverInfo?.name, 'gsforanything');
+	assert.equal(init?.result?.protocolVersion, '2024-11-05');
+	const names = (listed?.result?.tools || []).map((t) => t.name);
+	for (const name of ['gs_pair', 'gs_wait', 'gs_reply', 'gs_scene']) assert.ok(names.includes(name), names.join(','));
+	assert.deepEqual(pong?.result, {});
+});
