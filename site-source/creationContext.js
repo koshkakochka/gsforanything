@@ -13,7 +13,11 @@
  * history (also drawn on the VR chat panel), sent to the AI as context for
  * the next message, and can be browsed / downloaded in the "Creation
  * context" viewer (📜 button next to the chat attach buttons).
- *
+ */
+
+import { executedBlocksFromRaw } from './chatCodeBlocks.js';
+
+/**
  * Storage (same on Vercel and Cloudflare):
  *   scene.creationContext = {
  *     format: 'gs-creation-context', version: 1,
@@ -245,12 +249,27 @@ export function recordUserTurn({ text, attachments = [], backend, model } = {}) 
 }
 
 /** The AI reply: raw text (with vr-exec blocks) for the API, cleaned text for display. */
-export function recordAssistantTurn({ raw, display, backend, model, codeBlockCount = 0, error = false } = {}) {
+export function recordAssistantTurn({ raw, display, backend, model, codeBlockCount = 0, executedBlocks, error = false } = {}) {
+	const blocks = Array.isArray(executedBlocks) ? executedBlocks.map(c => String(c)) : null;
 	chatLog.push({
 		id: uid(), role: 'assistant', kind: error ? 'error' : 'message', ts: nowIso(),
 		raw: String(raw ?? ''), display: String(display ?? raw ?? ''),
-		backend: backend || null, model: model || null, codeBlocks: codeBlockCount
+		backend: backend || null, model: model || null,
+		codeBlocks: codeBlockCount || (blocks ? blocks.length : 0),
+		...(blocks && blocks.length ? { executedBlocks: blocks } : {})
 	});
+}
+
+/** After auto-fix, the dropdown should show the code that actually ran. */
+export function reviseLastAssistantBlocks(executedBlocks) {
+	if (!Array.isArray(executedBlocks)) return;
+	for (let i = chatLog.length - 1; i >= 0; i--) {
+		const entry = chatLog[i];
+		if (entry.role !== 'assistant' || entry.kind === 'note') continue;
+		entry.executedBlocks = executedBlocks.map(c => String(c));
+		entry.codeBlocks = entry.executedBlocks.length;
+		return;
+	}
 }
 
 /** Display-only notes (auto-fix progress etc.); never sent to the AI. */
@@ -329,6 +348,12 @@ function buildPayload({ sceneName, includeFileContents = true, purpose = 'save' 
 				o.truncated = true;
 			}
 		}
+		if (Array.isArray(o.executedBlocks)) {
+			o.executedBlocks = o.executedBlocks.map(c => {
+				const s = String(c ?? '');
+				return s.length > LIMITS.messageChars ? capText(s, LIMITS.messageChars).text : s;
+			});
+		}
 		return o;
 	});
 	if (chatLog.length > LIMITS.maxChatEntries) notes.push(`Only the newest ${LIMITS.maxChatEntries} of ${chatLog.length} chat entries were kept.`);
@@ -386,8 +411,17 @@ function shrinkPayload(p, step) {
 		}
 		case 5: {
 			let n = 0;
-			for (const e of p.chat) for (const k of ['raw', 'text', 'display']) {
-				if (typeof e[k] === 'string' && e[k].length > 20_000) { e[k] = capText(e[k], 20_000).text; e.truncated = true; n++; }
+			for (const e of p.chat) {
+				for (const k of ['raw', 'text', 'display']) {
+					if (typeof e[k] === 'string' && e[k].length > 20_000) { e[k] = capText(e[k], 20_000).text; e.truncated = true; n++; }
+				}
+				if (Array.isArray(e.executedBlocks)) {
+					e.executedBlocks = e.executedBlocks.map(c => {
+						const s = String(c ?? '');
+						if (s.length > 20_000) { n++; return capText(s, 20_000).text; }
+						return s;
+					});
+				}
 			}
 			if (n) p.notes.push(`${n} long chat message(s) truncated to 20,000 characters to fit the size limit.`);
 			return n > 0;
@@ -604,7 +638,18 @@ export function historyToMessages(payload, { sceneName } = {}) {
 			const names = (e.attachments || []).map(fid => (payload.files || []).find(f => f.id === fid)?.name).filter(Boolean);
 			display.push({ role: 'user', content: (e.text || '') + (names.length ? `\n\n📎 ${names.join(', ')}` : ''), history: true, ts: e.ts });
 		} else {
-			display.push({ role: 'assistant', content: e.display || e.raw || '', history: true, ts: e.ts, ...(e.kind === 'note' ? { note: true } : {}) });
+			const fromLog = Array.isArray(e.executedBlocks) && e.executedBlocks.length
+				? e.executedBlocks.map(c => String(c))
+				: null;
+			const executedBlocks = fromLog || executedBlocksFromRaw(e.raw);
+			display.push({
+				role: 'assistant',
+				content: e.display || e.raw || '',
+				history: true,
+				ts: e.ts,
+				...(e.kind === 'note' ? { note: true } : {}),
+				...(executedBlocks ? { executedBlocks } : {})
+			});
 		}
 	}
 	return { api, display, omitted };

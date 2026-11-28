@@ -47,6 +47,7 @@ import * as gsCamPipeline from './passthroughTexture.js';
 import './p5Import.js';
 import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
+import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
 
 // ============================================================================
 // Configuration
@@ -1502,7 +1503,7 @@ function renderDomChat() {
 		bubble.className = 'dchat-msg ' + (msg.role === 'user' ? 'user' : 'assistant');
 		const text = document.createElement('div');
 		text.className = 'dchat-msg-text';
-		text.textContent = msg.content;
+		fillChatBubbleText(text, msg.content, msg.executedBlocks);
 		bubble.appendChild(text);
 		if (msg.attachments && msg.attachments.length) {
 			const strip = document.createElement('div');
@@ -4904,12 +4905,7 @@ setupXRControllers();
  * Returns display text (with code blocks replaced by markers) and the code blocks.
  */
 function parseVrExecBlocks(text) {
-	const codeBlocks = [];
-	const displayText = text.replace(/```vr-exec\n([\s\S]*?)```/g, (match, code) => {
-		codeBlocks.push(code.trim());
-		return `[Executed code block ${codeBlocks.length}]`;
-	});
-	return { displayText: displayText.trim(), codeBlocks };
+	return extractVrExecBlocks(text);
 }
 
 /**
@@ -6020,15 +6016,21 @@ function textForAgent(userMessage, userContent, attachments) {
 async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	if (turnEpoch !== sceneEpoch) return;
 	const { displayText, codeBlocks } = parseVrExecBlocks(rawText);
+	const shownBlocks = codeBlocks.slice();
 
 	messages.push({ role: 'assistant', content: rawText });
-	displayMessages.push({ role: 'assistant', content: displayText });
-	GSContext.recordAssistantTurn({ raw: rawText, display: displayText, backend: turnBackend, model: turnModel, codeBlockCount: codeBlocks.length });
+	const replyBubble = { role: 'assistant', content: displayText, executedBlocks: shownBlocks };
+	displayMessages.push(replyBubble);
+	GSContext.recordAssistantTurn({
+		raw: rawText, display: displayText, backend: turnBackend, model: turnModel,
+		codeBlockCount: codeBlocks.length, executedBlocks: shownBlocks
+	});
 
 	if (codeBlocks.length > 0) {
 		let execCount = 0;
 		let fixCount = 0;
-		for (const code of codeBlocks) {
+		for (let i = 0; i < codeBlocks.length; i++) {
+			const code = codeBlocks[i];
 			if (turnEpoch !== sceneEpoch) return;
 			const blockKey = sessionBlockKey(executedCodeBlocks.length);
 			try {
@@ -6047,6 +6049,9 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 				if (turnEpoch !== sceneEpoch) return;
 				if (fix.success) {
 					executedCodeBlocks.push(fix.code);
+					shownBlocks[i] = fix.code;
+					replyBubble.executedBlocks = shownBlocks.slice();
+					GSContext.reviseLastAssistantBlocks(shownBlocks);
 					execCount++;
 					fixCount++;
 					displayMessages.push({
@@ -6305,7 +6310,7 @@ GSMerge.initCommunityMerge({
 	},
 	recordMerge: (info) => {
 		GSContext.recordUserTurn({ text: info.userText, backend: selectedBackend, model: getActiveModelDisplayName() });
-		GSContext.recordAssistantTurn({ raw: info.raw, display: info.display, backend: selectedBackend, model: getActiveModelDisplayName() });
+		GSContext.recordAssistantTurn({ raw: info.raw, display: info.display, backend: selectedBackend, model: getActiveModelDisplayName(), executedBlocks: info.executedBlocks });
 		GSContext.recordMerge(info);
 	},
 	updateStatus: (t, c) => updateStatus(t, c)

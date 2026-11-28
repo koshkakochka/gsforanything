@@ -35,6 +35,7 @@
           "site-source/controllerBindings.js",
           "site-source/chatPrompt.js",
           "site-source/agentLink.js",
+          "site-source/chatCodeBlocks.js",
           "site-source/originGizmo.js",
           "site-source/sceneFit.js",
           "site-source/gsDialog.js",

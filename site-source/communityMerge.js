@@ -529,11 +529,12 @@ export async function runMerge({ a, b, prompt = '', picks = {}, onStatus = () =>
 	const assistantApi = `${raw}\n\n[GS note: "// @gs-keep" lines and __GS_ASSET_*__ tokens above were expanded to the original code and data when the scene loaded; the running scene has the real code. To change it, write new vr-exec blocks that modify the existing objects by name.]`;
 	host.appendChat?.(
 		[{ role: 'user', content: userApi }, { role: 'assistant', content: assistantApi }],
-		[{ role: 'user', content: userDisplay }, { role: 'assistant', content: `${displayText.trim()}\n\n${summaryNote}`.trim() }]
+		[{ role: 'user', content: userDisplay }, { role: 'assistant', content: `${displayText.trim()}\n\n${summaryNote}`.trim(), executedBlocks: expanded.blocks }]
 	);
 	host.recordMerge?.({
 		parents, prompt: prompt.trim(), picks, resultName: name,
 		userText: userDisplay, raw: assistantApi, display: `${displayText.trim()}\n\n${summaryNote}`.trim(),
+		executedBlocks: expanded.blocks,
 		stats: { ...req.stats, kept: expanded.kept, restoredAssets: [...new Set(expanded.restored)] }
 	});
 	host.updateStatus?.(`Merged "${sa.name}" + "${sb.name}"`, 'connected');
