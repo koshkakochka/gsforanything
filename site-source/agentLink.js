@@ -261,6 +261,8 @@ export function createAgentLink(hooks) {
 		persist();
 		render();
 		startPoll();
+		const initial = hooks.getSceneState?.({ loaded: true });
+		if (initial?.codeBlocks?.length) request("PUT", "/scene", initial).catch(() => {});
 		if (data.warning) hooks.onStatus?.(data.warning);
 		return data;
 	}
@@ -449,6 +451,13 @@ export function createAgentLink(hooks) {
 				if (!state) return;
 				request("PUT", "/scene", state).catch(() => {});
 			}, 800);
+		},
+		publishSceneLoaded() {
+			if (!session) return;
+			clearTimeout(this._sceneTimer);
+			const state = hooks.getSceneState?.({ loaded: true });
+			if (!state) return;
+			request("PUT", "/scene", state).catch((err) => hooks.onStatus?.(err.message));
 		},
 		resume,
 		render,

@@ -48,6 +48,7 @@ import './p5Import.js';
 import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
+import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 
 // ============================================================================
 // Configuration
@@ -3021,6 +3022,7 @@ async function clearSceneContent() {
 
 	setActiveScene(null);
 	recenterOrbitPivot();
+	agentLink?.publishSceneLoaded?.();
 	updateStatus('Scene cleared', 'connected');
 }
 
@@ -3230,6 +3232,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 			: (typeof data.thumbnail === 'string' ? data.thumbnail : (data.thumbUrl || '')),
 		codeBlocks: data.codeBlocks,
 		createdAt: data.createdAt || new Date().toISOString(),
+		loadedFrom: source,
 		...(Array.isArray(data.mergedFrom) ? { mergedFrom: data.mergedFrom } : {}),
 		...extra
 	};
@@ -3242,6 +3245,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	customControls.setPendingSceneValues(null);
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
+	agentLink?.publishSceneLoaded?.();
 	GSContext.restoreFromScene(data, { key, source }).catch(err => console.warn('creation context restore failed:', err));
 	return { sc, hdriApplied };
 }
@@ -7989,8 +7993,35 @@ function buildGsSettingsNote() {
 	return lines.join('\n');
 }
 
-// Adds the settings note to the newest user message of an outgoing request
-// (only the copy that is sent; the stored chat history stays clean).
+function currentSceneSource() {
+	const sc = activeScene;
+	const codeBlocks = [...(sc?.codeBlocks || []), ...executedCodeBlocks].map(c => String(c));
+	let source = 'session';
+	if (!sc && codeBlocks.length === 0) source = 'blank';
+	else if (sc?.communityId) source = 'community';
+	else if (sc?.loadedFrom) source = sc.loadedFrom;
+	else if (sc) source = 'scene';
+	return {
+		name: sc?.name || '',
+		source,
+		communityId: sc?.communityId || '',
+		codeBlocks,
+	};
+}
+
+function sceneSourceNoteFor(userText) {
+	const userLen = typeof userText === 'string' ? userText.length : 2000;
+	const maxChars = selectedBackend === 'agent' ? Math.max(4000, 40000 - userLen) : 80000;
+	try {
+		return formatSceneSourceNote(currentSceneSource(), { maxChars });
+	} catch (e) {
+		console.error('scene source note failed:', e);
+		return '';
+	}
+}
+
+// Adds the settings note and the Code-tab source to the newest user message
+// of an outgoing request (only the copy that is sent; the stored chat stays clean).
 function withGsSettingsNote(outgoing) {
 	let note;
 	try { note = buildGsSettingsNote(); } catch (e) { console.error('settings note failed:', e); return outgoing; }
@@ -7998,10 +8029,12 @@ function withGsSettingsNote(outgoing) {
 		const m = outgoing[i];
 		if (m.role !== 'user') continue;
 		const copy = { ...m };
+		const sceneNote = sceneSourceNoteFor(typeof copy.content === 'string' ? copy.content : '');
+		const prefix = sceneNote ? `${note}\n\n${sceneNote}` : note;
 		if (typeof copy.content === 'string') {
-			copy.content = `${note}\n\n${copy.content}`;
+			copy.content = `${prefix}\n\n${copy.content}`;
 		} else if (Array.isArray(copy.content)) {
-			copy.content = [{ type: 'text', text: note }, ...copy.content];
+			copy.content = [{ type: 'text', text: prefix }, ...copy.content];
 		}
 		const out = outgoing.slice();
 		out[i] = copy;
@@ -8469,7 +8502,7 @@ desktopOllamaModelSelect?.addEventListener('change', () => {
 });
 
 let agentSceneRevision = 0;
-function collectAgentSceneState() {
+function collectAgentSceneState({ loaded = false } = {}) {
 	const objects = [];
 	const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 	if (scene && typeof scene.traverse === 'function') {
@@ -8486,7 +8519,8 @@ function collectAgentSceneState() {
 			});
 		});
 	}
-	const blocks = [...(activeScene?.codeBlocks || []), ...executedCodeBlocks].slice(-20).map(c => String(c).slice(0, 6000));
+	const source = currentSceneSource();
+	const fitted = fitSceneCodeBlocks(source.codeBlocks);
 	const chatTail = displayMessages.slice(-8).map(m => ({
 		role: m.role === 'user' ? 'user' : 'assistant',
 		text: String(m.content || '').slice(0, 400)
@@ -8494,9 +8528,15 @@ function collectAgentSceneState() {
 	agentSceneRevision += 1;
 	return {
 		revision: agentSceneRevision,
-		summary: `${objects.length} scene objects, ${blocks.length} code blocks`,
+		summary: `${objects.length} scene objects, ${fitted.totalBlocks} code blocks`,
+		name: source.name,
+		source: source.source,
+		communityId: source.communityId,
+		loaded: !!loaded,
+		truncated: fitted.truncated,
+		omittedBlocks: fitted.omittedBlocks,
 		objects,
-		codeBlocks: blocks,
+		codeBlocks: fitted.codeBlocks,
 		chatTail
 	};
 }
@@ -8542,7 +8582,7 @@ agentLink = createAgentLink({
 		displayMessages.push({ role: 'assistant', content: '[Earlier external-agent messages were trimmed on the server.]' });
 		renderDomChat();
 	},
-	getSceneState: () => collectAgentSceneState()
+	getSceneState: (opts) => collectAgentSceneState(opts || {})
 });
 agentLink.resume();
 

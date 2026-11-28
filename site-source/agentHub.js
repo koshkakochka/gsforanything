@@ -12,6 +12,8 @@
 // persists each snapshot. Waiters and SSE subscribers are process-local and
 // are never written to storage.
 
+import { fitSceneCodeBlocks } from "./sceneSource.js";
+
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const AGENT_LIMITS = {
@@ -106,14 +108,28 @@ function sanitizeScene(input, now) {
 		type: typeof o?.type === "string" ? o.type.slice(0, 60) : "",
 		position: Array.isArray(o?.position) ? o.position.slice(0, 3).map((n) => (Number.isFinite(Number(n)) ? Number(n) : 0)) : undefined,
 	})) : [];
-	const codeBlocks = Array.isArray(input.codeBlocks)
-		? input.codeBlocks.slice(0, 30).map((c) => String(c).slice(0, 8000))
-		: [];
+	const fitted = fitSceneCodeBlocks(Array.isArray(input.codeBlocks) ? input.codeBlocks : []);
+	const name = stripControls(input.name, 120);
+	const source = ["community", "file", "scene", "session", "blank"].includes(input.source) ? input.source : "";
+	const communityId = typeof input.communityId === "string" ? input.communityId.slice(0, 80) : "";
 	const chatTail = Array.isArray(input.chatTail) ? input.chatTail.slice(-12).map((m) => ({
 		role: m?.role === "user" ? "user" : "assistant",
 		text: typeof m?.text === "string" ? m.text.slice(0, 500) : "",
 	})) : [];
-	const scene = { revision, summary, objects, codeBlocks, chatTail, updatedAt: now };
+	const scene = {
+		revision,
+		summary,
+		name,
+		source,
+		communityId,
+		loaded: input.loaded === true,
+		truncated: !!(fitted.truncated || input.truncated),
+		omittedBlocks: fitted.omittedBlocks,
+		objects,
+		codeBlocks: fitted.codeBlocks,
+		chatTail,
+		updatedAt: now,
+	};
 	if (JSON.stringify(scene).length > AGENT_LIMITS.maxSceneChars) {
 		return { error: "Scene state is too large" };
 	}
@@ -125,9 +141,24 @@ function publicSceneStub(scene) {
 	return {
 		revision: scene.revision,
 		summary: scene.summary,
+		name: scene.name || "",
+		source: scene.source || "",
+		loaded: !!scene.loaded,
 		updatedAt: scene.updatedAt,
 		objectCount: Array.isArray(scene.objects) ? scene.objects.length : 0,
 		codeBlockCount: Array.isArray(scene.codeBlocks) ? scene.codeBlocks.length : 0,
+		truncated: !!scene.truncated,
+		omittedBlocks: scene.omittedBlocks || 0,
+	};
+}
+
+function sceneEventBody(scene) {
+	const stub = publicSceneStub(scene);
+	if (!scene?.loaded) return stub;
+	return {
+		...stub,
+		communityId: scene.communityId || undefined,
+		codeBlocks: scene.codeBlocks || [],
 	};
 }
 
@@ -655,7 +686,7 @@ export function createAgentHub(options = {}) {
 		const session = found.session;
 		session.scene = cleaned.scene;
 		session.lastActivity = now();
-		pushEvent(session, { type: "scene", scene: publicSceneStub(cleaned.scene) });
+		pushEvent(session, { type: "scene", scene: sceneEventBody(cleaned.scene) });
 		mutate();
 		notify(session);
 		return { ok: true, cursor: session.cursor, scene: publicSceneStub(cleaned.scene) };

@@ -623,7 +623,7 @@ export function historyToMessages(payload, { sceneName } = {}) {
 	}
 	if (api[0] && api[0].role === 'assistant') api.unshift({ role: 'user', content: '' });
 	const lines = [
-		`[GS creation history: the messages below are the original chat that created the loaded scene "${sceneName || payload.scene?.name || 'Untitled'}"${payload.savedAt ? `, saved ${payload.savedAt}` : ''}. Its code is already running in the scene. Treat this as background so you can continue the work; vr-exec blocks in it already ran and should not be repeated unless asked.]`
+		`[GS creation history: the messages below are the original chat that created the loaded scene "${sceneName || payload.scene?.name || 'Untitled'}"${payload.savedAt ? `, saved ${payload.savedAt}` : ''}. Its code is already running in the scene. Treat this as background so you can continue the work; vr-exec blocks in it already ran and should not be repeated unless asked. The code that is running now is also sent with each new message under [GS current scene source] and matches the Code tab. Build on that. Do not treat the scene as blank because this history is from when the scene was first made.]`
 	];
 	const sl = settingsLines(payload.settings);
 	if (sl.length) lines.push(`Original editor settings: ${sl.join('; ')}.`);

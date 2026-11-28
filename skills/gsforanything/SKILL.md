@@ -82,8 +82,8 @@ The token is stored in `~/.gsforanything/agent-session.json` (mode 0600). Overri
 ## Loop
 
 1. `gs_prompts` (or `GET {base}/api/prompts`). Follow `systemPrompt`. Scene code is JavaScript in a `vr-exec` fence. Obey the editor-settings note that GS prefixes onto the user's text.
-2. `gs_scene` before you change the scene. It lists object names, positions, recent code blocks, and a short chat tail.
-3. `gs_transcript` / `gs_wait` with `waitFor: "user"` for the next thing they say. Also watch `role: "system"` messages: those are code errors. Reply with one fixed `vr-exec` block.
+2. `gs_scene` before you change anything. Its `codeBlocks` are the code running now, the same blocks as the Code tab. When a community scene (or a file) is loaded, a `scene` event arrives with `loaded: true` and those `codeBlocks`. That is the source of truth for this session. Build on it. Do not treat the project as blank because the chat history is from when the scene was first made, or because this chat has no earlier messages.
+3. `gs_transcript` / `gs_wait` with `waitFor: "user"` for the next thing they say. A `scene` event in that stream means the Code tab changed; if `loaded` is true, use its `codeBlocks` (or call `gs_scene` again). Also watch `role: "system"` messages: those are code errors. Reply with one fixed `vr-exec` block.
 4. `gs_reply` with the answer. Example:
 
 ````
