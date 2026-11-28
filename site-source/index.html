@@ -858,6 +858,29 @@
 		}
 		#desktop-ollama-model-select option { background: #1f2030; color: #fff; }
 
+		#desktop-agent-row {
+			display: flex; flex-direction: column; gap: 6px;
+			padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+			flex-shrink: 0; min-width: 0;
+		}
+		#desktop-agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+		#desktop-agent-status { font-size: 12px; color: rgba(255, 255, 255, 0.86); flex: 1 1 auto; min-width: 0; }
+		#desktop-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+		#desktop-agent-actions button {
+			background: rgba(255, 255, 255, 0.1); color: #fff;
+			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.35));
+			border-radius: 6px; font-size: 12px; padding: 4px 8px; cursor: pointer;
+		}
+		#desktop-agent-code {
+			font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+			font-size: 20px; letter-spacing: 0.14em; font-weight: 700; text-align: center;
+			color: #fff; background: rgba(0, 0, 0, 0.28); border-radius: 8px; padding: 8px 10px;
+			user-select: text;
+		}
+		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		html.gs-phone #desktop-agent-actions button { min-height: 44px; padding: 0 12px; }
+		html.gs-phone #desktop-agent-row { padding: 6px 12px; }
+
 		#dchat-nav-type {
 			background: rgba(255, 255, 255, 0.08); color: #fff;
 			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.5)); border-radius: 6px;
@@ -3023,6 +3046,7 @@
 		html.gs-kb-chat #dchat-community-subtabs,
 		html.gs-kb-chat #desktop-model-row,
 		html.gs-kb-chat #desktop-ollama-model-row,
+		html.gs-kb-chat #desktop-agent-row,
 		html.gs-kb-chat #desktop-chat-tools-row,
 		html.gs-kb-chat #dchat-code-hint,
 		html.gs-kb-chat .dchat-theme-remember,
@@ -3341,6 +3365,19 @@
 				<div id="desktop-ollama-model-row" style="display:none;">
 					<label for="desktop-ollama-model-select">Local model:</label>
 					<select id="desktop-ollama-model-select"></select>
+				</div>
+				<div id="desktop-agent-row">
+					<div id="desktop-agent-head">
+						<span id="desktop-agent-status">External agent: not connected</span>
+						<span id="desktop-agent-actions">
+							<button type="button" id="desktop-agent-connect">Pair an agent</button>
+							<button type="button" id="desktop-agent-copy" hidden>Copy code</button>
+							<button type="button" id="desktop-agent-new" hidden>New code</button>
+							<button type="button" id="desktop-agent-disconnect" hidden>Disconnect</button>
+						</span>
+					</div>
+					<div id="desktop-agent-code" hidden></div>
+					<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 				</div>
 				<div id="desktop-chat-messages"></div>
 				<!-- Live camera preview (📷, photoCapture.js): between the bubbles and the button row. -->

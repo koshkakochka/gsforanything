@@ -1,0 +1,272 @@
+// External-agent session API. No browser and no Cloudflare deploy.
+//   node test-harness/agent-session/test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createAgentHub } from '../../site-source/agentHub.js';
+import { handleAgentHttp, serveAgentHttp } from '../../site-source/agentApi.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const script = path.join(root, 'skills/gsforanything/scripts/gs-agent.mjs');
+
+function req(method, urlPath, { token, body, origin = 'https://gs.test' } = {}) {
+	const url = new URL(urlPath, origin);
+	return {
+		method,
+		path: url.pathname,
+		origin,
+		searchParams: url.searchParams,
+		headers: token ? { authorization: `Bearer ${token}` } : {},
+		body: body === undefined ? {} : body,
+		signal: new AbortController().signal,
+		ip: '203.0.113.5',
+	};
+}
+
+async function listen(hub) {
+	const server = http.createServer((rq, rs) => {
+		serveAgentHttp(hub, rq, rs).catch((err) => {
+			rs.writeHead(500, { 'content-type': 'application/json' });
+			rs.end(JSON.stringify({ error: err.message }));
+		});
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address();
+	return { server, base: `http://127.0.0.1:${port}` };
+}
+
+test('pairing, transcript, scene, and auth', async () => {
+	const hub = createAgentHub({ storeLabel: 'memory' });
+	const created = await handleAgentHttp(hub, req('POST', '/api/agent/sessions'));
+	assert.equal(created.status, 200);
+	assert.match(created.body.pairingCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+	assert.equal(created.body.browserToken.length, 64);
+	const browser = created.body.browserToken;
+	const id = created.body.sessionId;
+
+	const stranger = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}`));
+	assert.equal(stranger.status, 401);
+
+	const paired = await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.body.pairingCode.toLowerCase(), agentName: 'Claude Code' },
+	}));
+	assert.equal(paired.status, 200);
+	assert.equal(paired.body.agentName, 'Claude Code');
+	const agent = paired.body.agentToken;
+
+	const again = await handleAgentHttp(hub, req('POST', '/api/agent/pair', { body: { pairingCode: created.body.pairingCode } }));
+	assert.equal(again.status, 404);
+
+	const user = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'add a red box', clientId: 'c1' },
+	}));
+	assert.equal(user.body.message.source, 'browser');
+	const dup = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'add a red box', clientId: 'c1' },
+	}));
+	assert.equal(dup.body.duplicate, true);
+	assert.equal(dup.body.message.id, user.body.message.id);
+
+	const reply = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: agent,
+		body: { role: 'assistant', text: '```vr-exec\nscene.add(box);\n```' },
+	}));
+	assert.equal(reply.body.message.source, 'agent');
+
+	const events = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=0`, { token: agent }));
+	assert.equal(events.body.events.filter((ev) => ev.type === 'message').length, 2);
+
+	const sceneDenied = await handleAgentHttp(hub, req('PUT', `/api/agent/sessions/${id}/scene`, {
+		token: agent,
+		body: { summary: 'nope' },
+	}));
+	assert.equal(sceneDenied.status, 403);
+	const scene = await handleAgentHttp(hub, req('PUT', `/api/agent/sessions/${id}/scene`, {
+		token: browser,
+		body: { revision: 3, summary: '1 mesh', objects: [{ name: 'box', type: 'Mesh', position: [0, 1, -2] }], codeBlocks: ['scene.add(box)'] },
+	}));
+	assert.equal(scene.status, 200);
+	const read = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/scene`, { token: agent }));
+	assert.equal(read.body.scene.objects[0].name, 'box');
+
+	const ended = await handleAgentHttp(hub, req('DELETE', `/api/agent/sessions/${id}`, { token: agent }));
+	assert.equal(ended.status, 403);
+	const gone = await handleAgentHttp(hub, req('DELETE', `/api/agent/sessions/${id}`, { token: browser }));
+	assert.equal(gone.body.deleted, true);
+});
+
+test('long-poll returns a message posted while waiting', async () => {
+	const hub = createAgentHub();
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const paired = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.pairingCode, agentName: 'Grok Build' },
+	}))).body;
+	const pending = handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}/events?after=0&waitMs=2000&waitFor=user`, {
+		token: paired.agentToken,
+	}));
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'hello from the headset' },
+	}));
+	const got = await pending;
+	assert.equal(got.body.timedOut, false);
+	assert.equal(got.body.events.at(-1).message.text, 'hello from the headset');
+});
+
+test('reply can wait for the next user line', async () => {
+	const hub = createAgentHub();
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const paired = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.pairingCode },
+	}))).body;
+	const pending = handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'assistant', text: 'done', waitFor: 'user', waitMs: 2000 },
+	}));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'thanks' },
+	}));
+	const got = await pending;
+	assert.equal(got.body.timedOut, false);
+	assert.equal(got.body.events[0].message.text, 'thanks');
+});
+
+test('expired pairing code and create rate limit', async () => {
+	let now = 1_000_000;
+	const hub = createAgentHub({
+		now: () => now,
+		limits: { pairingTtlMs: 1000, createPerIp: 2, createWindowMs: 60_000 },
+	});
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	now += 5000;
+	const late = await handleAgentHttp(hub, req('POST', '/api/agent/pair', { body: { pairingCode: created.pairingCode } }));
+	assert.equal(late.status, 404);
+
+	const fresh = createAgentHub({ limits: { createPerIp: 1, createWindowMs: 60_000 } });
+	assert.equal((await handleAgentHttp(fresh, req('POST', '/api/agent/sessions'))).status, 200);
+	assert.equal((await handleAgentHttp(fresh, req('POST', '/api/agent/sessions'))).status, 429);
+});
+
+test('discovery and oversized message', async () => {
+	const hub = createAgentHub();
+	const info = await handleAgentHttp(hub, req('GET', '/api/agent'));
+	assert.equal(info.body.name, 'gsforanything agent session');
+	assert.ok(info.body.routes.some((r) => r.path === '/api/agent/pair'));
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	await handleAgentHttp(hub, req('POST', '/api/agent/pair', { body: { pairingCode: created.pairingCode } }));
+	const huge = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'x'.repeat(60_000) },
+	}));
+	assert.equal(huge.status, 413);
+});
+
+test('worker routes /api/agent to the Durable Object when bound, else memory', async () => {
+	const worker = (await import('../../worker/index.js')).default;
+	const memory = await worker.fetch(new Request('https://gs.example/api/agent/sessions', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}',
+	}), {});
+	const memoryBody = await memory.json();
+	assert.equal(memory.status, 200);
+	assert.ok(memoryBody.warning);
+	assert.match(memoryBody.pairingCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+	let forwarded = '';
+	const env = {
+		AGENT_HUB: {
+			idFromName(name) { forwarded = name; return 'id-1'; },
+			get() {
+				return { fetch: (request) => new Response(JSON.stringify({ forwarded: request.url }), { status: 200, headers: { 'content-type': 'application/json' } }) };
+			},
+		},
+	};
+	const viaDo = await worker.fetch(new Request('https://gs.example/api/agent'), env);
+	assert.equal(forwarded, 'gs-agent-hub');
+	assert.match((await viaDo.json()).forwarded, /\/api\/agent$/);
+});
+
+test('Durable Object storage reloads a paired session', async () => {
+	const { AgentHub } = await import('../../worker/agentHubObject.js');
+	const storage = new Map();
+	function ctx() {
+		return {
+			storage: {
+				get: async (key) => storage.get(key),
+				put: async (key, value) => { storage.set(key, value); },
+				delete: async (key) => { storage.delete(key); },
+			},
+			blockConcurrencyWhile: (fn) => fn(),
+			waitUntil: (p) => p,
+		};
+	}
+	const first = new AgentHub(ctx(), {});
+	const created = await (await first.fetch(new Request('https://gs.example/api/agent/sessions', { method: 'POST', body: '{}' }))).json();
+	await first.fetch(new Request('https://gs.example/api/agent/pair', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ pairingCode: created.pairingCode, agentName: 'GrokBot' }),
+	}));
+	for (let i = 0; i < 50; i++) {
+		const ids = storage.get('agent-index') || [];
+		const row = ids[0] && storage.get(`agent-session:${ids[0]}`);
+		if (row?.agentName === 'GrokBot') break;
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	const second = new AgentHub(ctx(), {});
+	const view = await (await second.fetch(new Request('https://gs.example/api/agent/sessions/' + created.sessionId, {
+		headers: { authorization: `Bearer ${created.browserToken}` },
+	}))).json();
+	assert.equal(view.paired, true);
+	assert.equal(view.agentName, 'GrokBot');
+	assert.equal(view.store, 'durable-object');
+});
+
+test('CLI pairs, replies, and reads the scene', async () => {
+	const hub = createAgentHub();
+	const { server, base } = await listen(hub);
+	const home = await mkdtemp(path.join(tmpdir(), 'gs-agent-'));
+	const created = await (await fetch(base + '/api/agent/sessions', { method: 'POST', body: '{}' })).json();
+	const run = (args) => new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, [script, ...args], {
+			env: { ...process.env, GS_AGENT_HOME: home, GS_BASE_URL: base },
+		});
+		let out = '';
+		let err = '';
+		child.stdout.on('data', (chunk) => { out += chunk; });
+		child.stderr.on('data', (chunk) => { err += chunk; });
+		child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(err || out || `exit ${code}`))));
+	});
+	const paired = JSON.parse(await run(['pair', created.pairingCode, '--base', base, '--name', 'Claude Code']));
+	assert.equal(paired.paired, true);
+	const saved = JSON.parse(await readFile(path.join(home, 'agent-session.json'), 'utf8'));
+	assert.equal(saved.agentToken.length, 64);
+	await fetch(`${base}/api/agent/sessions/${paired.sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${created.browserToken}` },
+		body: JSON.stringify({ role: 'user', text: 'make it blue' }),
+	});
+	const transcript = JSON.parse(await run(['transcript', '--after', '0']));
+	assert.ok(transcript.events.some((ev) => ev.message?.text === 'make it blue'));
+	const reply = JSON.parse(await run(['reply', '--text', '```vr-exec\nbox.material.color.set(0x0000ff);\n```']));
+	assert.equal(reply.message.role, 'assistant');
+	await fetch(`${base}/api/agent/sessions/${paired.sessionId}/scene`, {
+		method: 'PUT',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${created.browserToken}` },
+		body: JSON.stringify({ summary: 'blue box', objects: [{ name: 'box', type: 'Mesh', position: [1, 2, 3] }] }),
+	});
+	const scene = JSON.parse(await run(['scene']));
+	assert.equal(scene.scene.objects[0].name, 'box');
+	server.close();
+});

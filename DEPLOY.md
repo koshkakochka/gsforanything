@@ -32,7 +32,7 @@ Opt-in setting (off by default, saved per browser in `localStorage['gs.technical
 ## Vercel
 
 1. Ask user for version → update `version.js` + `versions.json`.
-2. Ensure `vercel.json` `includeFiles` lists every client module the browser imports (`main.js`, `syntaxHighlight.js`, `version.js`, `versions.json`, `htmlInCanvas.js`, `menuSystem.js`, `vrWindows.js`, `exporter.js`, `creationContext.js`, `p5Import.js`, `communityMerge.js`, `twinSticks.js`, `cameraControls.js`, `chatPrompt.js`, `originGizmo.js`, `sceneFit.js`, `webglGuard.js`, `sceneExportPolicy.js` (also imported by `server.js`), `gsDialog.js`, `photoCapture.js`, `passthroughTexture.js`, `technicalMode.js`, `threejsAddons/**`, `vendor_modules/**`, etc.).
+2. Ensure `vercel.json` `includeFiles` lists every client module the browser imports (`main.js`, `syntaxHighlight.js`, `version.js`, `versions.json`, `htmlInCanvas.js`, `menuSystem.js`, `vrWindows.js`, `exporter.js`, `creationContext.js`, `p5Import.js`, `communityMerge.js`, `twinSticks.js`, `cameraControls.js`, `chatPrompt.js`, `agentLink.js`, `originGizmo.js`, `sceneFit.js`, `webglGuard.js`, `sceneExportPolicy.js` (also imported by `server.js`), `gsDialog.js`, `photoCapture.js`, `passthroughTexture.js`, `technicalMode.js`, `threejsAddons/**`, `vendor_modules/**`, etc.).
 3. Commit only the intended files; push `origin/main`.
 4. **GitHub auto-deploy** usually ships Production for `vrclaudeinterface` / `carljr`. If the PC is online and logged into Vercel CLI: `npx vercel --prod --yes` from the repo root.
 5. Verify (below).
@@ -49,7 +49,7 @@ Wrangler is typically authenticated on the **box**, not always on the PC.
 
 1. Ask user for version → same `version.js` / `versions.json` as Vercel (from `origin/main`).
 2. `cd worker && ./sync-public.sh` — copies **all** browser assets into `worker/public/` (gitignored):
-   - `index.html`, `main.js`, `version.js`, `versions.json`, `syntaxHighlight.js`, `htmlInCanvas.js`, `vrWindows.js`, `p5Import.js`, `menuSystem.js`, `exporter.js`, `creationContext.js`, `communityMerge.js`, `twinSticks.js`, `cameraControls.js`, `chatPrompt.js`, `originGizmo.js`, `sceneFit.js`, `gsDialog.js`, `webglGuard.js`, `sceneExportPolicy.js`, `photoCapture.js` (the Worker also imports `../site-source/sceneExportPolicy.js` and `sceneHdri.js` directly)
+   - `index.html`, `main.js`, `version.js`, `versions.json`, `syntaxHighlight.js`, `htmlInCanvas.js`, `vrWindows.js`, `p5Import.js`, `menuSystem.js`, `exporter.js`, `creationContext.js`, `communityMerge.js`, `twinSticks.js`, `cameraControls.js`, `chatPrompt.js`, `agentLink.js`, `originGizmo.js`, `sceneFit.js`, `gsDialog.js`, `webglGuard.js`, `sceneExportPolicy.js`, `photoCapture.js` (the Worker also imports `../site-source/sceneExportPolicy.js` and `sceneHdri.js` directly)
    - `threejsAddons/`
    - **full `vendor_modules/`** — especially `vendor_modules/three/build/three.module.js` (the script fails if it is missing)
    - Add any new browser file to `sync-public.sh` **and** `vercel.json` `includeFiles`.
@@ -57,7 +57,7 @@ Wrangler is typically authenticated on the **box**, not always on the PC.
 3. **Prior bug:** if `public/vendor_modules/three/build/` is missing, `/` and `/main.js` still return 200 but the import map 404s `three.module.js`, so the app never boots (blank canvas, empty Model dropdown, no welcome). Always restore `three/build` from git if the working tree deleted it, then sync again.
 4. `node gen-prompts.mjs` — regenerates `prompts.js` whenever the prompts in `server.js` change.
 5. Server API changes in `server.js` must be ported to `worker/index.js` by hand (same validation). `worker-patches/0001` is already applied there (kept for history).
-6. `wrangler.jsonc`: keep **`SCENES` KV** binding; **do not touch secrets**.
+6. `wrangler.jsonc`: keep **`SCENES` KV** binding; **do not touch secrets**. The `AgentHub` Durable Object binding and `v1-agent-hub` migration are part of external-agent sessions; the next deploy creates that object. It is not a secret and not a second KV namespace.
 7. Deploy from `worker/`: `npx wrangler deploy` (Node ≥ 22). Writable cache if needed (`XDG_CACHE_HOME` under the project).
 8. Verify (below).
 

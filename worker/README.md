@@ -7,8 +7,9 @@ the `server.js` API on Cloudflare:
 
 | Route | What |
 | --- | --- |
-| `POST /api/chat`, `/api/fix-code`, `/api/theme-chat` | LLM proxy (Claude / OpenAI / xAI Grok), prompts from `prompts.js` |
-| `GET /api/backends` | available models (depends on which secrets are set) |
+| `POST /api/chat`, `/api/fix-code`, `/api/theme-chat` | LLM proxy (Claude / OpenAI / xAI Grok), prompts from `prompts.js`. Backend `agent` is refused here; that mode uses `/api/agent`. |
+| `GET /api/backends` | available models (depends on which secrets are set). `agent` is always available. |
+| `/api/agent`, `/api/agent/sessions`, `/api/agent/pair`, `.../messages`, `.../events`, `.../stream`, `.../scene` | External-agent session. Pairing code from the GS window, bearer token after that. See `skills/gsforanything/SKILL.md`. |
 | `/api/community-scenes` (+ `/:id`, `/:id/context`, `/:id/hdri`) | Community scenes in KV `SCENES`; creation context stored under `scene:<id>:context`; a custom environment HDRI file (one-shot `PUT` right after the upload, max 20 MB) under `scene:<id>:hdri` |
 | `/api/community-themes`, `/api/save-scene`, `/api/load-scene`, `/api/prompts` | themes, private saves (KV), prompts |
 | `GET /api/p5-editor/:user/:id` | relay for p5 web editor projects (only `editor.p5js.org`; same validation as `server.js`) |
@@ -17,6 +18,7 @@ the `server.js` API on Cloudflare:
 Files:
 
 - `index.js`: the Worker.
+- `agentHubObject.js`: Durable Object `AgentHub` for live external-agent sessions (one object per Worker, strongly consistent). Created by the `v1-agent-hub` migration on the next deploy. No new secret and no new KV namespace.
 - `prompts.js`: **generated**: `node gen-prompts.mjs` extracts the prompts (`SYSTEM_PROMPT`, `FIX_CODE_PROMPT`, `THEME_SYSTEM_PROMPT`, `CHAT_PROMPT_REQUIRED`) and `MAX_CUSTOM_PROMPT_CHARS` from `../site-source/server.js`. `/api/chat` honours a custom `systemPrompt` (Chat → Prompt) the same way server.js does.
 - `wrangler.jsonc`: Worker name, assets (`./public`, `run_worker_first` for `/api/*`, `/s/*`, `/e/*`), `SCENES` KV binding.
 - `sync-public.sh`: rebuilds `public/` (gitignored) from `../site-source` (client files only).

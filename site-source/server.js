@@ -14,6 +14,8 @@ import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PRE
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
 import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
+import { createAgentHub } from './agentHub.js';
+import { attachAgentRoutes } from './agentApi.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -81,10 +83,13 @@ const BACKENDS = {
 	grok: { provider: 'xai', model: 'grok-4.7', label: 'Grok 4.7' },
 	'grok-43': { provider: 'xai', model: 'grok-4.3', label: 'Grok 4.3' },
 	ollama: { provider: 'ollama', label: 'Ollama (runs in your browser, local)', local: true },
+	// Always available. Listed after the cloud models and Ollama so a missing
+	// API key still falls through to Ollama on localhost, as before.
+	agent: { provider: 'agent', label: 'External agent (Claude Code, Grok, …)' },
 };
 
 function providerHasKey(provider) {
-	if (provider === 'ollama') return true;
+	if (provider === 'agent' || provider === 'ollama') return true;
 	if (provider === 'openai') return !!OPENAI_API_KEY;
 	if (provider === 'xai') return !!XAI_API_KEY;
 	return !!CLAUDE_API_KEY;
@@ -105,6 +110,7 @@ if (!CLAUDE_API_KEY && !OPENAI_API_KEY && !XAI_API_KEY) {
 	console.error('  Windows:  set CLAUDE_API_KEY=your-key-here');
 	console.error('  Mac/Linux: export CLAUDE_API_KEY=your-key-here');
 	console.error('Or select Ollama in the model dropdown to use a local model instead.');
+	console.error('Or select External agent and pair Claude Code, Grok Build, or GrokBot (no key on this server).');
 }
 
 // Middleware
@@ -112,6 +118,14 @@ app.use(cors());
 // 25mb: chat requests can now carry a handful of base64-encoded image
 // attachments (each ~33% larger than its raw file size once encoded).
 app.use(express.json({ limit: '25mb' }));
+
+// External-agent sessions. One hub per process: correct for `python run.py`.
+// On Vercel each instance has its own memory, so a session may not stick.
+const agentHub = createAgentHub({ storeLabel: 'memory' });
+attachAgentRoutes(app, agentHub, process.env.VERCEL ? {
+	ephemeral: true,
+	ephemeralMessage: 'This host keeps agent sessions in process memory. They do not survive a new serverless instance. Use the local server or gsforanything.com (AgentHub Durable Object) for a stable session.'
+} : {});
 
 // Serve static files
 app.use(express.static(__dirname));
@@ -501,6 +515,10 @@ function callXaiAPI(systemPrompt, messages, maxTokens = 16384, model = 'grok-4.7
 // if the client didn't specify one), keeping a uniform response shape.
 function callLLM(systemPrompt, messages, maxTokens = 16384, backend) {
 	const chosen = (backend || LLM_BACKEND).toLowerCase();
+
+	if (chosen === 'agent') {
+		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session.' } } });
+	}
 
 	if (chosen === 'ollama') {
 		// The client should never actually send this - Ollama requests go
@@ -1614,6 +1632,7 @@ if (!process.env.VERCEL) {
 		console.log('\n\x1b[32m=== Claude VR Chat Server ===\x1b[0m\n');
 		console.log(`Local:   https://localhost:${PORT}`);
 		console.log(`Network: https://${localIP}:${PORT}`);
+		console.log(`Agent:   https://localhost:${PORT}/api/agent`);
 		console.log('\n\x1b[36mOpen the Network URL on your Quest 3 browser.\x1b[0m');
 		console.log('\x1b[33mNote: Both devices must be on the same WiFi network.\x1b[0m');
 		console.log('\x1b[33mSelf-signed certificate: the browser will warn on first');

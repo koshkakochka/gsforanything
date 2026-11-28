@@ -5,6 +5,15 @@ import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, cr
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
+import { createAgentHub } from "../site-source/agentHub.js";
+import { workerAgentResponse } from "../site-source/agentApi.js";
+import { AgentHub } from "./agentHubObject.js";
+
+export { AgentHub };
+
+// Used only when the AgentHub Durable Object binding is missing (local
+// experiments, or a deploy that has not picked up the migration yet).
+const memoryAgentHub = createAgentHub({ storeLabel: "memory" });
 
 const descriptionPatchLimit = createRateLimiter();
 
@@ -38,8 +47,8 @@ function json(data, status = 200, extraHeaders = {}) {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,PUT,PATCH,OPTIONS",
-      "access-control-allow-headers": "content-type, x-gs-owner-key",
+      "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+      "access-control-allow-headers": "content-type, authorization, x-gs-session-token, x-gs-owner-key",
       ...extraHeaders,
     },
   });
@@ -64,10 +73,14 @@ const BACKENDS = {
   grok: { provider: "xai", model: "grok-4.7", label: "Grok 4.7" },
   "grok-43": { provider: "xai", model: "grok-4.3", label: "Grok 4.3" },
   ollama: { provider: "ollama", label: "Ollama (runs in your browser, local)", local: true },
+  // Always available. After Ollama so a missing key on localhost still
+  // falls through to Ollama. On a hosted page with no keys, this is the
+  // first usable entry.
+  agent: { provider: "agent", label: "External agent (Claude Code, Grok, …)" },
 };
 
 function providerHasKey(provider, env) {
-  if (provider === "ollama") return true;
+  if (provider === "agent" || provider === "ollama") return true;
   if (provider === "openai") return !!env.OPENAI_API_KEY;
   if (provider === "xai") return !!env.XAI_API_KEY;
   return !!env.CLAUDE_API_KEY;
@@ -159,6 +172,13 @@ function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model) {
 
 function callLLM(env, systemPrompt, messages, maxTokens, backend) {
   const chosen = (backend || env.LLM_BACKEND || LLM_BACKEND_DEFAULT).toLowerCase();
+  if (chosen === "agent") {
+    return Promise.resolve({
+      error: true,
+      status: 400,
+      data: { error: { message: "External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session." } },
+    });
+  }
   if (chosen === "ollama") {
     return Promise.resolve({
       error: true,
@@ -293,6 +313,14 @@ async function handleApi(request, env) {
   const method = request.method.toUpperCase();
 
   if (method === "OPTIONS") return json({ ok: true });
+
+  if (path === "/api/agent" || path.startsWith("/api/agent/")) {
+    if (env.AGENT_HUB) {
+      const id = env.AGENT_HUB.idFromName("gs-agent-hub");
+      return env.AGENT_HUB.get(id).fetch(request);
+    }
+    return workerAgentResponse(memoryAgentHub, request, { ephemeral: true });
+  }
 
   if (method === "GET" && path === "/api/backends") {
     return json({

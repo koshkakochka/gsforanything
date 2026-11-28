@@ -46,6 +46,7 @@ import * as gsCamPipeline from './passthroughTexture.js';
 // it only uses the window.gs* hooks set up next to gsCreateP5Surface below.
 import './p5Import.js';
 import { initModelImport } from './modelImport.js';
+import { createAgentLink } from './agentLink.js';
 
 // ============================================================================
 // Configuration
@@ -538,7 +539,8 @@ let messages = [];       // Full messages for API context (includes raw code blo
 let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
-let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama') - set once it resolves
+let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
+let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
 let backendLabels = {}; // id -> display label from /api/backends
 let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from /api/backends
 
@@ -546,6 +548,7 @@ let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from 
 function backendProvider(id) {
 	if (backendProviders[id]) return backendProviders[id];
 	if (id === 'ollama') return 'ollama';
+	if (id === 'agent') return 'agent';
 	if (/^openai/.test(id || '')) return 'openai';
 	if (/^grok/.test(id || '')) return 'xai';
 	return 'claude';
@@ -553,6 +556,7 @@ function backendProvider(id) {
 
 /** Human-readable name for the currently selected model/provider. */
 function getActiveModelDisplayName() {
+	if (selectedBackend === 'agent') return agentLink?.connectedName() || 'External agent';
 	if (selectedBackend === 'ollama') {
 		const name = selectedOllamaModel || desktopOllamaModelSelect?.value;
 		if (name && !/^Checking|^No local|^Could not/.test(name)) return name;
@@ -576,7 +580,8 @@ function getActiveModelDisplayName() {
 		'claude-haiku-55': 'Claude Haiku 5.5',
 		grok: 'Grok 4.7',
 		'grok-43': 'Grok 4.3',
-		ollama: 'Ollama'
+		ollama: 'Ollama',
+		agent: 'External agent'
 	};
 	return fallbacks[selectedBackend] || 'Assistant';
 }
@@ -4605,6 +4610,9 @@ async function sendThemeChat() {
 	appendThemeChatBubble('system', thinkingStatusText());
 	renderDomChat();
 	try {
+		if (selectedBackend === 'agent') {
+			throw new Error('Theme chat still uses a cloud model or Ollama. Pick one in the Model menu. External agent mode answers the Scene chat.');
+		}
 		let data;
 		if (selectedBackend === 'ollama') {
 			data = await callOllamaDirect(
@@ -5186,7 +5194,9 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
  * "block:<index>", scene blocks "scene:<id>#<index>"); omit for one-off runs.
  */
 function executeVrCode(code, key) {
-	return runTrackedBlock(code, key || `adhoc:${++_adhocBlockSeq}`);
+	const run = runTrackedBlock(code, key || `adhoc:${++_adhocBlockSeq}`);
+	run.then(() => agentLink?.noteSceneChanged(), () => agentLink?.noteSceneChanged());
+	return run;
 }
 
 // Safety net: an object that ends up parented to the camera or to a UI panel
@@ -5235,7 +5245,25 @@ async function attemptAutoFix(failingCode, errorMessage, errorStack, blockKey) {
 
 		try {
 			let data;
-			if (selectedBackend === 'ollama') {
+			if (selectedBackend === 'agent') {
+				let userContent = `The following vr-exec code block failed to execute.\n\n`;
+				userContent += `**Error:** \`${errorMessage}\`\n`;
+				if (errorStack) userContent += `**Stack:** \`${errorStack}\`\n`;
+				userContent += `**Attempt:** ${attempt} of ${MAX_FIX_ATTEMPTS}\n\n`;
+				userContent += `**Failing code:**\n\`\`\`javascript\n${thisFailingCode}\n\`\`\`\n\n`;
+				if (priorFixes.length > 0) {
+					userContent += `**Previous fix attempts that also failed:**\n`;
+					for (const fix of priorFixes) {
+						userContent += `\nAttempt ${fix.attempt} error: \`${fix.error}\`\n`;
+						userContent += `\`\`\`javascript\n${fix.code}\n\`\`\`\n`;
+					}
+					userContent += `\nThe prior fixes did not work. Try a different approach.\n`;
+				}
+				userContent += `\nFix this code. Return ONLY a single \`vr-exec\` code block.`;
+				userContent += `\n\n${buildGsSettingsNote()}`;
+				const fixedText = await agentLink.waitForAssistant('system', userContent);
+				data = { content: [{ text: fixedText }] };
+			} else if (selectedBackend === 'ollama') {
 				// Built to match the server's /api/fix-code prompt exactly (see
 				// server.js) - kept client-side too so no code/error content has
 				// to transit the server just to reach the user's own local model.
@@ -5941,6 +5969,9 @@ function buildUserContent(userMessage, attachments, backend) {
 	for (const att of attachments) text += contextTextForAttachment(att);
 
 	const images = attachments.filter(a => a.kind === 'image');
+	if (backendProvider(backend) === 'agent') {
+		return { content: textForAgent(userMessage, text, attachments) };
+	}
 	if (images.length === 0) return { content: text };
 
 	const provider = backendProvider(backend);
@@ -5967,10 +5998,88 @@ function buildUserContent(userMessage, attachments, backend) {
 	return { content: parts };
 }
 
+// Plain text for the external-agent transcript. Image bytes stay in the GS
+// window; the paired tool is told they exist but does not receive them.
+function textForAgent(userMessage, userContent, attachments) {
+	let text = '';
+	if (typeof userContent === 'string') text = userContent;
+	else if (Array.isArray(userContent)) {
+		for (const part of userContent) {
+			if (typeof part === 'string') text += part;
+			else if (part?.type === 'text' && part.text) text += part.text;
+		}
+	}
+	if (!text) text = userMessage || '';
+	const images = (attachments || []).filter(a => a.kind === 'image').length;
+	if (images) text += `\n\n[${images} image(s) shown in the GS chat are not included inline.]`;
+	return text;
+}
+
+// Show a model reply and run its vr-exec blocks. Shared by cloud backends and
+// by a paired external agent (the poll loop delivers those replies).
+async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
+	if (turnEpoch !== sceneEpoch) return;
+	const { displayText, codeBlocks } = parseVrExecBlocks(rawText);
+
+	messages.push({ role: 'assistant', content: rawText });
+	displayMessages.push({ role: 'assistant', content: displayText });
+	GSContext.recordAssistantTurn({ raw: rawText, display: displayText, backend: turnBackend, model: turnModel, codeBlockCount: codeBlocks.length });
+
+	if (codeBlocks.length > 0) {
+		let execCount = 0;
+		let fixCount = 0;
+		for (const code of codeBlocks) {
+			if (turnEpoch !== sceneEpoch) return;
+			const blockKey = sessionBlockKey(executedCodeBlocks.length);
+			try {
+				await executeVrCode(code, blockKey);
+				executedCodeBlocks.push(code);
+				execCount++;
+			} catch (execErr) {
+				console.error('vr-exec error:', execErr);
+				displayMessages.push({
+					role: 'assistant',
+					content: `[Code error: ${execErr.message} — auto-fixing...]`
+				});
+				renderDomChat();
+
+				const fix = await attemptAutoFix(code, execErr.message, execErr.stack, blockKey);
+				if (turnEpoch !== sceneEpoch) return;
+				if (fix.success) {
+					executedCodeBlocks.push(fix.code);
+					execCount++;
+					fixCount++;
+					displayMessages.push({
+						role: 'assistant',
+						content: `[Fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}]`
+					});
+					GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}; fixed code:]\n${fix.code}`);
+				} else {
+					displayMessages.push({
+						role: 'assistant',
+						content: `[Auto-fix failed: ${fix.error}]`
+					});
+					GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fix failed: ${fix.error}]`);
+				}
+			}
+		}
+		if (execCount > 0) {
+			const fixNote = fixCount > 0 ? ` (${fixCount} auto-fixed)` : '';
+			updateStatus(`Connected — ran ${execCount} block${execCount > 1 ? 's' : ''}${fixNote}`, 'connected');
+			notifyCodeEditorExternalChange();
+		} else {
+			updateStatus('Connected', 'connected');
+		}
+	} else {
+		updateStatus('Connected', 'connected');
+	}
+}
+
 // ============================================================================
 // Claude API Integration (via proxy server)
 // ============================================================================
 async function sendMessage(userMessage) {
+	if (isLoading) return;
 	if (!userMessage.trim() && pendingAttachments.length === 0) return;
 
 	// Fold attachments into this message, then clear the staging area - see
@@ -6003,7 +6112,20 @@ async function sendMessage(userMessage) {
 	updateStatus('Sending...', '');
 	renderDomChat();
 
+	let keepLoading = false;
 	try {
+		if (selectedBackend === 'agent') {
+			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(userMessage, userContent, attachments) }]);
+			const text = typeof noted[0]?.content === 'string' ? noted[0].content : userMessage;
+			await agentLink.postUser(text, { turnEpoch, turnBackend, turnModel });
+			keepLoading = true;
+			updateStatus('Waiting for external agent...', '');
+			return;
+		}
+
+		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(userMessage, userContent, attachments) }]);
+		if (typeof notedUser[0]?.content === 'string') agentLink?.mirror('user', notedUser[0].content);
+
 		let data;
 		if (selectedBackend === 'ollama') {
 			data = await callOllamaDirect(
@@ -6044,64 +6166,8 @@ async function sendMessage(userMessage) {
 		}
 		if (turnEpoch !== sceneEpoch) return;
 		const rawText = data.content[0]?.text || 'No response';
-
-		// Parse and execute any vr-exec code blocks
-		const { displayText, codeBlocks } = parseVrExecBlocks(rawText);
-
-		// Store raw text for API context, cleaned text for display
-		messages.push({ role: 'assistant', content: rawText });
-		displayMessages.push({ role: 'assistant', content: displayText });
-		GSContext.recordAssistantTurn({ raw: rawText, display: displayText, backend: turnBackend, model: turnModel, codeBlockCount: codeBlocks.length });
-
-		if (codeBlocks.length > 0) {
-			let execCount = 0;
-			let fixCount = 0;
-			for (const code of codeBlocks) {
-				if (turnEpoch !== sceneEpoch) return;
-				const blockKey = sessionBlockKey(executedCodeBlocks.length);
-				try {
-					await executeVrCode(code, blockKey);
-					executedCodeBlocks.push(code);
-					execCount++;
-				} catch (execErr) {
-					console.error('vr-exec error:', execErr);
-					displayMessages.push({
-						role: 'assistant',
-						content: `[Code error: ${execErr.message} — auto-fixing...]`
-					});
-					renderDomChat();
-
-					// Attempt auto-fix
-					const fix = await attemptAutoFix(code, execErr.message, execErr.stack, blockKey);
-					if (turnEpoch !== sceneEpoch) return;
-					if (fix.success) {
-						executedCodeBlocks.push(fix.code);
-						execCount++;
-						fixCount++;
-						displayMessages.push({
-							role: 'assistant',
-							content: `[Fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}]`
-						});
-						GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}; fixed code:]\n${fix.code}`);
-					} else {
-						displayMessages.push({
-							role: 'assistant',
-							content: `[Auto-fix failed: ${fix.error}]`
-						});
-						GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fix failed: ${fix.error}]`);
-					}
-				}
-			}
-			if (execCount > 0) {
-				const fixNote = fixCount > 0 ? ` (${fixCount} auto-fixed)` : '';
-				updateStatus(`Connected — ran ${execCount} block${execCount > 1 ? 's' : ''}${fixNote}`, 'connected');
-				notifyCodeEditorExternalChange();
-			} else {
-				updateStatus('Connected', 'connected');
-			}
-		} else {
-			updateStatus('Connected', 'connected');
-		}
+		await applyModelReply(rawText, { turnEpoch, turnBackend, turnModel });
+		agentLink?.mirror('assistant', rawText);
 
 	} catch (error) {
 		console.error('Chat error:', error);
@@ -6112,9 +6178,11 @@ async function sendMessage(userMessage) {
 		displayMessages.push({ role: 'assistant', content: errMsg });
 		GSContext.recordAssistantTurn({ raw: errMsg, display: errMsg, backend: turnBackend, model: turnModel, error: true });
 	} finally {
-		isLoading = false;
-		sendButton.disabled = false;
-		renderDomChat();
+		if (!keepLoading) {
+			isLoading = false;
+			sendButton.disabled = false;
+			renderDomChat();
+		}
 	}
 }
 
@@ -6155,6 +6223,13 @@ window.GSContext = GSContext; // console / test access
 // Community scene merge (see communityMerge.js). The AI call uses the same
 // backend path as the scene chat; the result is installed as a new scene.
 async function callSceneChatBackend(apiMessages) {
+	if (selectedBackend === 'agent') {
+		const last = [...apiMessages].reverse().find(m => m.role === 'user');
+		const text = typeof last?.content === 'string' ? last.content : 'Merge these scenes.';
+		const noted = withGsSettingsNote([{ role: 'user', content: text }]);
+		const prompt = typeof noted[0]?.content === 'string' ? noted[0].content : text;
+		return await agentLink.waitForAssistant('user', `Community scene merge. Reply with vr-exec code for the merged scene.\n\n${prompt}`);
+	}
 	if (selectedBackend === 'ollama') {
 		const data = await callOllamaDirect(ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '', withGsSettingsNote(apiMessages), selectedOllamaModel);
 		return data.content[0]?.text || '';
@@ -8368,6 +8443,7 @@ async function initModelSelect() {
 		selectedBackend = defaultUsable ? defaultBackend : (firstUsable || defaultBackend);
 		desktopModelSelect.value = selectedBackend;
 		updateOllamaRowVisibility();
+		agentLink?.syncBackend(selectedBackend);
 		if (selectedBackend === 'ollama') refreshOllamaModelList();
 	} catch (err) {
 		console.error('Failed to load /api/backends:', err);
@@ -8377,12 +8453,91 @@ async function initModelSelect() {
 desktopModelSelect?.addEventListener('change', () => {
 	selectedBackend = desktopModelSelect.value;
 	updateOllamaRowVisibility();
+	agentLink?.syncBackend(selectedBackend);
 	if (selectedBackend === 'ollama') refreshOllamaModelList();
 });
 
 desktopOllamaModelSelect?.addEventListener('change', () => {
 	selectedOllamaModel = desktopOllamaModelSelect.value;
 });
+
+let agentSceneRevision = 0;
+function collectAgentSceneState() {
+	const objects = [];
+	const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+	if (scene && typeof scene.traverse === 'function') {
+		scene.traverse((obj) => {
+			if (objects.length >= 60 || !obj || obj === scene) return;
+			if (systemObjectIds.has(obj.uuid)) return;
+			const named = !!(obj.name && String(obj.name).trim());
+			if (!(obj.isMesh || obj.isLight || named)) return;
+			const p = obj.position;
+			objects.push({
+				name: obj.name || '',
+				type: obj.type || '',
+				position: p ? [round3(p.x), round3(p.y), round3(p.z)] : undefined
+			});
+		});
+	}
+	const blocks = [...(activeScene?.codeBlocks || []), ...executedCodeBlocks].slice(-20).map(c => String(c).slice(0, 6000));
+	const chatTail = displayMessages.slice(-8).map(m => ({
+		role: m.role === 'user' ? 'user' : 'assistant',
+		text: String(m.content || '').slice(0, 400)
+	}));
+	agentSceneRevision += 1;
+	return {
+		revision: agentSceneRevision,
+		summary: `${objects.length} scene objects, ${blocks.length} code blocks`,
+		objects,
+		codeBlocks: blocks,
+		chatTail
+	};
+}
+
+agentLink = createAgentLink({
+	onAssistantMessage: async (rawText, turn) => {
+		const meta = turn || { turnEpoch: sceneEpoch, turnBackend: 'agent', turnModel: getActiveModelDisplayName() };
+		try {
+			await applyModelReply(rawText || 'No response', meta);
+		} catch (error) {
+			console.error(error);
+			updateStatus(`Error: ${error.message}`, 'error');
+			const errMsg = `Error: ${error.message}`;
+			messages.push({ role: 'assistant', content: errMsg });
+			displayMessages.push({ role: 'assistant', content: errMsg });
+		} finally {
+			isLoading = false;
+			if (sendButton) sendButton.disabled = false;
+			renderDomChat();
+		}
+	},
+	onParticipantMessage: (text, name) => {
+		const line = `${name || 'External agent'}: ${text}`;
+		messages.push({ role: 'user', content: line });
+		displayMessages.push({ role: 'user', content: line });
+		renderDomChat();
+	},
+	onSystemMessage: (text) => {
+		displayMessages.push({ role: 'assistant', content: text });
+		renderDomChat();
+	},
+	onTimeout: () => {
+		isLoading = false;
+		if (sendButton) sendButton.disabled = false;
+		const errMsg = 'Error: External agent did not reply within 2 minutes.';
+		updateStatus(errMsg, 'error');
+		messages.push({ role: 'assistant', content: errMsg });
+		displayMessages.push({ role: 'assistant', content: errMsg });
+		renderDomChat();
+	},
+	onStatus: (text) => updateStatus(text, ''),
+	onGap: () => {
+		displayMessages.push({ role: 'assistant', content: '[Earlier external-agent messages were trimmed on the server.]' });
+		renderDomChat();
+	},
+	getSceneState: () => collectAgentSceneState()
+});
+agentLink.resume();
 
 initModelSelect();
 

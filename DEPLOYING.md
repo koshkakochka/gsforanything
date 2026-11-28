@@ -15,9 +15,9 @@ This file covers the two Cloudflare environments and the deploy scripts. For the
 | How it deploys | **Manual only.** `scripts/deploy-prod.sh --confirm` from a clean `origin/main` (the script calls `wrangler deploy --env=""` so the top-level production environment is explicit). There is no production GitHub Action. | `scripts/deploy-dev.sh` from any branch. GitHub Actions also deploys `gs-dev` on a push to the `dev` branch and on pull requests against `main`. |
 | Backup | Vercel project `vrclaudeinterface` → https://vrclaudeinterface.vercel.app (auto-deploy from `main`) | — |
 
-Dev and production are different Workers and different KV namespaces. A save, Community upload, or description edit on `gs-dev` never writes to production KV, and the other way around.
+Dev and production are different Workers and different KV namespaces. A save, Community upload, or description edit on `gs-dev` never writes to production KV, and the other way around. The same is true of the `AgentHub` Durable Object added for external-agent sessions: each Worker gets its own object on the next deploy (`migrations` tag `v1-agent-hub` in `worker/wrangler.jsonc`). It is not a KV namespace and it does not need a secret. Until that binding exists, `/api/agent` still answers, but sessions stay in the isolate that handled the request and disappear when that isolate goes away.
 
-`routes` in `worker/wrangler.jsonc` are inheritable, so the `env.dev` block **must** declare its own routes (only `dev.gsforanything.com`). Do not delete that override: without it, `wrangler deploy --env dev` would try to attach the production custom domains to `gs-dev`.
+`routes` in `worker/wrangler.jsonc` are inheritable, so the `env.dev` block **must** declare its own routes (only `dev.gsforanything.com`). Do not delete that override: without it, `wrangler deploy --env dev` would try to attach the production custom domains to `gs-dev`. The `durable_objects` binding is set on both the production Worker and `env.dev`. Do not point it at the SCENES namespace. `migrations` stays top-level; the next deploy of each Worker creates its own `AgentHub` object.
 
 ## Scripts
 

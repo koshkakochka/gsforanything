@@ -24,6 +24,19 @@
       "id": "0e333b55e246449e9f97cb7e90d32f7a"
     }
   ],
+  // Live external-agent sessions. One Durable Object (class AgentHub) per
+  // Worker, created on the next deploy. Not a KV namespace and not a secret.
+  // env.dev sets the same binding again because durable object bindings are
+  // easy to drop when an environment overrides other bindings. gs and gs-dev
+  // are different scripts, so they do not share sessions.
+  "durable_objects": {
+    "bindings": [
+      { "name": "AGENT_HUB", "class_name": "AgentHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1-agent-hub", "new_sqlite_classes": ["AgentHub"] }
+  ],
   // Dev is a separate Worker (`gs-dev`) with its own KV namespace
   // (`gs-dev-scenes`). `routes` are inheritable, so they MUST be overridden
   // here: otherwise `wrangler deploy --env dev` would attach the production
@@ -41,7 +54,12 @@
           "binding": "SCENES",
           "id": "07dcdd515d524614b1d3e2ff0c2faa3a"
         }
-      ]
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "AGENT_HUB", "class_name": "AgentHub" }
+        ]
+      }
     }
   }
 }

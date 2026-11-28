@@ -30,6 +30,20 @@ Three moving parts:
       └── talks only to the local server, never directly to Anthropic
 ```
 
+The AI loop above is the cloud-model path (and Ollama). A second path treats GS itself as the API and the external tool as the model.
+
+## External agent (the site is the API)
+
+Claude Code, Grok Build, GrokBot, or any other tool can join the live chat. The headset still renders the scene and runs `vr-exec` blocks. The tool writes the replies, so GS does not spend a cloud API key for that turn. The Model menu lists **External agent** next to the existing Claude, OpenAI, xAI, and Ollama entries. Those stay available and stay the default unless `LLM_BACKEND` says otherwise.
+
+1. The GS window creates a session (`POST /api/agent/sessions`) and shows a pairing code.
+2. The tool exchanges the code once (`POST /api/agent/pair`) for an agent token.
+3. The person talks in the chat. In External agent mode that line is queued for the tool instead of `/api/chat`. The window long-polls `GET /api/agent/sessions/:id/events`.
+4. The tool posts an assistant message. GS shows it and runs `vr-exec` blocks the same way it runs a cloud reply. Code errors are posted back as system messages for the tool to fix.
+5. The window publishes a scene snapshot (`PUT .../scene`: object names, positions, recent code). The tool reads it with `GET .../scene`.
+
+The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-agent.mjs`). It covers Claude Code, Grok Build, and GrokBot. On the local server the session lives in that process. On Cloudflare it lives in the `AgentHub` Durable Object. See `worker/README.md`.
+
 ## File map
 
 | Path | Role |
@@ -39,6 +53,11 @@ Three moving parts:
 | `site-source/index.html` | DOM shell + styles: chat overlay (input/MIC/Send), status pill, `#ui-toggle`, export modal, and the WebXR `overlay-root`. |
 | `site-source/main.js` | The whole client app: scene setup, panels, input, speech, locomotion, and the vr-exec execution engine. |
 | `site-source/chatPrompt.js` | Chat → Prompt: the editable Scene chat prompt. Loads the default from `/api/prompts`, keeps a saved edit in `localStorage` (`gs.customChatPrompt.v1`) and adds it to `/api/chat` requests as `systemPrompt` (Scene chat and community merges; Ollama gets it directly). Shows the required technical section and the read-only fix-code / theme prompts. |
+| `site-source/agentHub.js` | In-memory session hub for the external-agent API (pairing code, transcript, scene snapshot, long-poll). |
+| `site-source/agentApi.js` | HTTP routes under `/api/agent`, shared by `server.js` and the Worker. |
+| `site-source/agentLink.js` | Browser client: pairing row, long-poll, hands agent replies to the chat. |
+| `skills/gsforanything/` | Skill for Claude Code, Grok Build, and GrokBot (`SKILL.md`, `scripts/gs-agent.mjs`). |
+| `worker/agentHubObject.js` | Durable Object that persists the same hub on Cloudflare. |
 | `site-source/vrWindows.js` | The one VR window path: DOM element → `htmlInCanvas.js` paint → textured plane, plus ray hover/click/drag/scroll and text-field focus for the menu, keyboard and HUD windows. |
 | `site-source/htmlInCanvas.js` | Paints a live DOM subtree into a 2D canvas for the VR windows. Prefers the WICG HTML-in-Canvas API (`drawElementImage`) when the browser has it, and falls back to a DOM walker that samples the same node. |
 | `site-source/sceneGenre.js` | Community genre + sub-genre list, sanitizer, and the shared picker used by the Publish modal and every Community tile. The Genres tab filters the grid with All / Uncategorized / genre / sub-genre. Stored on scene metadata (Worker KV and Vercel); older scenes are uncategorized. |

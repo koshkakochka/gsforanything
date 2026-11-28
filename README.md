@@ -17,6 +17,10 @@ python run.py --port 4123                    # serve on a custom port (default: 
 
 See `python run.py --help` for the full flag list.
 
+## External agent
+
+The site can be the API and an external tool the model. In the Model menu choose **External agent**, copy the pairing code, and connect Claude Code, Grok Build, or GrokBot with the skill in [`skills/gsforanything/SKILL.md`](skills/gsforanything/SKILL.md). Cloud providers and bring-your-own-key / Ollama stay in the menu. The WebXR scene is unchanged: agent replies that contain `vr-exec` blocks run in the headset the same way a cloud reply does.
+
 ## HTTPS is always on
 
 The server always listens over `https://`, using a self-signed certificate

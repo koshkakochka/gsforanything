@@ -1,0 +1,371 @@
+#!/usr/bin/env node
+// Talk to a live GS (gsforanything.com) session as the external agent.
+//
+//   node gs-agent.mjs pair ABCD-EFGH --base https://gsforanything.com --name "Claude Code"
+//   node gs-agent.mjs reply --text 'Hello' --wait user
+//   node gs-agent.mjs scene
+//   node gs-agent.mjs mcp
+//
+// The pairing code is shown in the GS window (Model row → External agent).
+// Tokens are stored in $GS_AGENT_HOME/agent-session.json (default ~/.gsforanything)
+// with mode 0600. GS_BASE_URL, GS_SESSION_ID, and GS_AGENT_TOKEN override the file.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const HOME = process.env.GS_AGENT_HOME || path.join(os.homedir(), ".gsforanything");
+const CONFIG_PATH = path.join(HOME, "agent-session.json");
+
+function fail(message, code = 1) {
+	const payload = JSON.stringify({ error: message });
+	if (process.argv.includes("mcp")) {
+		process.stderr.write(payload + "\n");
+	} else {
+		process.stdout.write(payload + "\n");
+	}
+	process.exit(code);
+}
+
+function loadConfig() {
+	let file = {};
+	try { file = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); } catch { file = {}; }
+	return {
+		baseUrl: (process.env.GS_BASE_URL || file.baseUrl || "https://gsforanything.com").replace(/\/+$/, ""),
+		sessionId: process.env.GS_SESSION_ID || file.sessionId || "",
+		agentToken: process.env.GS_AGENT_TOKEN || file.agentToken || "",
+		agentName: process.env.GS_AGENT_NAME || file.agentName || "External agent",
+	};
+}
+
+function saveConfig(next) {
+	fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+	const body = JSON.stringify({ ...loadConfig(), ...next, savedAt: new Date().toISOString() }, null, 2);
+	fs.writeFileSync(CONFIG_PATH, body, { mode: 0o600 });
+}
+
+function parseArgs(argv) {
+	const out = { _: [] };
+	for (let i = 0; i < argv.length; i++) {
+		const token = argv[i];
+		if (token.startsWith("--")) {
+			const key = token.slice(2);
+			const next = argv[i + 1];
+			if (next == null || next.startsWith("--")) out[key] = true;
+			else { out[key] = next; i++; }
+		} else out._.push(token);
+	}
+	return out;
+}
+
+async function api(method, urlPath, { body, token, baseUrl, search } = {}) {
+	const url = new URL(urlPath, baseUrl || loadConfig().baseUrl);
+	if (search) {
+		for (const [key, value] of Object.entries(search)) {
+			if (value != null && value !== "") url.searchParams.set(key, String(value));
+		}
+	}
+	const headers = { Accept: "application/json" };
+	if (body !== undefined) headers["Content-Type"] = "application/json";
+	if (token) headers.Authorization = `Bearer ${token}`;
+	let res;
+	try {
+		res = await fetch(url, {
+			method,
+			headers,
+			body: body === undefined ? undefined : JSON.stringify(body),
+		});
+	} catch (err) {
+		throw new Error(`Could not reach ${url.origin}: ${err.message}`);
+	}
+	const text = await res.text();
+	let data = {};
+	try { data = text ? JSON.parse(text) : {}; } catch { throw new Error(`Non-JSON response (${res.status}): ${text.slice(0, 160)}`); }
+	if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+	return data;
+}
+
+async function cmdPair(args) {
+	const code = args.code || args._[1];
+	if (!code || code === true) fail("Usage: gs-agent.mjs pair <CODE> --base <url> --name <tool name>");
+	const baseUrl = (args.base || process.env.GS_BASE_URL || "https://gsforanything.com").replace(/\/+$/, "");
+	const agentName = args.name || "External agent";
+	const data = await api("POST", "/api/agent/pair", {
+		baseUrl,
+		body: { pairingCode: code, agentName },
+	});
+	saveConfig({
+		baseUrl,
+		sessionId: data.sessionId,
+		agentToken: data.agentToken,
+		agentName: data.agentName || agentName,
+	});
+	return {
+		paired: true,
+		sessionId: data.sessionId,
+		agentName: data.agentName,
+		baseUrl,
+		promptsUrl: data.promptsUrl,
+		cursor: data.cursor,
+		expiresAt: data.expiresAt,
+		warning: data.warning,
+		config: CONFIG_PATH,
+	};
+}
+
+function requireSession() {
+	const cfg = loadConfig();
+	if (!cfg.sessionId || !cfg.agentToken) fail("Not paired. Run: gs-agent.mjs pair <CODE> --base <url>");
+	return cfg;
+}
+
+async function cmdStatus() {
+	const cfg = requireSession();
+	const data = await api("GET", `/api/agent/sessions/${cfg.sessionId}`, { token: cfg.agentToken, baseUrl: cfg.baseUrl });
+	return { ...data, baseUrl: cfg.baseUrl };
+}
+
+async function cmdSend(args, role) {
+	const cfg = requireSession();
+	const text = args.text || args._.slice(1).join(" ");
+	if (!text || text === true) fail(`Usage: gs-agent.mjs ${role === "assistant" ? "reply" : "send"} --text "..."`);
+	const waitFor = args.wait || args.waitFor || "";
+	let waitMs = Number(args["wait-ms"] || args.waitMs || (waitFor ? 20000 : 0));
+	const deadline = Date.now() + (Number(args.timeout || (waitFor ? 120000 : 0)) || 0);
+	const body = { role, text };
+	if (args["client-id"]) body.clientId = args["client-id"];
+	if (waitFor) {
+		body.waitFor = waitFor;
+		body.waitMs = Math.min(20000, Math.max(0, waitMs));
+	}
+	let data = await api("POST", `/api/agent/sessions/${cfg.sessionId}/messages`, {
+		token: cfg.agentToken,
+		baseUrl: cfg.baseUrl,
+		body,
+	});
+	while (waitFor && data.timedOut && Date.now() < deadline) {
+		const slice = Math.min(20000, Math.max(1000, deadline - Date.now()));
+		data = {
+			...data,
+			...(await api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
+				token: cfg.agentToken,
+				baseUrl: cfg.baseUrl,
+				search: { after: data.cursor, waitMs: slice, waitFor },
+			})),
+		};
+	}
+	return data;
+}
+
+async function cmdTranscript(args) {
+	const cfg = requireSession();
+	return api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
+		token: cfg.agentToken,
+		baseUrl: cfg.baseUrl,
+		search: { after: args.after || 0, waitMs: args["wait-ms"] || 0, waitFor: args.wait || "" },
+	});
+}
+
+async function cmdWait(args) {
+	const cfg = requireSession();
+	const timeout = Number(args.timeout || 120000);
+	const deadline = Date.now() + timeout;
+	const waitFor = args.wait || args.for || "";
+	let after = args.after || 0;
+	let last = { events: [], cursor: after, timedOut: true };
+	while (Date.now() < deadline) {
+		const slice = Math.min(20000, Math.max(1000, deadline - Date.now()));
+		last = await api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
+			token: cfg.agentToken,
+			baseUrl: cfg.baseUrl,
+			search: { after, waitMs: slice, waitFor },
+		});
+		after = last.cursor ?? after;
+		if (!last.timedOut) return last;
+	}
+	return { ...last, timedOut: true, cursor: after };
+}
+
+async function cmdScene() {
+	const cfg = requireSession();
+	return api("GET", `/api/agent/sessions/${cfg.sessionId}/scene`, { token: cfg.agentToken, baseUrl: cfg.baseUrl });
+}
+
+async function cmdPrompts(args) {
+	const baseUrl = (args.base || loadConfig().baseUrl).replace(/\/+$/, "");
+	return api("GET", "/api/prompts", { baseUrl });
+}
+
+async function cmdDisconnect() {
+	const cfg = requireSession();
+	const data = await api("POST", `/api/agent/sessions/${cfg.sessionId}/disconnect`, {
+		token: cfg.agentToken,
+		baseUrl: cfg.baseUrl,
+		body: {},
+	});
+	saveConfig({ agentToken: "", sessionId: "" });
+	return data;
+}
+
+async function cmdStream() {
+	const cfg = requireSession();
+	const url = new URL(`/api/agent/sessions/${cfg.sessionId}/stream`, cfg.baseUrl);
+	const res = await fetch(url, { headers: { Authorization: `Bearer ${cfg.agentToken}`, Accept: "text/event-stream" } });
+	if (!res.ok || !res.body) {
+		const text = await res.text();
+		fail(text.slice(0, 200) || `HTTP ${res.status}`);
+	}
+	const reader = res.body.getReader();
+	const decoder = new TextDecoder();
+	let buf = "";
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		buf += decoder.decode(value, { stream: true });
+		let idx;
+		while ((idx = buf.indexOf("\n\n")) >= 0) {
+			const raw = buf.slice(0, idx);
+			buf = buf.slice(idx + 2);
+			const dataLine = raw.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+			const eventLine = raw.split("\n").find((line) => line.startsWith("event:"));
+			if (!dataLine) continue;
+			let data = dataLine;
+			try { data = JSON.parse(dataLine); } catch { /* keep string */ }
+			process.stdout.write(JSON.stringify({ event: eventLine ? eventLine.slice(6).trim() : "message", data }) + "\n");
+		}
+	}
+}
+
+const TOOLS = [
+	{ name: "gs_pair", description: "Pair with the code shown in the GS window. Saves the session token locally.", inputSchema: { type: "object", properties: { pairingCode: { type: "string" }, baseUrl: { type: "string" }, agentName: { type: "string" } }, required: ["pairingCode"] } },
+	{ name: "gs_status", description: "Read whether the GS session is still paired.", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_prompts", description: "Fetch the GS scene-coding instructions (system prompt). Follow them when writing vr-exec code.", inputSchema: { type: "object", properties: { baseUrl: { type: "string" } } } },
+	{ name: "gs_transcript", description: "Read chat events after a cursor. Pass waitFor=user to block until the person in GS speaks.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string" }, timeoutMs: { type: "number" } } } },
+	{ name: "gs_reply", description: "Post an assistant reply. Include ```vr-exec javascript to change the 3D scene. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" } }, required: ["text"] } },
+	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" } }, required: ["text"] } },
+	{ name: "gs_scene", description: "Read the latest scene snapshot: object names and positions, recent vr-exec code, and a short chat tail.", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
+];
+
+async function callTool(name, args = {}) {
+	if (name === "gs_pair") return cmdPair({ code: args.pairingCode, base: args.baseUrl, name: args.agentName || "External agent", _: [] });
+	if (name === "gs_status") return cmdStatus();
+	if (name === "gs_prompts") return cmdPrompts({ base: args.baseUrl });
+	if (name === "gs_transcript" || name === "gs_wait") return cmdWait({ after: args.after || 0, wait: args.waitFor || "", timeout: args.timeoutMs || 20000 });
+	if (name === "gs_reply") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, _: ["reply"] }, "assistant");
+	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, _: ["send"] }, args.role || "user");
+	if (name === "gs_scene") return cmdScene();
+	if (name === "gs_disconnect") return cmdDisconnect();
+	throw new Error(`Unknown tool ${name}`);
+}
+
+function mcpWrite(obj) {
+	const json = JSON.stringify(obj);
+	const header = `Content-Length: ${Buffer.byteLength(json)}\r\n\r\n`;
+	process.stdout.write(header + json);
+}
+
+async function runMcp() {
+	let buffer = Buffer.alloc(0);
+	process.stdin.on("data", (chunk) => {
+		buffer = Buffer.concat([buffer, chunk]);
+		while (true) {
+			const headerEnd = buffer.indexOf("\r\n\r\n");
+			if (headerEnd < 0) return;
+			const header = buffer.slice(0, headerEnd).toString("utf8");
+			const match = /Content-Length:\s*(\d+)/i.exec(header);
+			if (!match) {
+				buffer = buffer.slice(headerEnd + 4);
+				continue;
+			}
+			const length = Number(match[1]);
+			const start = headerEnd + 4;
+			if (buffer.length < start + length) return;
+			const body = buffer.slice(start, start + length).toString("utf8");
+			buffer = buffer.slice(start + length);
+			let msg;
+			try { msg = JSON.parse(body); } catch { continue; }
+			void handleMcp(msg);
+		}
+	});
+}
+
+async function handleMcp(msg) {
+	if (!msg || msg.jsonrpc !== "2.0") return;
+	if (msg.method === "notifications/initialized" || msg.method === "notifications/cancelled") return;
+	if (msg.id == null && msg.method) return;
+	try {
+		if (msg.method === "initialize") {
+			mcpWrite({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "gsforanything", version: "1.0.0" } } });
+			return;
+		}
+		if (msg.method === "tools/list") {
+			mcpWrite({ jsonrpc: "2.0", id: msg.id, result: { tools: TOOLS } });
+			return;
+		}
+		if (msg.method === "ping") {
+			mcpWrite({ jsonrpc: "2.0", id: msg.id, result: {} });
+			return;
+		}
+		if (msg.method === "tools/call") {
+			const name = msg.params?.name;
+			const args = msg.params?.arguments || {};
+			try {
+				const result = await callTool(name, args);
+				mcpWrite({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } });
+			} catch (err) {
+				mcpWrite({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: err.message }], isError: true } });
+			}
+			return;
+		}
+		mcpWrite({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } });
+	} catch (err) {
+		if (msg.id != null) mcpWrite({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: err.message } });
+	}
+}
+
+async function main() {
+	const args = parseArgs(process.argv.slice(2));
+	if (args.insecure || args["insecure"] === true) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+	const cmd = args._[0];
+	if (!cmd || cmd === "help" || args.help) {
+		process.stdout.write(`gs-agent — pair an external agent with a GS session
+
+  pair <CODE> --base URL --name "Claude Code"
+  status
+  prompts [--base URL]
+  transcript [--after N]
+  wait [--for user|assistant|system|any] [--timeout 120000]
+  reply --text "..." [--wait user]
+  send --text "..." [--role user]
+  scene
+  stream
+  disconnect
+  mcp
+
+Local self-signed HTTPS: add --insecure
+`);
+		return;
+	}
+	if (cmd === "mcp") {
+		await runMcp();
+		return;
+	}
+	const commands = {
+		pair: () => cmdPair(args),
+		status: () => cmdStatus(),
+		prompts: () => cmdPrompts(args),
+		transcript: () => cmdTranscript(args),
+		wait: () => cmdWait({ ...args, wait: args.for || args.wait }),
+		reply: () => cmdSend(args, "assistant"),
+		send: () => cmdSend(args, args.role || "user"),
+		scene: () => cmdScene(),
+		stream: () => cmdStream(),
+		disconnect: () => cmdDisconnect(),
+	};
+	if (!commands[cmd]) fail(`Unknown command ${cmd}`);
+	const result = await commands[cmd]();
+	if (cmd !== "stream") process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+}
+
+main().catch((err) => fail(err.message));
