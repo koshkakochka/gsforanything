@@ -883,6 +883,9 @@
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		#dchat-theme-agent-note {
+			margin: 0 0 8px; font-size: 12px; line-height: 1.35; color: rgba(255, 255, 255, 0.78);
+		}
 		html.gs-phone #desktop-agent-actions button { min-height: 44px; padding: 0 12px; }
 		html.gs-phone #desktop-agent-row { padding: 6px 12px; }
 
@@ -3437,33 +3440,35 @@
 				<button type="button" class="dchat-subtab" data-chat-section="theme">Theme</button>
 				<button type="button" class="dchat-subtab" data-chat-section="prompt" title="View and edit the Scene chat prompt">Prompt</button>
 			</div>
+			<!-- Model and pairing sit above Scene / Theme / Prompt so the Theme
+			     tab shows the same status as Scene. One menu, not a second. -->
+			<div id="desktop-model-row">
+				<label for="desktop-model-select">Model:</label>
+				<select id="desktop-model-select"></select>
+				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
+			</div>
+			<div id="desktop-ollama-model-row" style="display:none;">
+				<label for="desktop-ollama-model-select">Local model:</label>
+				<select id="desktop-ollama-model-select"></select>
+			</div>
+			<div id="desktop-agent-row">
+				<div id="desktop-agent-head">
+					<span id="desktop-agent-status">External agent: not connected</span>
+					<span id="desktop-agent-actions">
+						<button type="button" id="desktop-agent-connect">Pair an agent</button>
+						<button type="button" id="desktop-agent-copy" hidden>Copy code</button>
+						<button type="button" id="desktop-agent-new" hidden>New code</button>
+						<button type="button" id="desktop-agent-disconnect" hidden>Disconnect</button>
+					</span>
+				</div>
+				<div id="desktop-agent-code" hidden>
+					<div id="desktop-agent-code-value"></div>
+					<div id="desktop-agent-expiry"></div>
+				</div>
+				<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
+			</div>
 
 			<div id="dchat-chat-section-scene" class="dchat-chat-section active">
-				<div id="desktop-model-row">
-					<label for="desktop-model-select">Model:</label>
-					<select id="desktop-model-select"></select>
-					<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
-				</div>
-				<div id="desktop-ollama-model-row" style="display:none;">
-					<label for="desktop-ollama-model-select">Local model:</label>
-					<select id="desktop-ollama-model-select"></select>
-				</div>
-				<div id="desktop-agent-row">
-					<div id="desktop-agent-head">
-						<span id="desktop-agent-status">External agent: not connected</span>
-						<span id="desktop-agent-actions">
-							<button type="button" id="desktop-agent-connect">Pair an agent</button>
-							<button type="button" id="desktop-agent-copy" hidden>Copy code</button>
-							<button type="button" id="desktop-agent-new" hidden>New code</button>
-							<button type="button" id="desktop-agent-disconnect" hidden>Disconnect</button>
-						</span>
-					</div>
-					<div id="desktop-agent-code" hidden>
-						<div id="desktop-agent-code-value"></div>
-						<div id="desktop-agent-expiry"></div>
-					</div>
-					<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
-				</div>
 				<div id="desktop-chat-messages"></div>
 				<!-- Live camera preview (📷, photoCapture.js): between the bubbles and the button row. -->
 				<div id="gs-camera-panel" hidden></div>
@@ -3515,6 +3520,7 @@
 			<div id="dchat-chat-section-theme" class="dchat-chat-section">
 				<div id="dchat-theme-chat">
 					<div class="dchat-section-label">Theme restyle chat</div>
+					<p id="dchat-theme-agent-note">Theme chat uses the same model as Scene.</p>
 					<label class="dchat-theme-remember" title="Off by default. When checked, the last applied theme is saved and restored next visit.">
 						<input type="checkbox" id="dchat-theme-remember" />
 						Remember theme

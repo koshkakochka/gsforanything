@@ -37,7 +37,7 @@ export function describeAgentRow(state, now = Date.now()) {
 	if (error) help = error;
 	else if (paired && showCode) help = "New code below. The connected agent keeps working until another tool pairs with this code.";
 	else if (paired && state.backend === "agent") help = "This tool answers the chat and can change the scene. Cloud models stay in the list.";
-	else if (paired) help = "The tool can read this chat and add messages. Select External agent to let it answer.";
+	else if (paired) help = "The tool can read Scene chat. Theme chat is answered by this agent. Select External agent to let it answer Scene chat too.";
 	else if (showCode) help = "Enter this code in the agent tool. Select External agent as the model so that tool answers.";
 	else help = "Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.";
 	return {
@@ -120,6 +120,7 @@ export function createAgentLink(hooks) {
 			help.textContent = view.help;
 			help.classList.toggle("gs-agent-error", !!rowError);
 		}
+		hooks.onChrome?.();
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
 		else if (input && (input.placeholder.startsWith("Message your paired") || input.placeholder.startsWith("Pair an agent"))) {

@@ -618,7 +618,8 @@ test('theme tab sends external-agent replies through the theme applier', async (
 	const main = await readFile(path.join(root, 'site-source/main.js'), 'utf8');
 	const link = await readFile(path.join(root, 'site-source/agentLink.js'), 'utf8');
 	assert.equal(main.includes('Theme chat still uses a cloud model'), false);
-	assert.match(main, /waitForAssistant\('user', userContent \|\| '\(attached files\)', 120000, \{ channel: 'theme' \}\)/);
+	assert.match(main, /themeAnswersWithAgent\(\)/);
+	assert.match(main, /waitForAssistant\('user', userContent \|\| '\(attached files\)', themeAgentWaitMs\(\), \{ channel: 'theme' \}\)/);
 	assert.match(main, /onThemeAssistant: \(text\) => \{\s*applyThemeReply\(text\);/);
 	assert.match(main, /function applyThemeReply\(raw/);
 	assert.match(link, /if \(channel === "theme"\)/);

@@ -591,6 +591,52 @@ function getActiveModelDisplayName() {
 function thinkingStatusText() {
 	return `${getActiveModelDisplayName()} is thinking...`;
 }
+
+// Theme chat has no model of its own. A paired agent answers it even when
+// Scene is still on a cloud model. External agent selected, with nobody
+// paired yet, also takes this path so the send does not fall through to a provider.
+function themeAnswersWithAgent() {
+	return !!(agentLink?.isPaired() || selectedBackend === 'agent');
+}
+
+function themeAgentWaitMs() {
+	const n = Number(globalThis.__gsThemeAgentWaitMs);
+	return Number.isFinite(n) && n >= 200 ? n : 120000;
+}
+
+function themeAgentWaitLabel(ms = themeAgentWaitMs()) {
+	if (ms >= 60000 && ms % 60000 === 0) {
+		const minutes = ms / 60000;
+		return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+	}
+	const seconds = Math.max(1, Math.round(ms / 1000));
+	return `${seconds} second${seconds === 1 ? '' : 's'}`;
+}
+
+function syncThemeAgentNote() {
+	const note = document.getElementById('dchat-theme-agent-note');
+	if (!note) return;
+	const model = getActiveModelDisplayName();
+	const name = agentLink?.connectedName?.() || 'the external agent';
+	if (agentLink?.isPaired()) {
+		note.textContent = selectedBackend === 'agent'
+			? `Theme chat is answered by ${name}.`
+			: `Theme chat is answered by ${name}. Scene chat still uses ${model}.`;
+	} else if (selectedBackend === 'agent') {
+		note.textContent = 'External agent is selected. Pair one above, then send a theme request.';
+	} else {
+		note.textContent = `Theme chat uses ${model}, the same model as Scene.`;
+	}
+	if (dchatThemeChatInput) {
+		const agentPlaceholder = 'Ask the paired agent to restyle the theme...';
+		if (themeAnswersWithAgent() && agentLink?.isPaired()) dchatThemeChatInput.placeholder = agentPlaceholder;
+		else if (dchatThemeChatInput.placeholder === agentPlaceholder) dchatThemeChatInput.placeholder = 'e.g. dark emerald glass, soft rounded tabs...';
+	}
+}
+
+function clearThemePending() {
+	dchatThemeChatMessages?.querySelector('.gs-theme-pending')?.remove();
+}
 let selectedOllamaModel = null; // e.g. 'llama3.2:latest' - set once the Ollama model list loads
 let cachedPrompts = null; // { systemPrompt, fixCodePrompt, themePrompt } - fetched once from /api/prompts
 let pendingAttachments = []; // files staged via 📎 / drag-drop / paste, sent with the next scene message - see buildUserContent()
@@ -4605,9 +4651,7 @@ function applyThemeReply(raw, { alreadyStored = false } = {}) {
 	const text = typeof raw === 'string' ? raw : String(raw ?? '');
 	if (!alreadyStored) themeChatMessages.push({ role: 'assistant', content: text });
 	const { displayText, themes } = parseThemeJsonBlocks(text);
-	if (dchatThemeChatMessages?.lastChild?.classList?.contains('system')) {
-		dchatThemeChatMessages.lastChild.remove();
-	}
+	clearThemePending();
 	appendThemeChatBubble('assistant', displayText || '(theme applied)');
 	if (themes.length > 0) applyTheme(themes[themes.length - 1], { announce: true });
 }
@@ -4626,12 +4670,25 @@ async function sendThemeChat() {
 	appendThemeChatBubble('user', text || '(attached files)', themeAtts);
 	themeChatLoading = true;
 	if (dchatThemeChatSend) dchatThemeChatSend.disabled = true;
-	appendThemeChatBubble('system', thinkingStatusText());
+	const useAgent = themeAnswersWithAgent();
+	appendThemeChatBubble('system', useAgent
+		? `Waiting for ${agentLink?.connectedName() || 'the external agent'}…`
+		: thinkingStatusText());
+	dchatThemeChatMessages?.lastChild?.classList.add('gs-theme-pending');
 	renderDomChat();
 	try {
-		if (selectedBackend === 'agent') {
-			if (!agentLink?.isPaired()) throw new Error('No external agent is connected. Pair one under the model menu, then send again.');
-			const reply = await agentLink.waitForAssistant('user', userContent || '(attached files)', 120000, { channel: 'theme' });
+		if (useAgent) {
+			if (!agentLink?.isPaired()) throw new Error('No external agent is connected. Pair one above, then send again.');
+			let reply;
+			try {
+				reply = await agentLink.waitForAssistant('user', userContent || '(attached files)', themeAgentWaitMs(), { channel: 'theme' });
+			} catch (err) {
+				if (/did not reply in time/i.test(err.message || '')) {
+					const who = agentLink?.connectedName() || 'The external agent';
+					throw new Error(`${who} did not reply within ${themeAgentWaitLabel()}. The theme was not changed.`);
+				}
+				throw err;
+			}
 			applyThemeReply(reply);
 			return;
 		}
@@ -4664,9 +4721,7 @@ async function sendThemeChat() {
 		applyThemeReply(raw, { alreadyStored: true });
 		agentLink?.mirror('assistant', raw, { channel: 'theme' });
 	} catch (err) {
-		if (dchatThemeChatMessages?.lastChild?.classList?.contains('system')) {
-			dchatThemeChatMessages.lastChild.remove();
-		}
+		clearThemePending();
 		appendThemeChatBubble('system', `Error: ${err.message}`);
 		updateStatus(`Theme chat error: ${err.message}`, 'error');
 	} finally {
@@ -8493,6 +8548,7 @@ async function initModelSelect() {
 		desktopModelSelect.value = selectedBackend;
 		updateOllamaRowVisibility();
 		agentLink?.syncBackend(selectedBackend);
+		syncThemeAgentNote();
 		if (selectedBackend === 'ollama') refreshOllamaModelList();
 	} catch (err) {
 		console.error('Failed to load /api/backends:', err);
@@ -8503,6 +8559,7 @@ desktopModelSelect?.addEventListener('change', () => {
 	selectedBackend = desktopModelSelect.value;
 	updateOllamaRowVisibility();
 	agentLink?.syncBackend(selectedBackend);
+	syncThemeAgentNote();
 	if (selectedBackend === 'ollama') refreshOllamaModelList();
 });
 
@@ -8609,6 +8666,7 @@ agentLink = createAgentLink({
 	onThemeSystem: (text) => {
 		appendThemeChatBubble('system', text || '');
 	},
+	onChrome: () => syncThemeAgentNote(),
 	onStatus: (text) => updateStatus(text, ''),
 	onGap: () => {
 		displayMessages.push({ role: 'assistant', content: '[Earlier external-agent messages were trimmed on the server.]' });
