@@ -184,6 +184,13 @@ test('worker routes /api/agent to the Durable Object when bound, else memory', a
 	assert.ok(memoryBody.warning);
 	assert.match(memoryBody.pairingCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
 
+	const memoryDiscovery = await worker.fetch(new Request('https://gs.example/api/agent'), {});
+	const memoryDoc = await memoryDiscovery.json();
+	assert.equal(memoryDoc.store, 'memory');
+	assert.ok(memoryDoc.warning);
+	assert.match(memoryDoc.channels.theme, /theme-json/);
+	assert.match(memoryDoc.channels.scene, /vr-exec/);
+
 	let forwarded = '';
 	const env = {
 		AGENT_HUB: {
@@ -193,9 +200,21 @@ test('worker routes /api/agent to the Durable Object when bound, else memory', a
 			},
 		},
 	};
-	const viaDo = await worker.fetch(new Request('https://gs.example/api/agent'), env);
+	const viaWorker = await worker.fetch(new Request('https://gs.example/api/agent'), env);
+	const doc = await viaWorker.json();
+	assert.equal(forwarded, '');
+	assert.equal(doc.store, 'durable-object');
+	assert.equal(doc.warning, undefined);
+	assert.match(doc.channels.theme, /theme-json/);
+	assert.match(doc.routes.find((route) => String(route.path).includes('/events')).path, /channel/);
+
+	const viaDo = await worker.fetch(new Request('https://gs.example/api/agent/sessions', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}',
+	}), env);
 	assert.equal(forwarded, 'gs-agent-hub');
-	assert.match((await viaDo.json()).forwarded, /\/api\/agent$/);
+	assert.match((await viaDo.json()).forwarded, /\/api\/agent\/sessions$/);
 });
 
 test('Durable Object storage reloads a paired session', async () => {
@@ -232,6 +251,53 @@ test('Durable Object storage reloads a paired session', async () => {
 	assert.equal(view.paired, true);
 	assert.equal(view.agentName, 'GrokBot');
 	assert.equal(view.store, 'durable-object');
+});
+
+test('worker AgentHub filters theme events and discovery lists channels', async () => {
+	const { AgentHub } = await import('../../worker/agentHubObject.js');
+	const storage = new Map();
+	function ctx() {
+		return {
+			storage: {
+				get: async (key) => storage.get(key),
+				put: async (key, value) => { storage.set(key, value); },
+				delete: async (key) => { storage.delete(key); },
+			},
+			blockConcurrencyWhile: (fn) => fn(),
+			waitUntil: (p) => p,
+		};
+	}
+	const hub = new AgentHub(ctx(), {});
+	const origin = 'https://gs.example';
+	const created = await (await hub.fetch(new Request(`${origin}/api/agent/sessions`, { method: 'POST', body: '{}' }))).json();
+	const paired = await (await hub.fetch(new Request(`${origin}/api/agent/pair`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ pairingCode: created.pairingCode, agentName: 'Theme' }),
+	}))).json();
+	const info = await (await hub.fetch(new Request(`${origin}/api/agent`))).json();
+	assert.match(info.channels.theme, /theme-json/);
+	assert.equal(info.store, 'durable-object');
+
+	const post = (token, body) => hub.fetch(new Request(`${origin}/api/agent/sessions/${created.sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+		body: JSON.stringify(body),
+	}));
+	const scene = await post(created.browserToken, { role: 'user', text: 'scene line' });
+	assert.equal((await scene.json()).message.channel, 'scene');
+	const theme = await post(created.browserToken, { role: 'user', text: 'theme line', channel: 'theme' });
+	assert.equal((await theme.json()).message.channel, 'theme');
+	const bad = await post(paired.agentToken, { role: 'assistant', text: 'nope', channel: 'prompt' });
+	assert.equal(bad.status, 400);
+
+	const eventsRes = await hub.fetch(new Request(`${origin}/api/agent/sessions/${created.sessionId}/events?after=0&channel=theme`, {
+		headers: { authorization: `Bearer ${paired.agentToken}` },
+	}));
+	assert.equal(eventsRes.status, 200);
+	const events = await eventsRes.json();
+	assert.deepEqual(events.events.map((ev) => ev.message.text), ['theme line']);
+	assert.equal(events.events[0].message.channel, 'theme');
 });
 
 test('CLI pairs, replies, and reads the scene', async () => {
