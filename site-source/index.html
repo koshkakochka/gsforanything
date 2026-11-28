@@ -877,6 +877,11 @@
 			color: #fff; background: rgba(0, 0, 0, 0.28); border-radius: 8px; padding: 8px 10px;
 			user-select: text;
 		}
+		#desktop-agent-expiry {
+			margin-top: 4px; font-family: inherit; font-size: 11px; font-weight: 400;
+			letter-spacing: 0; color: rgba(255, 255, 255, 0.72);
+		}
+		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
 		html.gs-phone #desktop-agent-actions button { min-height: 44px; padding: 0 12px; }
 		html.gs-phone #desktop-agent-row { padding: 6px 12px; }
@@ -3420,7 +3425,10 @@
 							<button type="button" id="desktop-agent-disconnect" hidden>Disconnect</button>
 						</span>
 					</div>
-					<div id="desktop-agent-code" hidden></div>
+					<div id="desktop-agent-code" hidden>
+						<div id="desktop-agent-code-value"></div>
+						<div id="desktop-agent-expiry"></div>
+					</div>
 					<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 				</div>
 				<div id="desktop-chat-messages"></div>

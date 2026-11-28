@@ -333,7 +333,7 @@ export function createAgentHub(options = {}) {
 	}
 
 	function view(session, kind) {
-		return {
+		const base = {
 			sessionId: session.id,
 			paired: !!session.agentToken,
 			agentName: session.agentName,
@@ -345,6 +345,11 @@ export function createAgentHub(options = {}) {
 			scene: publicSceneStub(session.scene),
 			store: storeLabel,
 		};
+		if (kind === "browser" && session.pairingCode && now() <= session.pairingExpiresAt) {
+			base.pairingCode = session.pairingCode;
+			base.pairingExpiresAt = new Date(session.pairingExpiresAt).toISOString();
+		}
+		return base;
 	}
 
 	function wait(session, after, waitMs, pred, signal) {

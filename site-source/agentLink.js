@@ -12,12 +12,56 @@ function authHeaders(token, json) {
 	return headers;
 }
 
+/** What the pairing row should show. A new code stays visible while an agent is still connected. */
+export function describeAgentRow(state, now = Date.now()) {
+	const paired = !!state.paired;
+	const code = state.pairingCode || "";
+	const name = state.agentName || "External agent";
+	const showCode = !!code;
+	let expiry = "";
+	if (showCode && state.pairingExpiresAt) {
+		const ms = Date.parse(state.pairingExpiresAt) - now;
+		if (Number.isFinite(ms)) {
+			if (ms <= 0) expiry = "Code expired. Press New code again.";
+			else if (ms < 60000) expiry = "Expires in less than a minute";
+			else expiry = `Expires in ${Math.round(ms / 60000)} min`;
+		}
+	}
+	const error = state.error || "";
+	let status;
+	if (error) status = error;
+	else if (paired) status = `Connected: ${name}`;
+	else if (showCode) status = "Waiting for Claude Code, Grok Build, or GrokBot";
+	else status = "External agent: not connected";
+	let help;
+	if (error) help = error;
+	else if (paired && showCode) help = "New code below. The connected agent keeps working until another tool pairs with this code.";
+	else if (paired && state.backend === "agent") help = "This tool answers the chat and can change the scene. Cloud models stay in the list.";
+	else if (paired) help = "The tool can read this chat and add messages. Select External agent to let it answer.";
+	else if (showCode) help = "Enter this code in the agent tool. Select External agent as the model so that tool answers.";
+	else help = "Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.";
+	return {
+		showCode,
+		showCopy: showCode,
+		showDisconnect: paired,
+		showConnect: !state.session,
+		showNew: !!state.session,
+		status,
+		help,
+		expiry,
+		code,
+	};
+}
+
 export function createAgentLink(hooks) {
 	let session = null;
 	let cursor = 0;
 	let paired = false;
 	let agentName = "";
 	let pairingCode = "";
+	let pairingExpiresAt = "";
+	let pairingIssuedCursor = -1;
+	let rowError = "";
 	let pollGeneration = 0;
 	let backend = "";
 	let capture = null;
@@ -43,6 +87,8 @@ export function createAgentLink(hooks) {
 			browserToken: session.browserToken,
 			cursor,
 			pairingCode,
+			pairingExpiresAt,
+			pairingIssuedCursor,
 		}));
 	}
 
@@ -53,29 +99,29 @@ export function createAgentLink(hooks) {
 	function render() {
 		const status = statusEl();
 		if (!status) return;
-		const waiting = !!pairingCode && !paired;
-		if (paired) status.textContent = `Connected: ${agentName || "External agent"}`;
-		else if (waiting) status.textContent = "Waiting for Claude Code, Grok Build, or GrokBot";
-		else status.textContent = "External agent: not connected";
+		const view = describeAgentRow({
+			paired, pairingCode, pairingExpiresAt, agentName, backend, error: rowError, session: !!session,
+		});
+		status.textContent = view.status;
 		const code = codeEl();
-		if (code) {
-			code.textContent = pairingCode || "";
-			setHidden(code, !waiting);
-		}
-		setHidden(connectBtn(), !!session);
-		setHidden(copyBtn(), !waiting);
-		setHidden(newBtn(), !session);
-		setHidden(disconnectBtn(), !paired);
+		const value = document.getElementById("desktop-agent-code-value");
+		const expiry = document.getElementById("desktop-agent-expiry");
+		if (value) value.textContent = view.code;
+		else if (code) code.textContent = view.code;
+		if (expiry) expiry.textContent = view.expiry;
+		setHidden(code, !view.showCode);
+		setHidden(connectBtn(), !view.showConnect);
+		setHidden(copyBtn(), !view.showCopy);
+		setHidden(newBtn(), !view.showNew);
+		setHidden(disconnectBtn(), !view.showDisconnect);
 		const help = helpEl();
 		if (help) {
-			if (paired && backend === "agent") help.textContent = "This tool answers the chat and can change the scene. Cloud models stay in the list.";
-			else if (paired) help.textContent = "The tool can read this chat and add messages. Select External agent to let it answer.";
-			else if (waiting) help.textContent = "Enter this code in the agent tool. Select External agent as the model so that tool answers.";
-			else help.textContent = "Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.";
+			help.textContent = view.help;
+			help.classList.toggle("gs-agent-error", !!rowError);
 		}
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
-		else if (input && input.placeholder.startsWith("Message your paired") || (input && input.placeholder.startsWith("Pair an agent"))) {
+		else if (input && (input.placeholder.startsWith("Message your paired") || input.placeholder.startsWith("Pair an agent"))) {
 			input.placeholder = "Ask about the scene...";
 		}
 	}
@@ -93,7 +139,12 @@ export function createAgentLink(hooks) {
 		if (ev.type === "status") {
 			paired = !!ev.paired;
 			agentName = ev.agentName || "";
-			if (paired) pairingCode = "";
+			// A newer "paired" event means someone used the current code. An
+			// older event must not wipe a code minted after it.
+			if (paired && typeof ev.cursor === "number" && ev.cursor > pairingIssuedCursor) {
+				pairingCode = "";
+				pairingExpiresAt = "";
+			}
 			persist();
 			render();
 			return;
@@ -149,6 +200,8 @@ export function createAgentLink(hooks) {
 		paired = false;
 		agentName = "";
 		pairingCode = "";
+		pairingExpiresAt = "";
+		pairingIssuedCursor = -1;
 		cursor = 0;
 		pendingTurn = null;
 		clearTimeout(replyTimer);
@@ -165,15 +218,15 @@ export function createAgentLink(hooks) {
 				});
 				if (generation !== pollGeneration) break;
 				if (res.status === 404 || res.status === 401) {
+					rowError = data.error || "Agent session ended. Pair again.";
 					forget();
-					hooks.onStatus?.("Agent session ended. Pair again.");
+					hooks.onStatus?.(rowError);
 					break;
 				}
 				const data = await res.json();
 				if (typeof data.paired === "boolean") {
 					paired = data.paired;
 					agentName = data.agentName || "";
-					if (paired) pairingCode = "";
 					render();
 				}
 				ingest(data.events, data.gap);
@@ -200,10 +253,11 @@ export function createAgentLink(hooks) {
 		const data = await res.json();
 		if (!res.ok) throw new Error(data.error || `Could not start an agent session (${res.status})`);
 		session = { sessionId: data.sessionId, browserToken: data.browserToken };
-		pairingCode = data.pairingCode || "";
+		applyIssuedCode(data.pairingCode, data.pairingExpiresAt, data.cursor || 0);
 		paired = false;
 		agentName = "";
 		cursor = data.cursor || 0;
+		rowError = "";
 		persist();
 		render();
 		startPoll();
@@ -226,11 +280,17 @@ export function createAgentLink(hooks) {
 		session = { sessionId: saved.sessionId, browserToken: saved.browserToken };
 		cursor = saved.cursor || 0;
 		pairingCode = saved.pairingCode || "";
+		pairingExpiresAt = saved.pairingExpiresAt || "";
+		pairingIssuedCursor = Number.isFinite(saved.pairingIssuedCursor) ? saved.pairingIssuedCursor : cursor;
 		try {
 			const data = await request("GET", "");
 			paired = !!data.paired;
 			agentName = data.agentName || "";
-			if (paired) pairingCode = "";
+			if (data.pairingCode) applyIssuedCode(data.pairingCode, data.pairingExpiresAt, data.cursor);
+			else {
+				pairingCode = "";
+				pairingExpiresAt = "";
+			}
 			if (typeof data.cursor === "number") cursor = data.cursor;
 			persist();
 			render();
@@ -258,8 +318,21 @@ export function createAgentLink(hooks) {
 		}, 120000);
 	}
 
+	function applyIssuedCode(code, expiresAt, issuedCursor) {
+		pairingCode = code || "";
+		pairingExpiresAt = expiresAt || "";
+		if (typeof issuedCursor === "number") pairingIssuedCursor = issuedCursor;
+		else pairingIssuedCursor = cursor;
+	}
+
+	function showRowError(err) {
+		rowError = err?.message || "Could not create a pairing code.";
+		hooks.onStatus?.(rowError);
+		render();
+	}
+
 	connectBtn()?.addEventListener("click", () => {
-		ensureSession().catch((err) => hooks.onStatus?.(err.message));
+		ensureSession().catch((err) => showRowError(err));
 	});
 	copyBtn()?.addEventListener("click", async () => {
 		if (!pairingCode) return;
@@ -280,16 +353,18 @@ export function createAgentLink(hooks) {
 	});
 	newBtn()?.addEventListener("click", async () => {
 		try {
+			rowError = "";
 			if (!session) {
 				await createSession();
 				return;
 			}
 			const data = await request("POST", "/pairing", {});
-			pairingCode = data.pairingCode || "";
+			if (!data.pairingCode) throw new Error("The server did not return a pairing code.");
+			applyIssuedCode(data.pairingCode, data.pairingExpiresAt, cursor);
 			persist();
 			render();
 		} catch (err) {
-			hooks.onStatus?.(err.message);
+			showRowError(err);
 		}
 	});
 	disconnectBtn()?.addEventListener("click", async () => {

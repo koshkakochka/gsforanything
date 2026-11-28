@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAgentHub } from '../../site-source/agentHub.js';
 import { handleAgentHttp, serveAgentHttp } from '../../site-source/agentApi.js';
+import { describeAgentRow } from '../../site-source/agentLink.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const script = path.join(root, 'skills/gsforanything/scripts/gs-agent.mjs');
@@ -308,4 +309,96 @@ test('MCP stdio answers initialize and tools/list as newline-delimited JSON', as
 	const names = (listed?.result?.tools || []).map((t) => t.name);
 	for (const name of ['gs_pair', 'gs_wait', 'gs_reply', 'gs_scene']) assert.ok(names.includes(name), names.join(','));
 	assert.deepEqual(pong?.result, {});
+});
+
+test('new pairing code while connected does not drop the current agent', async () => {
+	const hub = createAgentHub();
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const first = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.pairingCode, agentName: 'First agent' },
+	}))).body;
+	const minted = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/pairing`, {
+		token: created.browserToken,
+		body: {},
+	}));
+	assert.equal(minted.status, 200);
+	assert.match(minted.body.pairingCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+	assert.notEqual(minted.body.pairingCode, created.pairingCode);
+	assert.equal(minted.body.paired, true);
+	assert.ok(minted.body.pairingExpiresAt);
+	const oldCode = await handleAgentHttp(hub, req('POST', '/api/agent/pair', { body: { pairingCode: created.pairingCode } }));
+	assert.equal(oldCode.status, 404);
+	const still = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: first.agentToken,
+		body: { role: 'assistant', text: 'still here' },
+	}));
+	assert.equal(still.status, 200);
+	assert.equal(still.body.message.text, 'still here');
+	const browserView = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: created.browserToken }));
+	assert.equal(browserView.body.pairingCode, minted.body.pairingCode);
+	assert.equal(browserView.body.paired, true);
+	const agentView = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: first.agentToken }));
+	assert.equal(agentView.body.pairingCode, undefined);
+	const second = await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: minted.body.pairingCode, agentName: 'Second agent' },
+	}));
+	assert.equal(second.status, 200);
+	assert.equal(second.body.agentName, 'Second agent');
+	const kicked = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: first.agentToken,
+		body: { role: 'assistant', text: 'nope' },
+	}));
+	assert.equal(kicked.status, 401);
+	const next = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: second.body.agentToken,
+		body: { role: 'assistant', text: 'replaced' },
+	}));
+	assert.equal(next.status, 200);
+	const after = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: created.browserToken }));
+	assert.equal(after.body.pairingCode, undefined);
+	assert.equal(after.body.agentName, 'Second agent');
+});
+
+test('new code is also issued when nobody is connected', async () => {
+	const hub = createAgentHub();
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const minted = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/pairing`, {
+		token: created.browserToken,
+		body: {},
+	}));
+	assert.equal(minted.status, 200);
+	assert.equal(minted.body.paired, false);
+	assert.notEqual(minted.body.pairingCode, created.pairingCode);
+	const paired = await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: minted.body.pairingCode, agentName: 'Late agent' },
+	}));
+	assert.equal(paired.status, 200);
+	const stale = await handleAgentHttp(hub, req('POST', '/api/agent/pair', { body: { pairingCode: created.pairingCode } }));
+	assert.equal(stale.status, 404);
+});
+
+test('pairing row keeps a new code visible while an agent is connected', () => {
+	const now = Date.parse('2026-11-28T18:00:00.000Z');
+	const expires = new Date(now + 15 * 60 * 1000).toISOString();
+	const connected = describeAgentRow({
+		session: true, paired: true, agentName: 'GSForAnything Agent', pairingCode: '', backend: 'claude',
+	}, now);
+	assert.equal(connected.showCode, false);
+	assert.equal(connected.status, 'Connected: GSForAnything Agent');
+	assert.match(connected.help, /Select External agent/);
+	const fresh = describeAgentRow({
+		session: true, paired: true, agentName: 'GSForAnything Agent', pairingCode: 'ABCD-EFGH', pairingExpiresAt: expires, backend: 'claude',
+	}, now);
+	assert.equal(fresh.showCode, true);
+	assert.equal(fresh.showCopy, true);
+	assert.equal(fresh.showDisconnect, true);
+	assert.equal(fresh.code, 'ABCD-EFGH');
+	assert.equal(fresh.expiry, 'Expires in 15 min');
+	assert.match(fresh.help, /keeps working/);
+	const waiting = describeAgentRow({ session: true, paired: false, pairingCode: 'WXYZ-2345', pairingExpiresAt: expires }, now);
+	assert.equal(waiting.showCode, true);
+	assert.match(waiting.status, /Waiting/);
+	const failed = describeAgentRow({ session: true, paired: true, agentName: 'GSForAnything Agent', error: 'Could not create a pairing code.' }, now);
+	assert.equal(failed.status, 'Could not create a pairing code.');
+	assert.equal(failed.help, 'Could not create a pairing code.');
 });
