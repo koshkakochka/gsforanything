@@ -18,7 +18,8 @@ PROD_WORKER_NAME="gs"
 DEV_WORKER_NAME="gs-dev"
 PROD_KV_ID="0e333b55e246449e9f97cb7e90d32f7a"
 DEV_KV_ID="07dcdd515d524614b1d3e2ff0c2faa3a"
-DEV_WORKERS_HOST="gs-dev.krossruiz.workers.dev"
+# workers_dev is false, so gs-dev.krossruiz.workers.dev is not published.
+# A 404 there still counts as "reachable" to curl, which made smoke fail.
 DEV_CUSTOM_HOST="dev.gsforanything.com"
 PROD_HOSTS=(
   gsforanything.com

@@ -2,7 +2,7 @@
 
 A WebXR app that lets you talk to Claude (or a local Ollama model) inside
 VR and have it modify the 3D scene live. Live deploy:
-https://gsforanything.com (fallback: https://gs.krossruiz.workers.dev). See [howIWork.md](howIWork.md) for how the
+https://gsforanything.com (www.gsforanything.com). `workers_dev` is off, so there is no `*.workers.dev` URL. See [howIWork.md](howIWork.md) for how the
 pieces fit together.
 
 ## Quick start
