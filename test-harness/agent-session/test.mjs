@@ -184,6 +184,13 @@ test('worker routes /api/agent to the Durable Object when bound, else memory', a
 	assert.ok(memoryBody.warning);
 	assert.match(memoryBody.pairingCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
 
+	const memoryDiscovery = await worker.fetch(new Request('https://gs.example/api/agent'), {});
+	const memoryDoc = await memoryDiscovery.json();
+	assert.equal(memoryDoc.store, 'memory');
+	assert.ok(memoryDoc.warning);
+	assert.match(memoryDoc.channels.theme, /theme-json/);
+	assert.match(memoryDoc.channels.scene, /vr-exec/);
+
 	let forwarded = '';
 	const env = {
 		AGENT_HUB: {
@@ -193,9 +200,21 @@ test('worker routes /api/agent to the Durable Object when bound, else memory', a
 			},
 		},
 	};
-	const viaDo = await worker.fetch(new Request('https://gs.example/api/agent'), env);
+	const viaWorker = await worker.fetch(new Request('https://gs.example/api/agent'), env);
+	const doc = await viaWorker.json();
+	assert.equal(forwarded, '');
+	assert.equal(doc.store, 'durable-object');
+	assert.equal(doc.warning, undefined);
+	assert.match(doc.channels.theme, /theme-json/);
+	assert.match(doc.routes.find((route) => String(route.path).includes('/events')).path, /channel/);
+
+	const viaDo = await worker.fetch(new Request('https://gs.example/api/agent/sessions', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: '{}',
+	}), env);
 	assert.equal(forwarded, 'gs-agent-hub');
-	assert.match((await viaDo.json()).forwarded, /\/api\/agent$/);
+	assert.match((await viaDo.json()).forwarded, /\/api\/agent\/sessions$/);
 });
 
 test('Durable Object storage reloads a paired session', async () => {
@@ -232,6 +251,53 @@ test('Durable Object storage reloads a paired session', async () => {
 	assert.equal(view.paired, true);
 	assert.equal(view.agentName, 'GrokBot');
 	assert.equal(view.store, 'durable-object');
+});
+
+test('worker AgentHub filters theme events and discovery lists channels', async () => {
+	const { AgentHub } = await import('../../worker/agentHubObject.js');
+	const storage = new Map();
+	function ctx() {
+		return {
+			storage: {
+				get: async (key) => storage.get(key),
+				put: async (key, value) => { storage.set(key, value); },
+				delete: async (key) => { storage.delete(key); },
+			},
+			blockConcurrencyWhile: (fn) => fn(),
+			waitUntil: (p) => p,
+		};
+	}
+	const hub = new AgentHub(ctx(), {});
+	const origin = 'https://gs.example';
+	const created = await (await hub.fetch(new Request(`${origin}/api/agent/sessions`, { method: 'POST', body: '{}' }))).json();
+	const paired = await (await hub.fetch(new Request(`${origin}/api/agent/pair`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ pairingCode: created.pairingCode, agentName: 'Theme' }),
+	}))).json();
+	const info = await (await hub.fetch(new Request(`${origin}/api/agent`))).json();
+	assert.match(info.channels.theme, /theme-json/);
+	assert.equal(info.store, 'durable-object');
+
+	const post = (token, body) => hub.fetch(new Request(`${origin}/api/agent/sessions/${created.sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+		body: JSON.stringify(body),
+	}));
+	const scene = await post(created.browserToken, { role: 'user', text: 'scene line' });
+	assert.equal((await scene.json()).message.channel, 'scene');
+	const theme = await post(created.browserToken, { role: 'user', text: 'theme line', channel: 'theme' });
+	assert.equal((await theme.json()).message.channel, 'theme');
+	const bad = await post(paired.agentToken, { role: 'assistant', text: 'nope', channel: 'prompt' });
+	assert.equal(bad.status, 400);
+
+	const eventsRes = await hub.fetch(new Request(`${origin}/api/agent/sessions/${created.sessionId}/events?after=0&channel=theme`, {
+		headers: { authorization: `Bearer ${paired.agentToken}` },
+	}));
+	assert.equal(eventsRes.status, 200);
+	const events = await eventsRes.json();
+	assert.deepEqual(events.events.map((ev) => ev.message.text), ['theme line']);
+	assert.equal(events.events[0].message.channel, 'theme');
 });
 
 test('CLI pairs, replies, and reads the scene', async () => {
@@ -307,7 +373,7 @@ test('MCP stdio answers initialize and tools/list as newline-delimited JSON', as
 	assert.equal(init?.result?.serverInfo?.name, 'gsforanything');
 	assert.equal(init?.result?.protocolVersion, '2024-11-05');
 	const names = (listed?.result?.tools || []).map((t) => t.name);
-	for (const name of ['gs_pair', 'gs_wait', 'gs_reply', 'gs_scene']) assert.ok(names.includes(name), names.join(','));
+	for (const name of ['gs_pair', 'gs_wait', 'gs_reply', 'gs_scene', 'gs_mirror']) assert.ok(names.includes(name), names.join(','));
 	assert.deepEqual(pong?.result, {});
 });
 
@@ -401,4 +467,162 @@ test('pairing row keeps a new code visible while an agent is connected', () => {
 	const failed = describeAgentRow({ session: true, paired: true, agentName: 'GSForAnything Agent', error: 'Could not create a pairing code.' }, now);
 	assert.equal(failed.status, 'Could not create a pairing code.');
 	assert.equal(failed.help, 'Could not create a pairing code.');
+});
+
+test('theme channel is optional, filterable, and does not satisfy a scene wait', async () => {
+	const hub = createAgentHub();
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const paired = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.pairingCode, agentName: 'Theme agent' },
+	}))).body;
+	const id = created.sessionId;
+	const sceneMsg = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'red box' },
+	}));
+	assert.equal(sceneMsg.body.message.channel, 'scene');
+	const bad = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'assistant', text: 'nope', channel: 'prompt' },
+	}));
+	assert.equal(bad.status, 400);
+	assert.match(bad.body.error, /channel/);
+
+	const themeMsg = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'make it warm', channel: 'theme' },
+	}));
+	assert.equal(themeMsg.body.message.channel, 'theme');
+	assert.equal(themeMsg.body.message.source, 'browser');
+
+	const themeEvents = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=0&channel=theme`, {
+		token: paired.agentToken,
+	}));
+	assert.deepEqual(themeEvents.body.events.map((ev) => ev.message.text), ['make it warm']);
+	assert.ok(themeEvents.body.cursor >= themeMsg.body.cursor);
+
+	const sceneEvents = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=0&channel=scene`, {
+		token: paired.agentToken,
+	}));
+	assert.ok(sceneEvents.body.events.some((ev) => ev.message.text === 'red box'));
+	assert.equal(sceneEvents.body.events.some((ev) => ev.message.channel === 'theme'), false);
+
+	const all = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=0`, { token: paired.agentToken }));
+	assert.equal(all.body.events.filter((ev) => ev.type === 'message').length, 2);
+
+	const pending = handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=${themeEvents.body.cursor}&waitMs=2000&waitFor=user&channel=theme`, {
+		token: paired.agentToken,
+	}));
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'scene noise' },
+	}));
+	await new Promise((resolve) => setTimeout(resolve, 40));
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'theme please', channel: 'theme' },
+	}));
+	const got = await pending;
+	assert.equal(got.body.timedOut, false);
+	assert.deepEqual(got.body.events.map((ev) => ev.message.text), ['theme please']);
+	assert.equal(got.body.events[0].message.channel, 'theme');
+
+	const replyWait = handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'assistant', text: 'theme applied', channel: 'theme', waitFor: 'user', waitMs: 300 },
+	}));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: created.browserToken,
+		body: { role: 'user', text: 'still the scene chat' },
+	}));
+	const ignored = await replyWait;
+	assert.equal(ignored.body.timedOut, true);
+
+	const put = await handleAgentHttp(hub, req('PUT', `/api/agent/sessions/${id}/scene`, {
+		token: created.browserToken,
+		body: {
+			revision: 4,
+			summary: 'box plus theme',
+			codeBlocks: ['scene.add(box)'],
+			loaded: false,
+			theme: {
+				name: 'Warm paper',
+				cssVars: { '--dchat-bg': '#f6f1e7', color: 'nope', '--ok': 'yes' },
+				customCSS: '#desktop-chat { color: red }',
+			},
+		},
+	}));
+	assert.equal(put.status, 200);
+	assert.equal(put.body.scene.theme.name, 'Warm paper');
+	const read = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/scene`, { token: paired.agentToken }));
+	assert.equal(read.body.scene.theme.cssVars['--dchat-bg'], '#f6f1e7');
+	assert.equal(read.body.scene.theme.cssVars['--ok'], 'yes');
+	assert.equal(read.body.scene.theme.cssVars.color, undefined);
+	assert.equal(read.body.scene.theme.customCSS, '#desktop-chat { color: red }');
+	assert.deepEqual(read.body.scene.codeBlocks, ['scene.add(box)']);
+	const sceneEvent = (await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=${got.body.cursor}`, {
+		token: paired.agentToken,
+	}))).body.events.find((ev) => ev.type === 'scene');
+	assert.equal(sceneEvent.scene.theme.name, 'Warm paper');
+	assert.equal(sceneEvent.scene.codeBlocks, undefined);
+
+	const info = await handleAgentHttp(hub, req('GET', '/api/agent'));
+	assert.match(info.body.channels.theme, /theme-json/);
+	assert.match(info.body.routes.find((route) => String(route.path).includes('/events')).path, /channel/);
+});
+
+test('mirror posts user then assistant, normalizes vr-exec fences, and appends a log line', async () => {
+	const hub = createAgentHub();
+	const { server, base } = await listen(hub);
+	const home = await mkdtemp(path.join(tmpdir(), 'gs-mirror-'));
+	const created = await (await fetch(base + '/api/agent/sessions', { method: 'POST', body: '{}' })).json();
+	const run = (args) => new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, [script, ...args], {
+			env: { ...process.env, GS_AGENT_HOME: home, GS_BASE_URL: base },
+		});
+		let out = '';
+		let err = '';
+		child.stdout.on('data', (chunk) => { out += chunk; });
+		child.stderr.on('data', (chunk) => { err += chunk; });
+		child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(err || out || `exit ${code}`))));
+	});
+	await run(['pair', created.pairingCode, '--base', base, '--name', 'Mirror']);
+	const reply = '```vr-exec javascript\nscene.add(box);\n```\n';
+	const mirrored = JSON.parse(await run(['mirror', '--user-text', 'add a box', '--reply-text', reply, '--channel', 'theme']));
+	assert.equal(mirrored.ok, true);
+	assert.equal(mirrored.channel, 'theme');
+	assert.equal(mirrored.posted, 2);
+	const events = await (await fetch(`${base}/api/agent/sessions/${created.sessionId}/events?after=0&channel=theme`, {
+		headers: { authorization: `Bearer ${created.browserToken}` },
+	})).json();
+	assert.equal(events.events[0].message.role, 'user');
+	assert.equal(events.events[0].message.text, 'add a box');
+	assert.equal(events.events[0].message.channel, 'theme');
+	assert.equal(events.events[1].message.role, 'assistant');
+	assert.equal(events.events[1].message.text, '```vr-exec\nscene.add(box);\n```\n');
+	const log = await readFile(path.join(home, 'mirror-log.jsonl'), 'utf8');
+	const line = JSON.parse(log.trim().split('\n').at(-1));
+	assert.equal(line.channel, 'theme');
+	assert.equal(line.userText, 'add a box');
+	assert.equal(line.replyText, '```vr-exec\nscene.add(box);\n```\n');
+	assert.equal(line.sessionId, created.sessionId);
+	const sceneOnly = JSON.parse(await run(['mirror', '--reply-text', '```vr-exec python\npass\n```']));
+	assert.equal(sceneOnly.channel, 'scene');
+	assert.equal(sceneOnly.posted, 1);
+	server.close();
+});
+
+test('theme tab sends external-agent replies through the theme applier', async () => {
+	const main = await readFile(path.join(root, 'site-source/main.js'), 'utf8');
+	const link = await readFile(path.join(root, 'site-source/agentLink.js'), 'utf8');
+	assert.equal(main.includes('Theme chat still uses a cloud model'), false);
+	assert.match(main, /themeAnswersWithAgent\(\)/);
+	assert.match(main, /waitForAssistant\('user', userContent \|\| '\(attached files\)', themeAgentWaitMs\(\), \{ channel: 'theme' \}\)/);
+	assert.match(main, /onThemeAssistant: \(text\) => \{\s*applyThemeReply\(text\);/);
+	assert.match(main, /function applyThemeReply\(raw/);
+	assert.match(link, /if \(channel === "theme"\)/);
+	assert.match(link, /hooks\.onThemeAssistant\?\.\(message\.text/);
+	assert.equal(link.includes('executeVrCode'), false);
 });

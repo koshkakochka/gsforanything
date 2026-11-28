@@ -47,7 +47,7 @@ function clientIp(headers, explicit) {
 function discovery(origin, hub, ephemeral, warningText) {
 	return {
 		name: "gsforanything agent session",
-		summary: "Pair an external agent with a live GS chat. The agent reads the transcript and scene, and its assistant messages are shown in the chat and run as vr-exec code when External agent is the selected model.",
+		summary: "Pair an external agent with a live GS chat. Scene chat is the default channel. Theme chat (the Theme tab) uses channel \"theme\": those assistant replies are applied as themes, not as vr-exec scene code.",
 		store: hub.storeLabel,
 		...(ephemeral ? { warning: warningText || ephemeralWarning() } : {}),
 		promptsUrl: `${origin}/api/prompts`,
@@ -63,15 +63,19 @@ function discovery(origin, hub, ephemeral, warningText) {
 			{ method: "DELETE", path: "/api/agent/sessions/:id", who: "browser" },
 			{ method: "POST", path: "/api/agent/sessions/:id/pairing", who: "browser", note: "Mint a new pairing code. Using it replaces the connected agent." },
 			{ method: "POST", path: "/api/agent/sessions/:id/disconnect", who: "either", note: "Drops the agent token. The session stays so a new code can be issued." },
-			{ method: "POST", path: "/api/agent/sessions/:id/messages", who: "either", body: { role: "user|assistant|system", text: "...", clientId: "optional", waitFor: "user|assistant|system|any", waitMs: 20000 } },
-			{ method: "GET", path: "/api/agent/sessions/:id/events?after=<cursor>&waitMs=<ms>&waitFor=<role>", who: "either", note: "Long-poll. waitMs is capped at 20 seconds; call again to keep waiting." },
+			{ method: "POST", path: "/api/agent/sessions/:id/messages", who: "either", body: { role: "user|assistant|system", text: "...", channel: "scene|theme (default scene)", clientId: "optional", waitFor: "user|assistant|system|any", waitMs: 20000 } },
+			{ method: "GET", path: "/api/agent/sessions/:id/events?after=<cursor>&waitMs=<ms>&waitFor=<role>&channel=<scene|theme>", who: "either", note: "Long-poll. Omit channel to receive every event. waitMs is capped at 20 seconds." },
 			{ method: "GET", path: "/api/agent/sessions/:id/stream?after=<cursor>", who: "either", note: "Server-sent events: hello, message, scene, status, ping." },
 			{ method: "PUT", path: "/api/agent/sessions/:id/scene", who: "browser" },
 			{ method: "GET", path: "/api/agent/sessions/:id/scene", who: "either" },
 		],
+		channels: {
+			scene: "Default. Assistant replies run vr-exec in the 3D scene.",
+			theme: "Theme tab. Assistant replies are applied as theme-json / theme-css. Omit channel and the message is scene.",
+		},
 		roles: {
 			user: "A line in the chat. From the browser, this is the person in GS. From the agent, it is injected as a participant and is not sent to a cloud model.",
-			assistant: "A reply. When it comes from the agent, GS shows it and runs fenced vr-exec blocks.",
+			assistant: "A reply. Scene-channel replies run vr-exec. Theme-channel replies are applied as the Theme tab's theme.",
 			system: "A note, such as a code error the agent should fix. Not spoken by the person in the headset.",
 		},
 	};
@@ -183,7 +187,8 @@ export async function handleAgentHttp(hub, req) {
 		const after = req.searchParams?.get("after") || "0";
 		const waitMs = req.searchParams?.get("waitMs") || "0";
 		const waitFor = req.searchParams?.get("waitFor") || "";
-		return present(await hub.getEvents(sessionId, token, after, waitMs, waitFor, req.signal));
+		const channel = req.searchParams?.get("channel") || "";
+		return present(await hub.getEvents(sessionId, token, after, waitMs, waitFor, req.signal, channel));
 	}
 	if (action === "stream" && method === "GET") {
 		const after = req.searchParams?.get("after") || "0";

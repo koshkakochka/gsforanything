@@ -315,6 +315,14 @@ async function handleApi(request, env) {
   if (method === "OPTIONS") return json({ ok: true });
 
   if (path === "/api/agent" || path.startsWith("/api/agent/")) {
+    // Discovery is answered here, from this script. Session traffic still goes
+    // to the AgentHub Durable Object. An active object can keep running the
+    // previous script for a few minutes after deploy, so GET /api/agent must
+    // not depend on that object to describe scene and theme channels.
+    if (method === "GET" && path === "/api/agent") {
+      const storeLabel = env.AGENT_HUB ? "durable-object" : "memory";
+      return workerAgentResponse({ storeLabel }, request, { ephemeral: !env.AGENT_HUB });
+    }
     if (env.AGENT_HUB) {
       const id = env.AGENT_HUB.idFromName("gs-agent-hub");
       return env.AGENT_HUB.get(id).fetch(request);

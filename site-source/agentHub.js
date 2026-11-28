@@ -12,6 +12,8 @@
 // persists each snapshot. Waiters and SSE subscribers are process-local and
 // are never written to storage.
 
+import { fitSceneCodeBlocks } from "./sceneSource.js";
+
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const AGENT_LIMITS = {
@@ -85,10 +87,24 @@ function fail(status, error, extra) {
 	return { ok: false, status, error, ...extra };
 }
 
-function waitPredicate(waitFor) {
-	if (!waitFor) return null;
-	if (waitFor === "any") return () => true;
-	return (ev) => ev.type === "message" && ev.message?.role === waitFor;
+function messageChannel(message) {
+	return message?.channel === "theme" ? "theme" : "scene";
+}
+
+function normalizeChannel(value) {
+	if (value == null || value === "" || value === "all") return "";
+	if (value === "scene" || value === "theme") return value;
+	return null;
+}
+
+function waitPredicate(waitFor, channel) {
+	if (!waitFor && !channel) return null;
+	return (ev) => {
+		if (ev.type !== "message") return false;
+		if (channel && messageChannel(ev.message) !== channel) return false;
+		if (!waitFor || waitFor === "any") return true;
+		return ev.message?.role === waitFor;
+	};
 }
 
 function stripControls(value, max) {
@@ -106,14 +122,44 @@ function sanitizeScene(input, now) {
 		type: typeof o?.type === "string" ? o.type.slice(0, 60) : "",
 		position: Array.isArray(o?.position) ? o.position.slice(0, 3).map((n) => (Number.isFinite(Number(n)) ? Number(n) : 0)) : undefined,
 	})) : [];
-	const codeBlocks = Array.isArray(input.codeBlocks)
-		? input.codeBlocks.slice(0, 30).map((c) => String(c).slice(0, 8000))
-		: [];
+	const fitted = fitSceneCodeBlocks(Array.isArray(input.codeBlocks) ? input.codeBlocks : []);
+	const name = stripControls(input.name, 120);
+	const source = ["community", "file", "scene", "session", "blank"].includes(input.source) ? input.source : "";
+	const communityId = typeof input.communityId === "string" ? input.communityId.slice(0, 80) : "";
 	const chatTail = Array.isArray(input.chatTail) ? input.chatTail.slice(-12).map((m) => ({
 		role: m?.role === "user" ? "user" : "assistant",
 		text: typeof m?.text === "string" ? m.text.slice(0, 500) : "",
 	})) : [];
-	const scene = { revision, summary, objects, codeBlocks, chatTail, updatedAt: now };
+	let theme = null;
+	if (input.theme && typeof input.theme === "object") {
+		const cssVars = {};
+		const rawVars = input.theme.cssVars && typeof input.theme.cssVars === "object" ? input.theme.cssVars : {};
+		for (const [key, value] of Object.entries(rawVars)) {
+			if (typeof key !== "string" || !key.startsWith("--") || typeof value !== "string") continue;
+			if (Object.keys(cssVars).length >= 40) break;
+			cssVars[key.slice(0, 64)] = value.slice(0, 200);
+		}
+		theme = {
+			name: stripControls(input.theme.name, 80) || "Theme",
+			cssVars,
+			customCSS: typeof input.theme.customCSS === "string" ? input.theme.customCSS.slice(0, 8000) : "",
+		};
+	}
+	const scene = {
+		revision,
+		summary,
+		name,
+		source,
+		communityId,
+		loaded: input.loaded === true,
+		truncated: !!(fitted.truncated || input.truncated),
+		omittedBlocks: fitted.omittedBlocks,
+		objects,
+		codeBlocks: fitted.codeBlocks,
+		chatTail,
+		...(theme ? { theme } : {}),
+		updatedAt: now,
+	};
 	if (JSON.stringify(scene).length > AGENT_LIMITS.maxSceneChars) {
 		return { error: "Scene state is too large" };
 	}
@@ -125,9 +171,25 @@ function publicSceneStub(scene) {
 	return {
 		revision: scene.revision,
 		summary: scene.summary,
+		name: scene.name || "",
+		source: scene.source || "",
+		loaded: !!scene.loaded,
 		updatedAt: scene.updatedAt,
 		objectCount: Array.isArray(scene.objects) ? scene.objects.length : 0,
 		codeBlockCount: Array.isArray(scene.codeBlocks) ? scene.codeBlocks.length : 0,
+		truncated: !!scene.truncated,
+		omittedBlocks: scene.omittedBlocks || 0,
+		...(scene.theme ? { theme: scene.theme } : {}),
+	};
+}
+
+function sceneEventBody(scene) {
+	const stub = publicSceneStub(scene);
+	if (!scene?.loaded) return stub;
+	return {
+		...stub,
+		communityId: scene.communityId || undefined,
+		codeBlocks: scene.codeBlocks || [],
 	};
 }
 
@@ -535,6 +597,9 @@ export function createAgentHub(options = {}) {
 		if (waitFor != null && waitFor !== "" && !WAIT_FOR.has(waitFor)) {
 			return fail(400, "waitFor must be user, assistant, system, or any");
 		}
+		const channel = normalizeChannel(input?.channel);
+		if (channel === null) return fail(400, "channel must be scene or theme");
+		const messageChannelName = channel || "scene";
 		let clientId = "";
 		if (input.clientId != null && input.clientId !== "") {
 			if (typeof input.clientId !== "string" || !/^[A-Za-z0-9._:-]{1,80}$/.test(input.clientId)) {
@@ -558,6 +623,7 @@ export function createAgentHub(options = {}) {
 			role,
 			source: found.kind,
 			text: input.text,
+			channel: messageChannelName,
 			ts: now(),
 			...(clientId ? { clientId } : {}),
 		};
@@ -566,11 +632,11 @@ export function createAgentHub(options = {}) {
 		session.lastActivity = now();
 		mutate();
 		notify(session);
-		return finishWait(session, stored.cursor, waitFor, input.waitMs, signal);
+		return finishWait(session, stored.cursor, waitFor, input.waitMs, signal, messageChannelName && input?.channel ? messageChannelName : "");
 	}
 
-	async function finishWait(session, after, waitFor, waitMs, signal) {
-		const pred = waitPredicate(waitFor);
+	async function finishWait(session, after, waitFor, waitMs, signal, channel) {
+		const pred = waitPredicate(waitFor, channel || "");
 		const waited = await wait(session, after, waitFor ? waitMs : 0, pred, signal);
 		if (waited === null) return fail(429, "Too many listeners on this session.");
 		const live = sessions.get(session.id);
@@ -587,29 +653,32 @@ export function createAgentHub(options = {}) {
 		};
 	}
 
-	async function getEvents(sessionId, token, after, waitMs, waitFor, signal) {
+	async function getEvents(sessionId, token, after, waitMs, waitFor, signal, channelRaw) {
 		const found = requireSession(sessionId, token);
 		if (!found.ok) return found;
 		if (waitFor != null && waitFor !== "" && !WAIT_FOR.has(waitFor)) {
 			return fail(400, "waitFor must be user, assistant, system, or any");
 		}
+		const channel = normalizeChannel(channelRaw);
+		if (channel === null) return fail(400, "channel must be scene or theme");
 		const session = found.session;
 		const cursor = clampInt(after, 0, 1_000_000_000, 0);
 		if (slideActivity(session, false)) mutate();
-		const pred = waitPredicate(waitFor);
+		const pred = waitPredicate(waitFor, channel);
 		const waited = await wait(session, cursor, waitMs, pred, signal);
 		if (waited === null) return fail(429, "Too many listeners on this session.");
 		const live = sessions.get(session.id);
 		if (!live) return fail(404, "Session not found");
-		const events = collect(live, cursor);
-		const matched = !waitFor || events.some(pred || (() => true));
+		const all = collect(live, cursor);
+		const events = channel ? all.filter((ev) => ev.type === "message" && messageChannel(ev.message) === channel) : all;
+		const matched = !pred || all.some(pred);
 		const askedToWait = Number(waitMs) > 0;
 		return {
 			ok: true,
 			events,
 			cursor: live.cursor,
-			gap: gapBefore(live, cursor, events),
-			timedOut: askedToWait && (waitFor ? !matched : events.length === 0),
+			gap: gapBefore(live, cursor, all),
+			timedOut: askedToWait && (pred ? !matched : events.length === 0),
 			paired: !!live.agentToken,
 			agentName: live.agentName,
 		};
@@ -655,7 +724,7 @@ export function createAgentHub(options = {}) {
 		const session = found.session;
 		session.scene = cleaned.scene;
 		session.lastActivity = now();
-		pushEvent(session, { type: "scene", scene: publicSceneStub(cleaned.scene) });
+		pushEvent(session, { type: "scene", scene: sceneEventBody(cleaned.scene) });
 		mutate();
 		notify(session);
 		return { ok: true, cursor: session.cursor, scene: publicSceneStub(cleaned.scene) };

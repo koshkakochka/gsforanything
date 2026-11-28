@@ -33,13 +33,15 @@ gs_prepare_worker_assets
 cd "$GS_ROOT/worker"
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "Dry-run deploy of env dev (Worker $DEV_WORKER_NAME)…"
-  npx wrangler deploy --env dev --dry-run
+  npx wrangler deploy --env dev --dry-run --durable-objects-code-update-mode immediate
   echo "Dry-run finished. Production Worker $PROD_WORKER_NAME was not deployed."
   exit 0
 fi
 
 echo "Deploying Worker $DEV_WORKER_NAME (--env dev)…"
-npx wrangler deploy --env dev
+# immediate: an active AgentHub otherwise keeps the previous script for up to
+# 5 minutes, so a just-deployed channel or discovery change looks missing.
+npx wrangler deploy --env dev --durable-objects-code-update-mode immediate
 
 if [[ "$SKIP_SMOKE" -eq 1 ]]; then
   echo "Skipping smoke checks (--skip-smoke)."

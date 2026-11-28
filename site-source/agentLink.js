@@ -37,7 +37,7 @@ export function describeAgentRow(state, now = Date.now()) {
 	if (error) help = error;
 	else if (paired && showCode) help = "New code below. The connected agent keeps working until another tool pairs with this code.";
 	else if (paired && state.backend === "agent") help = "This tool answers the chat and can change the scene. Cloud models stay in the list.";
-	else if (paired) help = "The tool can read this chat and add messages. Select External agent to let it answer.";
+	else if (paired) help = "The tool can read Scene chat. Theme chat is answered by this agent. Select External agent to let it answer Scene chat too.";
 	else if (showCode) help = "Enter this code in the agent tool. Select External agent as the model so that tool answers.";
 	else help = "Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.";
 	return {
@@ -65,6 +65,7 @@ export function createAgentLink(hooks) {
 	let pollGeneration = 0;
 	let backend = "";
 	let capture = null;
+	let themeCapture = null;
 	let pendingTurn = null;
 	let replyTimer = null;
 	const seen = new Set();
@@ -119,6 +120,7 @@ export function createAgentLink(hooks) {
 			help.textContent = view.help;
 			help.classList.toggle("gs-agent-error", !!rowError);
 		}
+		hooks.onChrome?.();
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
 		else if (input && (input.placeholder.startsWith("Message your paired") || input.placeholder.startsWith("Pair an agent"))) {
@@ -154,6 +156,19 @@ export function createAgentLink(hooks) {
 		const message = ev.message;
 		if (!claim(message)) return;
 		if (message.source === "browser") return;
+		const channel = message.channel === "theme" ? "theme" : "scene";
+		if (channel === "theme") {
+			if (message.role === "assistant" && themeCapture) {
+				const deliver = themeCapture;
+				themeCapture = null;
+				deliver(message.text || "");
+				return;
+			}
+			if (message.role === "assistant") hooks.onThemeAssistant?.(message.text || "");
+			else if (message.role === "user") hooks.onThemeUser?.(message.text || "");
+			else if (message.role === "system") hooks.onThemeSystem?.(message.text || "");
+			return;
+		}
 		if (message.role === "assistant" && capture) {
 			const deliver = capture;
 			capture = null;
@@ -261,6 +276,8 @@ export function createAgentLink(hooks) {
 		persist();
 		render();
 		startPoll();
+		const initial = hooks.getSceneState?.({ loaded: true });
+		if (initial?.codeBlocks?.length) request("PUT", "/scene", initial).catch(() => {});
 		if (data.warning) hooks.onStatus?.(data.warning);
 		return data;
 	}
@@ -409,33 +426,41 @@ export function createAgentLink(hooks) {
 			pendingTurn = null;
 			clearTimeout(replyTimer);
 		},
-		mirror(role, text) {
+		mirror(role, text, opts = {}) {
 			if (!session || !text) return;
-			post({ role, text }).catch(() => {});
+			const body = { role, text };
+			if (opts.channel === "theme") body.channel = "theme";
+			post(body).catch(() => {});
 		},
-		async waitForAssistant(role, text, timeoutMs = 90000) {
+		async waitForAssistant(role, text, timeoutMs = 90000, opts = {}) {
 			if (!session || !paired) throw new Error("No external agent is connected.");
+			const theme = opts.channel === "theme";
 			let rejectCapture = null;
 			const result = new Promise((resolve, reject) => {
 				const timer = setTimeout(() => {
-					if (capture) {
-						capture = null;
+					if (theme ? themeCapture : capture) {
+						if (theme) themeCapture = null;
+						else capture = null;
 						reject(new Error("External agent did not reply in time"));
 					}
 				}, timeoutMs);
 				rejectCapture = (err) => {
 					clearTimeout(timer);
-					capture = null;
+					if (theme) themeCapture = null;
+					else capture = null;
 					reject(err);
 				};
-				capture = (reply) => {
+				const deliver = (reply) => {
 					clearTimeout(timer);
-					capture = null;
+					if (theme) themeCapture = null;
+					else capture = null;
 					resolve(reply);
 				};
+				if (theme) themeCapture = deliver;
+				else capture = deliver;
 			});
 			try {
-				await post({ role, text });
+				await post({ role, text, ...(theme ? { channel: "theme" } : {}) });
 			} catch (err) {
 				rejectCapture?.(err);
 			}
@@ -449,6 +474,13 @@ export function createAgentLink(hooks) {
 				if (!state) return;
 				request("PUT", "/scene", state).catch(() => {});
 			}, 800);
+		},
+		publishSceneLoaded() {
+			if (!session) return;
+			clearTimeout(this._sceneTimer);
+			const state = hooks.getSceneState?.({ loaded: true });
+			if (!state) return;
+			request("PUT", "/scene", state).catch((err) => hooks.onStatus?.(err.message));
 		},
 		resume,
 		render,

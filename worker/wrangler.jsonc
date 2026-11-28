@@ -32,7 +32,8 @@
   "durable_objects": {
     "bindings": [
       { "name": "AGENT_HUB", "class_name": "AgentHub" }
-    ]
+    ],
+    "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [
     { "tag": "v1-agent-hub", "new_sqlite_classes": ["AgentHub"] }
@@ -58,7 +59,8 @@
       "durable_objects": {
         "bindings": [
           { "name": "AGENT_HUB", "class_name": "AgentHub" }
-        ]
+        ],
+        "code_update_strategy": { "mode": "immediate" }
       }
     }
   }

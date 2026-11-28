@@ -36,6 +36,7 @@
           "site-source/chatPrompt.js",
           "site-source/agentLink.js",
           "site-source/chatCodeBlocks.js",
+          "site-source/sceneSource.js",
           "site-source/originGizmo.js",
           "site-source/sceneFit.js",
           "site-source/gsDialog.js",
