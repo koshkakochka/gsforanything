@@ -329,10 +329,21 @@ export function createOriginRotation({ THREE, root, getViewQuaternion, getViewDi
 
 	/** Per frame: repaint when the gizmo is on screen and the view turned.
 	 *  `coarse` (VR: every repaint also repaints the mirrored menu) ignores
-	 *  head jitter below about a degree. */
+	 *  head jitter below about a degree.
+	 *  Visibility is class checks only. offsetParent / clientWidth on a canvas
+	 *  inside a display:none #desktop-chat forces a style walk of the whole
+	 *  window, and that window holds the highlighted scene source after code
+	 *  runs — enough to stall the frame while the panel is minimized. */
+	function gizmoOnScreen(canvas) {
+		const chat = canvas.closest('#desktop-chat');
+		if (chat && chat.classList.contains('hidden')) return false;
+		const panel = canvas.closest('.dchat-panel');
+		if (panel && !panel.classList.contains('active')) return false;
+		return true;
+	}
 	function tick(coarse = false) {
 		const c = ui && ui.canvas;
-		if (!c || !c.isConnected || c.offsetParent === null) return;
+		if (!c || !c.isConnected || !gizmoOnScreen(c)) return;
 		const vq = getViewQuaternion();
 		const d = coarse ? 2 : 4;
 		const key = vq ? `${vq.x.toFixed(d)},${vq.y.toFixed(d)},${vq.z.toFixed(d)},${vq.w.toFixed(d)},${c.clientWidth}` : '';
