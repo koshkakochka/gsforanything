@@ -83,8 +83,8 @@ The token is stored in `~/.gsforanything/agent-session.json` (mode 0600). Overri
 
 1. `gs_prompts` (or `GET {base}/api/prompts`). Follow `systemPrompt`. Scene code is JavaScript in a `vr-exec` fence. Obey the editor-settings note that GS prefixes onto the user's text.
 2. `gs_scene` before you change anything. Its `codeBlocks` are the code running now, the same blocks as the Code tab. When a community scene (or a file) is loaded, a `scene` event arrives with `loaded: true` and those `codeBlocks`. That is the source of truth for this session. Build on it. Do not treat the project as blank because the chat history is from when the scene was first made, or because this chat has no earlier messages.
-3. `gs_transcript` / `gs_wait` with `waitFor: "user"` for the next thing they say. A `scene` event in that stream means the Code tab changed; if `loaded` is true, use its `codeBlocks` (or call `gs_scene` again). Also watch `role: "system"` messages: those are code errors. Reply with one fixed `vr-exec` block.
-4. `gs_reply` with the answer. Example:
+3. `gs_transcript` / `gs_wait` with `waitFor: "user"` for the next thing they say. Omit `channel` to see every chat. Pass `channel: "scene"` or `--channel scene` to keep only the Scene tab, or `channel: "theme"` for the Theme tab. A `scene` event in that stream means the Code tab changed; if `loaded` is true, use its `codeBlocks` (or call `gs_scene` again). The same snapshot's `theme` field is the Theme tab's current name, CSS variables, and custom CSS when GS has published them. Also watch `role: "system"` messages: those are code errors. Reply with one fixed `vr-exec` block.
+4. `gs_reply` with the answer. Scene chat is the default (`channel` omitted or `scene`). Example:
 
 ````
 A red box is on the floor.
@@ -104,15 +104,38 @@ scene.add(box);
 
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 
+## Theme tab
+
+The chat panel has Scene, Theme, and Prompt. Theme chat is a second channel on the same paired session. Messages and events carry `channel`: `scene` (the default when the field is omitted) or `theme`.
+
+When the person picks **External agent** in the Model menu and sends from the Theme tab, the user line arrives with `channel: "theme"`. Answer with `gs_reply` / `reply --channel theme`. Put the theme in a `theme-json` fence (or `theme-css`). GS applies that the same way it applies a cloud model's theme reply: CSS variables on the chat panel, plus any custom CSS. A theme reply is not run as `vr-exec`.
+
+````
+Warm paper.
+
+```theme-json
+{"name":"Warm paper","cssVars":{"--dchat-bg":"#f6f1e7","--dchat-fg":"#2a241c"}}
+```
+````
+
+`gs_send --channel theme` posts a user line into the Theme tab. `gs_scene` includes `theme` (name, `cssVars`, `customCSS`) when the page has published the current theme. Filter waits with `--channel theme` so a Scene-tab line does not satisfy a Theme-tab wait.
+
+`mirror` posts an optional user line and then an optional assistant reply in one call. It rewrites a fence opening ```vr-exec javascript (any language tag) to ```vr-exec, and appends one JSON line to `~/.gsforanything/mirror-log.jsonl` (`GS_AGENT_HOME` changes the directory). Pass `--channel theme` to land both lines in the Theme tab.
+
+```bash
+node gs-agent.mjs mirror --user-text "make it darker" --reply-text '<assistant reply>'
+```
+
 ## Commands
 
 ```bash
 node gs-agent.mjs status
 node gs-agent.mjs prompts
-node gs-agent.mjs transcript --after 0
-node gs-agent.mjs wait --for user --timeout 120000
-node gs-agent.mjs reply --text "..." --wait user
-node gs-agent.mjs send --text "..." 
+node gs-agent.mjs transcript --after 0 --channel scene
+node gs-agent.mjs wait --for user --channel theme --timeout 120000
+node gs-agent.mjs reply --text "..." --channel scene --wait user
+node gs-agent.mjs send --text "..." --channel theme
+node gs-agent.mjs mirror --user-text "..." --reply-text "..." --channel scene
 node gs-agent.mjs scene
 node gs-agent.mjs stream
 node gs-agent.mjs disconnect
@@ -122,9 +145,9 @@ Each command prints JSON. `timedOut: true` means you should call `wait` again. L
 
 ## MCP tools
 
-`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_scene`, `gs_disconnect`.
+`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, `gs_scene`, `gs_disconnect`.
 
-The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`.
+The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`. Add `"channel": "theme"` to wait, reply, send, transcript, or mirror when the turn belongs to the Theme tab. `gs_mirror` takes `userText` and `replyText`.
 
 ## HTTP (if you cannot run the script)
 
@@ -135,10 +158,10 @@ All JSON. Auth is `Authorization: Bearer <token>` or `X-GS-Session-Token`. Disco
 | POST | `/api/agent/sessions` | GS window. Returns `browserToken` and `pairingCode`. |
 | POST | `/api/agent/pair` | Agent. Body `{ "pairingCode", "agentName" }`. Returns `agentToken` once. |
 | GET | `/api/agent/sessions/:id` | Either token. |
-| POST | `/api/agent/sessions/:id/messages` | Body `{ "role": "user"\|"assistant"\|"system", "text", "clientId"?, "waitFor"?, "waitMs"? }`. |
-| GET | `/api/agent/sessions/:id/events?after=&waitMs=&waitFor=` | Long-poll. |
+| POST | `/api/agent/sessions/:id/messages` | Body `{ "role": "user"\|"assistant"\|"system", "text", "channel"?: "scene"\|"theme", "clientId"?, "waitFor"?, "waitMs"? }`. Omit `channel` and the message is scene. |
+| GET | `/api/agent/sessions/:id/events?after=&waitMs=&waitFor=&channel=` | Long-poll. `channel=scene` or `channel=theme` returns only that chat's message events. The cursor still moves to the session tip. |
 | GET | `/api/agent/sessions/:id/stream` | Server-sent events (`hello`, `message`, `scene`, `status`, `ping`). |
-| GET | `/api/agent/sessions/:id/scene` | Latest snapshot. |
+| GET | `/api/agent/sessions/:id/scene` | Latest snapshot, including `theme` when the Theme tab has published one. |
 | PUT | `/api/agent/sessions/:id/scene` | GS window only. |
 | POST | `/api/agent/sessions/:id/pairing` | GS window. New code; using it replaces the agent. |
 | POST | `/api/agent/sessions/:id/disconnect` | Drops the agent token. |

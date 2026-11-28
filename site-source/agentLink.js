@@ -65,6 +65,7 @@ export function createAgentLink(hooks) {
 	let pollGeneration = 0;
 	let backend = "";
 	let capture = null;
+	let themeCapture = null;
 	let pendingTurn = null;
 	let replyTimer = null;
 	const seen = new Set();
@@ -154,6 +155,19 @@ export function createAgentLink(hooks) {
 		const message = ev.message;
 		if (!claim(message)) return;
 		if (message.source === "browser") return;
+		const channel = message.channel === "theme" ? "theme" : "scene";
+		if (channel === "theme") {
+			if (message.role === "assistant" && themeCapture) {
+				const deliver = themeCapture;
+				themeCapture = null;
+				deliver(message.text || "");
+				return;
+			}
+			if (message.role === "assistant") hooks.onThemeAssistant?.(message.text || "");
+			else if (message.role === "user") hooks.onThemeUser?.(message.text || "");
+			else if (message.role === "system") hooks.onThemeSystem?.(message.text || "");
+			return;
+		}
 		if (message.role === "assistant" && capture) {
 			const deliver = capture;
 			capture = null;
@@ -411,33 +425,41 @@ export function createAgentLink(hooks) {
 			pendingTurn = null;
 			clearTimeout(replyTimer);
 		},
-		mirror(role, text) {
+		mirror(role, text, opts = {}) {
 			if (!session || !text) return;
-			post({ role, text }).catch(() => {});
+			const body = { role, text };
+			if (opts.channel === "theme") body.channel = "theme";
+			post(body).catch(() => {});
 		},
-		async waitForAssistant(role, text, timeoutMs = 90000) {
+		async waitForAssistant(role, text, timeoutMs = 90000, opts = {}) {
 			if (!session || !paired) throw new Error("No external agent is connected.");
+			const theme = opts.channel === "theme";
 			let rejectCapture = null;
 			const result = new Promise((resolve, reject) => {
 				const timer = setTimeout(() => {
-					if (capture) {
-						capture = null;
+					if (theme ? themeCapture : capture) {
+						if (theme) themeCapture = null;
+						else capture = null;
 						reject(new Error("External agent did not reply in time"));
 					}
 				}, timeoutMs);
 				rejectCapture = (err) => {
 					clearTimeout(timer);
-					capture = null;
+					if (theme) themeCapture = null;
+					else capture = null;
 					reject(err);
 				};
-				capture = (reply) => {
+				const deliver = (reply) => {
 					clearTimeout(timer);
-					capture = null;
+					if (theme) themeCapture = null;
+					else capture = null;
 					resolve(reply);
 				};
+				if (theme) themeCapture = deliver;
+				else capture = deliver;
 			});
 			try {
-				await post({ role, text });
+				await post({ role, text, ...(theme ? { channel: "theme" } : {}) });
 			} catch (err) {
 				rejectCapture?.(err);
 			}

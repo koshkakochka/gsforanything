@@ -119,6 +119,17 @@ function requireSession() {
 	return cfg;
 }
 
+function channelOf(args) {
+	const channel = args.channel || "";
+	if (!channel || channel === true) return "";
+	if (channel !== "scene" && channel !== "theme") throw new Error("channel must be scene or theme");
+	return channel;
+}
+
+function normalizeVrExecFences(text) {
+	return String(text || "").replace(/```vr-exec[ \t]+[A-Za-z0-9_+#.-]+[ \t]*\r?\n/g, "```vr-exec\n");
+}
+
 async function cmdStatus() {
 	const cfg = requireSession();
 	const data = await api("GET", `/api/agent/sessions/${cfg.sessionId}`, { token: cfg.agentToken, baseUrl: cfg.baseUrl });
@@ -132,7 +143,9 @@ async function cmdSend(args, role) {
 	const waitFor = args.wait || args.waitFor || "";
 	let waitMs = Number(args["wait-ms"] || args.waitMs || (waitFor ? 20000 : 0));
 	const deadline = Date.now() + (Number(args.timeout || (waitFor ? 120000 : 0)) || 0);
+	const channel = channelOf(args);
 	const body = { role, text };
+	if (channel) body.channel = channel;
 	if (args["client-id"]) body.clientId = args["client-id"];
 	if (waitFor) {
 		body.waitFor = waitFor;
@@ -150,7 +163,7 @@ async function cmdSend(args, role) {
 			...(await api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
 				token: cfg.agentToken,
 				baseUrl: cfg.baseUrl,
-				search: { after: data.cursor, waitMs: slice, waitFor },
+				search: { after: data.cursor, waitMs: slice, waitFor, channel },
 			})),
 		};
 	}
@@ -162,7 +175,7 @@ async function cmdTranscript(args) {
 	return api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
 		token: cfg.agentToken,
 		baseUrl: cfg.baseUrl,
-		search: { after: args.after || 0, waitMs: args["wait-ms"] || 0, waitFor: args.wait || "" },
+		search: { after: args.after || 0, waitMs: args["wait-ms"] || 0, waitFor: args.wait || "", channel: channelOf(args) },
 	});
 }
 
@@ -178,12 +191,46 @@ async function cmdWait(args) {
 		last = await api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
 			token: cfg.agentToken,
 			baseUrl: cfg.baseUrl,
-			search: { after, waitMs: slice, waitFor },
+			search: { after, waitMs: slice, waitFor, channel: channelOf(args) },
 		});
 		after = last.cursor ?? after;
 		if (!last.timedOut) return last;
 	}
 	return { ...last, timedOut: true, cursor: after };
+}
+
+async function cmdMirror(args) {
+	const userText = args["user-text"] ?? args.userText ?? "";
+	const replyText = args["reply-text"] ?? args.replyText ?? "";
+	const hasUser = userText && userText !== true;
+	const hasReply = replyText && replyText !== true;
+	if (!hasUser && !hasReply) throw new Error("Usage: gs-agent.mjs mirror [--user-text ...] [--reply-text ...] [--channel scene|theme]");
+	const channel = channelOf(args);
+	const cfg = requireSession();
+	const results = [];
+	const postOne = async (role, text) => {
+		const body = { role, text };
+		if (channel) body.channel = channel;
+		return api("POST", `/api/agent/sessions/${cfg.sessionId}/messages`, {
+			token: cfg.agentToken,
+			baseUrl: cfg.baseUrl,
+			body,
+		});
+	};
+	const storedUser = hasUser ? String(userText) : "";
+	const storedReply = hasReply ? normalizeVrExecFences(String(replyText)) : "";
+	if (storedUser) results.push(await postOne("user", storedUser));
+	if (storedReply) results.push(await postOne("assistant", storedReply));
+	const entry = {
+		ts: new Date().toISOString(),
+		channel: channel || "scene",
+		userText: storedUser,
+		replyText: storedReply,
+		sessionId: cfg.sessionId,
+	};
+	fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+	fs.appendFileSync(path.join(HOME, "mirror-log.jsonl"), JSON.stringify(entry) + "\n");
+	return { ok: true, channel: entry.channel, posted: results.length, log: path.join(HOME, "mirror-log.jsonl"), results };
 }
 
 async function cmdScene() {
@@ -240,11 +287,12 @@ const TOOLS = [
 	{ name: "gs_pair", description: "Pair with the code shown in the GS window. Saves the session token locally.", inputSchema: { type: "object", properties: { pairingCode: { type: "string" }, baseUrl: { type: "string" }, agentName: { type: "string" } }, required: ["pairingCode"] } },
 	{ name: "gs_status", description: "Read whether the GS session is still paired.", inputSchema: { type: "object", properties: {} } },
 	{ name: "gs_prompts", description: "Fetch the GS scene-coding instructions (system prompt). Follow them when writing vr-exec code.", inputSchema: { type: "object", properties: { baseUrl: { type: "string" } } } },
-	{ name: "gs_transcript", description: "Read chat events after a cursor. Pass waitFor=user to block until the person in GS speaks.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string" }, timeoutMs: { type: "number" } } } },
-	{ name: "gs_wait", description: "Long-poll for new chat events. waitFor=user blocks until the person in GS speaks; waitFor=system waits for a code-error note. A scene event with loaded:true carries the Code-tab codeBlocks of a scene that was just loaded. Call again with the returned cursor when timedOut is true.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string", description: "user, assistant, system, or any" }, timeoutMs: { type: "number" } } } },
-	{ name: "gs_reply", description: "Post an assistant reply. Include ```vr-exec javascript to change the 3D scene. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" } }, required: ["text"] } },
-	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" } }, required: ["text"] } },
-	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. Also returns object names, positions, and a short chat tail.", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_transcript", description: "Read chat events after a cursor. Pass waitFor=user to block until the person in GS speaks. channel is scene (default, all events when omitted) or theme.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } } } },
+	{ name: "gs_wait", description: "Long-poll for new chat events. waitFor=user blocks until the person in GS speaks; waitFor=system waits for a code-error note. channel=theme waits on the Theme tab only. A scene event with loaded:true carries the Code-tab codeBlocks of a scene that was just loaded. Call again with the returned cursor when timedOut is true.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string", description: "user, assistant, system, or any" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } } } },
+	{ name: "gs_reply", description: "Post an assistant reply. Scene channel (default): include ```vr-exec to change the 3D scene. Theme channel: include ```theme-json or ```theme-css so the Theme tab applies it. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
+	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
+	{ name: "gs_mirror", description: "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { userText: { type: "string" }, replyText: { type: "string" }, channel: { type: "string", description: "scene or theme" } } } },
+	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. Also returns object names, positions, a short chat tail, and the current Theme tab state when GS has published one.", inputSchema: { type: "object", properties: {} } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -252,9 +300,10 @@ async function callTool(name, args = {}) {
 	if (name === "gs_pair") return cmdPair({ code: args.pairingCode, base: args.baseUrl, name: args.agentName || "External agent", _: [] });
 	if (name === "gs_status") return cmdStatus();
 	if (name === "gs_prompts") return cmdPrompts({ base: args.baseUrl });
-	if (name === "gs_transcript" || name === "gs_wait") return cmdWait({ after: args.after || 0, wait: args.waitFor || "", timeout: args.timeoutMs || 20000 });
-	if (name === "gs_reply") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, _: ["reply"] }, "assistant");
-	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, _: ["send"] }, args.role || "user");
+	if (name === "gs_transcript" || name === "gs_wait") return cmdWait({ after: args.after || 0, wait: args.waitFor || "", timeout: args.timeoutMs || 20000, channel: args.channel || "" });
+	if (name === "gs_reply") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", _: ["reply"] }, "assistant");
+	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", _: ["send"] }, args.role || "user");
+	if (name === "gs_mirror") return cmdMirror({ "user-text": args.userText || "", "reply-text": args.replyText || "", channel: args.channel || "" });
 	if (name === "gs_scene") return cmdScene();
 	if (name === "gs_disconnect") return cmdDisconnect();
 	throw new Error(`Unknown tool ${name}`);
@@ -358,10 +407,11 @@ async function main() {
   pair <CODE> --base URL --name "Claude Code"
   status
   prompts [--base URL]
-  transcript [--after N]
-  wait [--for user|assistant|system|any] [--timeout 120000]
-  reply --text "..." [--wait user]
-  send --text "..." [--role user]
+  transcript [--after N] [--channel scene|theme]
+  wait [--for user|assistant|system|any] [--channel scene|theme] [--timeout 120000]
+  reply --text "..." [--channel scene|theme] [--wait user]
+  send --text "..." [--role user] [--channel scene|theme]
+  mirror [--user-text "..."] [--reply-text "..."] [--channel scene|theme]
   scene
   stream
   disconnect
@@ -383,6 +433,7 @@ Local self-signed HTTPS: add --insecure
 		wait: () => cmdWait({ ...args, wait: args.for || args.wait }),
 		reply: () => cmdSend(args, "assistant"),
 		send: () => cmdSend(args, args.role || "user"),
+		mirror: () => cmdMirror(args),
 		scene: () => cmdScene(),
 		stream: () => cmdStream(),
 		disconnect: () => cmdDisconnect(),

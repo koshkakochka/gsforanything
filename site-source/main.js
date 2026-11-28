@@ -4337,6 +4337,7 @@ function applyTheme(theme, { announce = false } = {}) {
 	};
 	cacheLastTheme(currentTheme);
 	if (announce) updateStatus(`Theme: ${currentTheme.name}`, 'connected');
+	agentLink?.noteSceneChanged?.();
 }
 
 const THEME_CACHE_KEY = 'carljr-theme';
@@ -4600,6 +4601,17 @@ function appendThemeChatBubble(role, content, attachments) {
 	dchatThemeChatMessages.scrollTop = dchatThemeChatMessages.scrollHeight;
 }
 
+function applyThemeReply(raw, { alreadyStored = false } = {}) {
+	const text = typeof raw === 'string' ? raw : String(raw ?? '');
+	if (!alreadyStored) themeChatMessages.push({ role: 'assistant', content: text });
+	const { displayText, themes } = parseThemeJsonBlocks(text);
+	if (dchatThemeChatMessages?.lastChild?.classList?.contains('system')) {
+		dchatThemeChatMessages.lastChild.remove();
+	}
+	appendThemeChatBubble('assistant', displayText || '(theme applied)');
+	if (themes.length > 0) applyTheme(themes[themes.length - 1], { announce: true });
+}
+
 async function sendThemeChat() {
 	if (themeChatLoading || displayOnlyMode) return;
 	const text = (dchatThemeChatInput?.value || '').trim();
@@ -4618,8 +4630,12 @@ async function sendThemeChat() {
 	renderDomChat();
 	try {
 		if (selectedBackend === 'agent') {
-			throw new Error('Theme chat still uses a cloud model or Ollama. Pick one in the Model menu. External agent mode answers the Scene chat.');
+			if (!agentLink?.isPaired()) throw new Error('No external agent is connected. Pair one under the model menu, then send again.');
+			const reply = await agentLink.waitForAssistant('user', userContent || '(attached files)', 120000, { channel: 'theme' });
+			applyThemeReply(reply);
+			return;
 		}
+		agentLink?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
 		let data;
 		if (selectedBackend === 'ollama') {
 			data = await callOllamaDirect(
@@ -4645,15 +4661,8 @@ async function sendThemeChat() {
 		const rawText = data.content?.[0]?.text || data.content || 'No response';
 		const raw = typeof rawText === 'string' ? rawText : (Array.isArray(rawText) ? rawText.map(p => p.text || '').join('') : String(rawText));
 		themeChatMessages.push({ role: 'assistant', content: raw });
-		const { displayText, themes } = parseThemeJsonBlocks(raw);
-		// Remove "Thinking..." bubble
-		if (dchatThemeChatMessages?.lastChild?.classList?.contains('system')) {
-			dchatThemeChatMessages.lastChild.remove();
-		}
-		appendThemeChatBubble('assistant', displayText || '(theme applied)');
-		if (themes.length > 0) {
-			applyTheme(themes[themes.length - 1], { announce: true });
-		}
+		applyThemeReply(raw, { alreadyStored: true });
+		agentLink?.mirror('assistant', raw, { channel: 'theme' });
 	} catch (err) {
 		if (dchatThemeChatMessages?.lastChild?.classList?.contains('system')) {
 			dchatThemeChatMessages.lastChild.remove();
@@ -8521,6 +8530,17 @@ function collectAgentSceneState({ loaded = false } = {}) {
 	}
 	const source = currentSceneSource();
 	const fitted = fitSceneCodeBlocks(source.codeBlocks);
+	let theme = null;
+	try {
+		const snap = snapshotCurrentTheme();
+		if (snap && snap.cssVars) {
+			theme = {
+				name: snap.name || 'Theme',
+				cssVars: snap.cssVars,
+				customCSS: String(snap.customCSS || '').slice(0, 8000),
+			};
+		}
+	} catch { /* theme chrome may not be ready */ }
 	const chatTail = displayMessages.slice(-8).map(m => ({
 		role: m.role === 'user' ? 'user' : 'assistant',
 		text: String(m.content || '').slice(0, 400)
@@ -8537,6 +8557,7 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		omittedBlocks: fitted.omittedBlocks,
 		objects,
 		codeBlocks: fitted.codeBlocks,
+		...(theme ? { theme } : {}),
 		chatTail
 	};
 }
@@ -8576,6 +8597,17 @@ agentLink = createAgentLink({
 		messages.push({ role: 'assistant', content: errMsg });
 		displayMessages.push({ role: 'assistant', content: errMsg });
 		renderDomChat();
+	},
+	onThemeAssistant: (text) => {
+		applyThemeReply(text);
+	},
+	onThemeUser: (text) => {
+		const line = text || '';
+		themeChatMessages.push({ role: 'user', content: line });
+		appendThemeChatBubble('user', line);
+	},
+	onThemeSystem: (text) => {
+		appendThemeChatBubble('system', text || '');
 	},
 	onStatus: (text) => updateStatus(text, ''),
 	onGap: () => {
