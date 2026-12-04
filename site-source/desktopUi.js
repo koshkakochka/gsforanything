@@ -125,6 +125,56 @@ const STYLE = `
 #${ROOT_ID} [data-pos="bottom"] { bottom: 16px; left: 50%; transform: translateX(-50%); }
 #${ROOT_ID} [data-pos="bottom-left"] { bottom: 16px; left: 16px; }
 #${ROOT_ID} [data-pos="bottom-right"] { bottom: 16px; right: 16px; }
+#${ROOT_ID} .gs-ui-dialogue {
+	position: absolute;
+	width: min(400px, calc(100vw - 36px));
+	box-sizing: border-box;
+	padding: 14px 14px 12px;
+	border-radius: 16px;
+	background: linear-gradient(180deg, rgba(42, 30, 18, 0.96), rgba(18, 12, 8, 0.96));
+	border: 1px solid #e6c98a;
+	box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+	color: #f6efe2;
+	font-family: Georgia, "Iowan Old Style", Palatino, serif;
+	z-index: 4;
+}
+#${ROOT_ID} .gs-ui-dialogue-dock { right: 20px; top: 50%; transform: translateY(-50%); }
+#${ROOT_ID} .gs-ui-dlg-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+#${ROOT_ID} .gs-ui-portrait {
+	width: 48px; height: 48px; flex: 0 0 auto;
+	border-radius: 50%;
+	display: flex; align-items: center; justify-content: center;
+	background: #3a2a18; color: #e6c98a;
+	border: 1px solid #e6c98a;
+	font-weight: 700; font-size: 16px; overflow: hidden;
+}
+#${ROOT_ID} .gs-ui-portrait img { width: 100%; height: 100%; object-fit: cover; }
+#${ROOT_ID} .gs-ui-dlg-who { flex: 1; min-width: 0; }
+#${ROOT_ID} .gs-ui-speaker { font-size: 18px; font-weight: 700; color: #f3d48a; }
+#${ROOT_ID} .gs-ui-tag {
+	display: inline-block; margin-top: 2px;
+	padding: 1px 7px; border-radius: 999px;
+	background: rgba(230, 201, 138, 0.16);
+	color: #f6efe2; font: 700 10px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	letter-spacing: 0.06em; text-transform: uppercase;
+}
+#${ROOT_ID} .gs-ui-dlg-x {
+	appearance: none; border: 0; background: transparent;
+	color: #f6efe2; font-size: 20px; cursor: pointer; padding: 0 4px;
+}
+#${ROOT_ID} .gs-ui-dlg-text {
+	min-height: 3.2em; font-size: 15px; line-height: 1.45; font-family: Georgia, Palatino, serif;
+}
+#${ROOT_ID} .gs-ui-dlg-choices { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+#${ROOT_ID} .gs-ui-choice, #${ROOT_ID} .gs-ui-continue {
+	appearance: none; width: 100%; text-align: left;
+	border: 1px solid rgba(230, 201, 138, 0.55);
+	background: rgba(0, 0, 0, 0.28); color: #f6efe2;
+	border-radius: 10px; padding: 8px 10px; cursor: pointer;
+	font: 600 14px/1.3 Georgia, Palatino, serif;
+}
+#${ROOT_ID} .gs-ui-choice:hover, #${ROOT_ID} .gs-ui-continue:hover { background: rgba(230, 201, 138, 0.16); }
+#${ROOT_ID} .gs-ui-continue { margin-top: 10px; text-align: center; }
 `;
 
 function isAppChrome(el) {
@@ -406,6 +456,194 @@ export function createDesktopUi(doc = document) {
 		return toast(o);
 	}
 
+	function dialogue(tree, opts = {}) {
+		const source = tree && typeof tree === 'object' ? tree : {};
+		const options = opts && typeof opts === 'object' ? opts : {};
+		const nodes = source.nodes && typeof source.nodes === 'object' ? source.nodes : source;
+		const flags = options.flags && typeof options.flags === 'object'
+			? options.flags
+			: (source.flags && typeof source.flags === 'object' ? source.flags : {});
+		let start = options.start || source.start || null;
+		if (!start || nodes[start] == null || typeof nodes[start] !== 'object') {
+			start = Object.keys(nodes).find((key) => nodes[key] && typeof nodes[key] === 'object' && key !== 'start') || null;
+		}
+
+		const el = doc.createElement('div');
+		el.className = 'gs-ui-dialogue gs-ui-widget';
+		if (options.position) el.dataset.pos = options.position;
+		else el.classList.add('gs-ui-dialogue-dock');
+		const head = doc.createElement('div');
+		head.className = 'gs-ui-dlg-head';
+		const portrait = doc.createElement('div');
+		portrait.className = 'gs-ui-portrait';
+		portrait.hidden = true;
+		const who = doc.createElement('div');
+		who.className = 'gs-ui-dlg-who';
+		const speakerEl = doc.createElement('div');
+		speakerEl.className = 'gs-ui-speaker';
+		const tagEl = doc.createElement('div');
+		tagEl.className = 'gs-ui-tag';
+		tagEl.hidden = true;
+		who.append(speakerEl, tagEl);
+		const x = doc.createElement('button');
+		x.type = 'button';
+		x.className = 'gs-ui-dlg-x';
+		x.setAttribute('aria-label', 'Close');
+		x.textContent = '×';
+		head.append(portrait, who, x);
+		const textEl = doc.createElement('div');
+		textEl.className = 'gs-ui-dlg-text';
+		const choicesEl = doc.createElement('div');
+		choicesEl.className = 'gs-ui-dlg-choices';
+		const continueBtn = doc.createElement('button');
+		continueBtn.type = 'button';
+		continueBtn.className = 'gs-ui-continue';
+		continueBtn.hidden = true;
+		el.append(head, textEl, choicesEl, continueBtn);
+
+		const widget = mount(el, { id: options.id || source.id });
+		widget.flags = flags;
+		let nodeId = null;
+		let closed = true;
+		let typer = null;
+		const stopTyper = () => { try { typer?.cancel(); } catch { /* ignore */ } typer = null; };
+		widget._cancel = stopTyper;
+
+		function ctx(extra) {
+			return {
+				flags, nodeId, choice: extra?.choice || null,
+				set(name, value) { flags[name] = value; return flags; },
+				goto(id) { show(id); },
+				close() { hide(); },
+				open(id) { reveal(id); }
+			};
+		}
+		function setPortrait(value) {
+			portrait.replaceChildren();
+			if (value == null || value === '') { portrait.hidden = true; return; }
+			portrait.hidden = false;
+			if (typeof value === 'string' && /^(https?:|data:|blob:|\/)/.test(value)) {
+				const img = doc.createElement('img');
+				img.alt = '';
+				img.src = value;
+				portrait.appendChild(img);
+			} else {
+				portrait.textContent = String(value).slice(0, 2);
+			}
+		}
+		function typewrite(text, onDone) {
+			const view = doc.defaultView;
+			const reduce = view?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+			let done = false;
+			let timer = 0;
+			const finish = () => {
+				if (done) return;
+				done = true;
+				view?.clearTimeout(timer);
+				textEl.textContent = text;
+				onDone();
+			};
+			if (reduce || !text) { textEl.textContent = text; done = true; onDone(); }
+			else {
+				let i = 0;
+				const step = () => {
+					i += 1;
+					textEl.textContent = text.slice(0, i);
+					if (i >= text.length) { done = true; onDone(); return; }
+					timer = view.setTimeout(step, text.length > 180 ? 12 : 18);
+				};
+				step();
+			}
+			return { skip: finish, cancel() { done = true; view?.clearTimeout(timer); }, get done() { return done; } };
+		}
+		function showChoices(node) {
+			choicesEl.replaceChildren();
+			const choices = (node.choices || []).filter((choice) => {
+				if (typeof choice.if === 'function') { try { if (!choice.if(ctx())) return false; } catch { return false; } }
+				if (choice.ifFlag && !flags[choice.ifFlag]) return false;
+				return true;
+			});
+			if (choices.length) {
+				continueBtn.hidden = true;
+				for (const choice of choices) {
+					const btn = doc.createElement('button');
+					btn.type = 'button';
+					btn.className = 'gs-ui-choice';
+					btn.textContent = choice.label == null ? (choice.text || '…') : String(choice.label);
+					btn.addEventListener('click', (e) => { e.stopPropagation(); pick(choice); });
+					choicesEl.appendChild(btn);
+				}
+			} else {
+				continueBtn.hidden = false;
+				const terminal = node.close === true || node.next == null || node.next === false;
+				continueBtn.textContent = terminal ? 'Close' : (node.continueLabel || 'Continue');
+			}
+		}
+		function show(id) {
+			stopTyper();
+			const node = nodes[id];
+			if (!node || typeof node !== 'object') { hide(); return; }
+			nodeId = id;
+			widget.nodeId = id;
+			closed = false;
+			el.hidden = false;
+			speakerEl.hidden = !node.speaker;
+			speakerEl.textContent = node.speaker ? String(node.speaker) : '';
+			tagEl.hidden = !node.tag;
+			tagEl.textContent = node.tag ? String(node.tag) : '';
+			setPortrait(node.portrait);
+			choicesEl.replaceChildren();
+			continueBtn.hidden = true;
+			try { if (typeof node.onEnter === 'function') node.onEnter(ctx()); } catch (err) { console.warn('dialogue onEnter failed', err); }
+			try { if (typeof options.onEnter === 'function') options.onEnter(id, ctx()); } catch (err) { console.warn('dialogue onEnter failed', err); }
+			if (nodeId !== id || closed) return;
+			const line = node.text == null ? (node.line == null ? '' : String(node.line)) : String(node.text);
+			const useType = node.typewriter !== false && options.typewriter !== false && source.typewriter !== false;
+			if (!useType) { textEl.textContent = line; showChoices(node); }
+			else typer = typewrite(line, () => showChoices(node));
+		}
+		function pick(choice) {
+			if (choice.set && typeof choice.set === 'object') {
+				for (const [key, value] of Object.entries(choice.set)) flags[key] = value;
+			}
+			const here = ctx({ choice });
+			const before = nodeId;
+			try { if (typeof choice.onChoose === 'function') choice.onChoose(here); } catch (err) { console.warn('dialogue onChoose failed', err); }
+			try { if (typeof options.onChoice === 'function') options.onChoice(choice, here); } catch (err) { console.warn('dialogue onChoice failed', err); }
+			if (closed || nodeId !== before) return;
+			if (choice.close || choice.next == null || choice.next === false) hide();
+			else show(choice.next);
+		}
+		function advance() {
+			if (typer && !typer.done) { typer.skip(); return; }
+			const node = nodes[nodeId];
+			if (!node || node.close === true || node.next == null || node.next === false) hide();
+			else show(node.next);
+		}
+		function hide() {
+			if (closed) return;
+			closed = true;
+			stopTyper();
+			el.hidden = true;
+			try { if (typeof options.onClose === 'function') options.onClose(ctx()); } catch (err) { console.warn('dialogue onClose failed', err); }
+		}
+		function reveal(id) {
+			show(id || nodeId || start);
+			return widget;
+		}
+		x.addEventListener('click', (e) => { e.stopPropagation(); hide(); });
+		continueBtn.addEventListener('click', (e) => { e.stopPropagation(); advance(); });
+		el.addEventListener('click', (e) => { if (e.target.closest('button')) return; advance(); });
+		keepClicks(el);
+		widget.open = reveal;
+		widget.close = () => { hide(); return widget; };
+		widget.goto = (id) => { show(id); return widget; };
+		widget.set = (name, value) => { flags[name] = value; return widget; };
+		if (options.open !== false && source.open !== false) reveal(start);
+		else el.hidden = true;
+		return widget;
+	}
+
 	function adopt(el) {
 		if (!(el instanceof Element) || !el.isConnected) return;
 		if (el === root || root.contains(el)) return;
@@ -471,6 +709,7 @@ export function createDesktopUi(doc = document) {
 		panel,
 		toast,
 		banner,
+		dialogue,
 		clear,
 		beginCapture,
 		endCapture,
