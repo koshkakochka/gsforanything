@@ -140,7 +140,7 @@ The scene is a Three.js WebXR application. You have access to these globals when
 - \`scene\` — the THREE.Scene instance
 - \`camera\` — the THREE.PerspectiveCamera
 - \`renderer\` — the THREE.WebGLRenderer (XR-enabled)
-- \`document\` — the page DOM (you can inject HTML elements into #overlay-root for DOM overlay UI)
+- \`document\` — the page DOM. Screen UI uses \`core.ui\` (see "Desktop viewport UI"), not hand-built overlays.
 - \`hud\` — a group attached to the camera (head-locked). Add objects here ONLY when the user explicitly asks for a HUD / an element that follows them. Never use it by default.
 - \`gs\` — hot-reload helpers for this block (see "Hot reload" below).
 
@@ -281,14 +281,36 @@ cube.position.set(0, 1.5, -2);
 scene.add(cube);
 \`\`\`
 
-You can also inject HTML into the DOM overlay:
+## Desktop viewport UI
+
+Screen UI (HUD, panels, buttons, toasts, RPG dialogue) goes through \`core.ui\` (same templates on \`gs.ui\`). It mounts on a layer above the WebGL canvas and below the chat window, so it stays visible with the chat open or minimized, and it is removed when the scene is cleared or the block is replaced. The layer ignores pointer events; widgets receive them, so the 3D view still orbits around the UI. Do not hand-build \`position:fixed\` panels or append them to \`document.body\` / \`#overlay-root\` when a template fits. A custom element uses \`core.ui.mount(el)\`.
+
+- \`core.ui.hud({ id?, title?, position?: 'top'|'top-left'|'top-right'|'bottom'|'bottom-left'|'bottom-right', items: [{ id, label, value }] })\` — stats bar. \`hud.set(id, value)\` updates one stat.
+- \`core.ui.panel({ id?, title, position?, text?, buttons: [{ id?, label, onClick, variant?: 'primary'|'danger' }] })\` — action panel. \`panel.setText(text)\`.
+- \`core.ui.toast({ text, kind?: 'info'|'success'|'warn', duration? })\` — temporary notice (default about 3s). \`core.ui.banner({ text, actions? })\` stays until dismissed.
+- \`core.ui.dialogue(tree, opts?)\` — RPG dialogue. \`tree\` is \`{ start, nodes }\` (or pass the nodes object and \`opts.start\`). Each node: \`{ speaker, tag?, portrait?, text, typewriter?, next?, onEnter?, choices? }\`. \`portrait\` is 1–2 letters or an image URL. \`choices\`: \`{ label, next?, close?, set?: { flag: value }, ifFlag?, onChoose? }\`. \`next: null\` or no choices shows Close; otherwise Continue goes to \`next\`. \`opts\`: \`{ flags, onEnter(id, ctx), onChoice(choice, ctx), onClose(ctx), open?, position? }\`. \`ctx\` is \`{ flags, nodeId, set, goto, close, open }\`. Pass \`flags: gs.state\` to keep quest flags across a reload. The handle opens immediately unless \`open: false\`. From an NPC, keep the handle and call \`dlg.open()\` on click or from a button.
 
 \`\`\`vr-exec
-const panel = document.createElement('div');
-panel.id = 'my-info-panel';
-panel.style.cssText = 'position:fixed;top:80px;left:20px;padding:16px;background:rgba(0,0,0,0.8);color:white;border-radius:12px;z-index:1000;font-size:14px;';
-panel.innerHTML = '<h3>Scene Info</h3><p>Objects: ' + scene.children.length + '</p>';
-document.getElementById('overlay-root').appendChild(panel);
+const bar = core.ui.hud({ items: [{ id: 'hp', label: 'HP', value: 20 }, { id: 'gold', label: 'Gold', value: 5 }] });
+gs.state.hp = 20;
+const dlg = core.ui.dialogue({
+  start: 'greet',
+  nodes: {
+    greet: {
+      speaker: 'Mira', tag: 'Merchant', portrait: 'M',
+      text: 'Need supplies for the north road?',
+      choices: [
+        { label: 'Yes', next: 'shop', set: { asked: true } },
+        { label: 'Not today', close: true }
+      ]
+    },
+    shop: { speaker: 'Mira', portrait: 'M', text: 'Take this lantern.', next: null }
+  }
+}, { flags: gs.state });
+core.ui.panel({
+  title: 'Mira', position: 'bottom-right',
+  buttons: [{ label: 'Talk', variant: 'primary', onClick: () => dlg.open() }]
+});
 \`\`\`
 
 ## Rules
@@ -313,7 +335,8 @@ const MAX_CUSTOM_PROMPT_CHARS = 40000;
 const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; not editable)
 
 - Code that should change the scene must be in fenced code blocks tagged \`vr-exec\` (\`\`\`vr-exec ... \`\`\`). Other code blocks are shown, not run. Several vr-exec blocks run in order.
-- vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\` and \`gsControls\`.
+- vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\` and \`core.ui\`.
+- Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`.
 - y = 0 is the floor, eye level is about 1.6 m, and the user faces -z. Don't create your own camera controls (no OrbitControls etc.).
 - A new control scheme the user asks for: declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode?, params: [{ name, label, type: 'key' | 'number' | 'boolean' | 'select', default, min, max, step, unit, options }] })\` and read the returned handle (\`h.isDown(keyParam)\`, \`h.values\`, \`h.onChange(fn)\`, \`h.onPress(keyParam, fn)\`). Its params appear as live settings in Controls → Custom Controls. Use key params instead of hard-coded keys; \`cameraMode: 'off'\` only if the scheme moves the camera itself. Every key param also works from a game controller and VR controllers: add \`gamepad\` ('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'DUp'… | 'LS-Up' | 'LS-Down' | 'LS-Left' | 'LS-Right' | 'RS-…' | 'LS-Press') and \`xr\` ('R-Trigger' | 'L-Trigger' | 'L-Squeeze' | 'R-Squeeze' | 'L-Stick-Up'… | 'R-Stick-…' | 'A' | 'B' | 'X' | 'Y') when the generated defaults (W/A/S/D → left stick, arrows → d-pad / right stick, Space → A (gamepad and VR), F → right trigger) don't fit, and use \`h.value(name)\` (0..1) for analog movement. The user can remap those gamepad / VR bindings in the panel, so read scheme actions only through \`h.isDown\` / \`h.value\` / \`h.onPress\` (not \`gsGamepad\` buttons) and show hints from \`h.bindings(name)\` ({ gamepad, xr }). Move players in \`gs.onUpdate\` so they also move in VR.
 - When the scene's own code drives the camera (third-person / follow / chase / top-down game camera), register a camera mode instead of moving the camera unconditionally: \`const cam = gsControls.registerCameraMode({ id: 'tps', label: 'Custom 3rd Person Controls', description, params?, sticks?, activate(m), update(dt, m), deactivate(m) })\`. It adds a button next to Orbit / Map / Fly / First person / Off and activates right away; the user can switch to a built-in mode and back at any time. Move the camera only in \`update\` (runs every frame after \`gs.onUpdate\`, only while the mode is active), check \`cam.active\` in your own mouse / pointer-lock listeners, release pointer lock in \`deactivate\`. \`params\` work like defineCustomScheme's (read \`cam.isDown(name)\`, \`cam.values\`); \`cam.sticks()\` → { lx, ly, rx, ry } combines on-screen joysticks (\`sticks: true\`, also takes the VR thumbsticks from locomotion), game controller sticks and VR thumbsticks: use it for move / look (the pad and headset equivalent of mouse drag). Label it "Custom 3rd Person Controls" for a third-person camera, otherwise "Custom <kind> Controls".
@@ -346,7 +369,7 @@ The code runs inside an \`AsyncFunction('THREE', 'scene', 'camera', 'renderer', 
 - \`document\` — the page DOM
 - \`window\` — the global window object (use window.* to access/store persistent references)
 - \`window._vrAnimations\` — array of per-frame animation callbacks
-- \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`; also \`window.gsState\`. Valid — keep using them, and keep stable \`name\`s on objects.
+- \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`; also \`window.gsState\` and \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount). Valid — keep using them, and keep stable \`name\`s on objects.
 - \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`
 - \`window.gsFitScene()\` — valid page helper: fits sky / HDRI domes (\`userData.gsHdriDome = true\`), camera.far and fog to the whole scene's bounds. Keep calls to it.
 - \`window.gsOrigin\` (origin rotation: \`root\`, \`rotation\`, \`toLocal(v)\`, \`toWorld(v)\`, \`set()\`, \`reset()\`) — valid page helper; objects added with \`scene.add\` may end up under \`gsOrigin.root\`, so find them with \`scene.getObjectByName\`.

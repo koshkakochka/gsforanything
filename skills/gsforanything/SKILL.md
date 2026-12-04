@@ -102,6 +102,15 @@ scene.add(box);
 
 5. Read the scene again if you need to confirm what landed. Do not invent a second copy of an object that is already there; update it by `scene.getObjectByName`.
 
+## Screen UI
+
+When they ask for a HUD, panel, buttons, toast, or RPG dialogue, use `core.ui` inside `vr-exec` (the same templates are on `gs.ui`). Do not append a `position:fixed` div to `document.body` or `#overlay-root`. The overlay sits above the 3D view and stays up when the chat window is minimized.
+
+- `core.ui.hud({ items: [{ id, label, value }] })` then `bar.set(id, value)`
+- `core.ui.panel({ title, buttons: [{ label, onClick }] })`
+- `core.ui.toast({ text })` / `core.ui.banner({ text })`
+- `core.ui.dialogue({ start, nodes }, { flags: gs.state, onChoice, onClose })` — nodes have `speaker`, optional `portrait` (initials or image URL) and `tag`, `text`, and `choices` (`label`, `next`, `set`, `close`). Call `dlg.open()` from an NPC click or a panel button.
+
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 
 ## Theme tab
