@@ -1,0 +1,9 @@
+{
+  "name": "gs-desktop-ui-test",
+  "private": true,
+  "type": "module",
+  "description": "Headless checks for the desktop viewport overlay (core.ui).",
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}
