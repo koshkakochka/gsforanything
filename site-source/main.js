@@ -49,6 +49,11 @@ import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
+import { createDesktopUi } from './desktopUi.js';
+
+// Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
+// window, and cleared with the scene (see clearUserObjects / teardownBlock).
+const gsDesktopUi = createDesktopUi();
 
 // ============================================================================
 // Configuration
@@ -3008,6 +3013,9 @@ function revertCodeEditor() {
 function clearUserObjects() {
 	// Full reset: stop every block's timers/listeners/dispose hooks and forget
 	// hot-reload state (scene objects are removed wholesale below).
+	// Dispose hooks run first so they can still see their widgets. The desktop
+	// overlay is then emptied. Clear scene and Code tab Full reset both come
+	// through here; hot reload uses teardownBlock instead.
 	for (const rt of _blockRuntimes.values()) {
 		for (const fn of rt.disposers) { try { fn(); } catch { /* ignore */ } }
 		for (const id of rt.timeouts) window.clearTimeout(id);
@@ -3015,6 +3023,7 @@ function clearUserObjects() {
 		for (const id of rt.rafs) window.cancelAnimationFrame(id);
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
+	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
 	window.gsState = {};
@@ -5029,7 +5038,7 @@ function liveUserRoots() {
 function newBlockRuntime(key, code) {
 	return {
 		key, code, roots: [], anims: [], timeouts: new Set(), intervals: new Set(), rafs: new Set(),
-		listeners: [], disposers: [], overlay: [], surfaces: [], spawn: new Map()
+		listeners: [], disposers: [], overlay: [], surfaces: [], widgets: [], spawn: new Map()
 	};
 }
 
@@ -5070,6 +5079,7 @@ function makeBlockApi(rt, hot) {
 			rt.listeners.push([target, type, fn, opts]);
 		},
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
+		ui: gsDesktopUi.bind(rt),
 		...timers
 	};
 	return { gs, timers };
@@ -5182,6 +5192,8 @@ function restoreBlockState(snap, rt) {
 function teardownBlock(rt) {
 	if (!rt) return;
 	for (const fn of rt.disposers) { try { fn(); } catch (e) { console.warn('block dispose hook failed', e); } }
+	// Replacing this block (Code tab hot reload / new code) drops only its widgets.
+	try { gsDesktopUi.release(rt); } catch (e) { console.warn('desktop ui release failed', e); }
 	for (const id of rt.timeouts) window.clearTimeout(id);
 	for (const id of rt.intervals) window.clearInterval(id);
 	for (const id of rt.rafs) window.cancelAnimationFrame(id);
@@ -5225,6 +5237,8 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 	const { gs, timers } = makeBlockApi(rt, hot);
 	const args = [THREE, scene, camera, renderer, document, hud, gs];
 	if (useTimers) args.push(...BLOCK_TIMER_PARAMS.map((n) => timers[n]));
+	gsDesktopUi.beginCapture(rt);
+	const stopCapture = () => gsDesktopUi.endCapture(rt);
 	const finish = () => {
 		reanchorStrayObjects();
 		rt.roots = liveUserRoots().filter((r) => !rootsBefore.has(r));
@@ -5239,10 +5253,14 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		run = Promise.resolve(fn(...args));
 	} catch (err) {
 		finish();
+		stopCapture();
 		throw err;
 	}
+	run.then(stopCapture, stopCapture);
 	// A block that keeps awaiting (big model download) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
+	// Capture stays up until the block's own promise settles, so a late
+	// append is still owned by this block.
 	let timer = 0;
 	const capped = new Promise((resolve) => { timer = window.setTimeout(() => resolve('timeout'), BLOCK_ATTRIBUTION_WAIT_MS); });
 	try {

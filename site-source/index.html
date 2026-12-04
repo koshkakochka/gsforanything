@@ -41,7 +41,10 @@
 		/* The WebGL view must always cover the visible page. Pinch-zoom, browser
 		   zoom, iOS toolbar show/hide, and orientation must not leave a white
 		   page around the canvas. main.js calls renderer.setSize(..., false) so
-		   these rules are not overwritten by inline pixel sizes. */
+		   these rules are not overwritten by inline pixel sizes.
+		   z-index stays auto. Scene UI is #gs-desktop-ui (desktopUi.js, z-index
+		   980): a sibling of #app, above this canvas and below #desktop-chat
+		   (1000). It is not inside the chat, so minimizing the chat leaves it up. */
 		#app > canvas {
 			position: fixed;
 			inset: 0;
@@ -49,6 +52,7 @@
 			height: 100%;
 			min-width: 100vw;
 			min-height: 100dvh;
+			z-index: auto;
 		}
 		/* In-panel scrolling keeps the browser gesture. contain stops a flick at
 		   the end of the list from chaining into a page pan. */
