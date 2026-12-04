@@ -26,6 +26,105 @@ const STYLE = `
 	   containing block for position:fixed children and trap them. */
 }
 #${ROOT_ID} .gs-ui-widget { pointer-events: auto; }
+#${ROOT_ID} .gs-ui-hud,
+#${ROOT_ID} .gs-ui-panel {
+	position: absolute;
+	box-sizing: border-box;
+	color: #f4f7fb;
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+#${ROOT_ID} .gs-ui-hud {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 14px;
+	align-items: center;
+	max-width: min(640px, calc(100vw - 24px));
+	padding: 8px 14px;
+	border-radius: 999px;
+	background: rgba(10, 14, 20, 0.84);
+	border: 1px solid rgba(255, 255, 255, 0.2);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+	font-size: 13px;
+}
+#${ROOT_ID} .gs-ui-hud-title { font-weight: 700; }
+#${ROOT_ID} .gs-ui-stat { display: inline-flex; gap: 6px; align-items: baseline; }
+#${ROOT_ID} .gs-ui-stat-label {
+	color: rgba(255, 255, 255, 0.66);
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+#${ROOT_ID} .gs-ui-stat-value { font-variant-numeric: tabular-nums; font-weight: 700; }
+#${ROOT_ID} .gs-ui-panel {
+	width: min(280px, calc(100vw - 32px));
+	padding: 12px;
+	border-radius: 14px;
+	background: rgba(12, 16, 24, 0.92);
+	border: 1px solid rgba(255, 255, 255, 0.18);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+#${ROOT_ID} .gs-ui-panel-title { font-weight: 700; margin-bottom: 6px; }
+#${ROOT_ID} .gs-ui-panel-body { font-size: 13px; line-height: 1.4; color: rgba(244, 247, 251, 0.9); }
+#${ROOT_ID} .gs-ui-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#${ROOT_ID} .gs-ui-btn {
+	appearance: none;
+	border: 1px solid rgba(255, 255, 255, 0.3);
+	background: rgba(255, 255, 255, 0.08);
+	color: #fff;
+	border-radius: 9px;
+	padding: 7px 12px;
+	font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	cursor: pointer;
+}
+#${ROOT_ID} .gs-ui-btn:hover { background: rgba(255, 255, 255, 0.16); }
+#${ROOT_ID} .gs-ui-btn-primary { background: #3b5bdb; border-color: #91a7ff; }
+#${ROOT_ID} .gs-ui-btn-danger { background: #c92a2a; border-color: #ffc9c9; }
+#${ROOT_ID} .gs-ui-toasts {
+	position: absolute;
+	top: 64px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: min(420px, calc(100vw - 32px));
+	pointer-events: none;
+	z-index: 3;
+}
+#${ROOT_ID} .gs-ui-toast {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	box-sizing: border-box;
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: rgba(12, 16, 24, 0.94);
+	border: 1px solid rgba(255, 255, 255, 0.18);
+	color: #f4f7fb;
+	font: 600 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	pointer-events: auto;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+#${ROOT_ID} .gs-ui-toast-success { border-color: #8ce99a; }
+#${ROOT_ID} .gs-ui-toast-warn { border-color: #ffe066; }
+#${ROOT_ID} .gs-ui-toast-text { flex: 1; }
+#${ROOT_ID} .gs-ui-toast-x {
+	appearance: none;
+	border: 0;
+	background: transparent;
+	color: #fff;
+	font-size: 16px;
+	cursor: pointer;
+	padding: 0 2px;
+}
+#${ROOT_ID} [data-pos="top"] { top: 12px; left: 50%; transform: translateX(-50%); }
+#${ROOT_ID} [data-pos="top-left"] { top: 12px; left: 16px; }
+#${ROOT_ID} [data-pos="top-right"] { top: 12px; right: 16px; }
+#${ROOT_ID} [data-pos="bottom"] { bottom: 16px; left: 50%; transform: translateX(-50%); }
+#${ROOT_ID} [data-pos="bottom-left"] { bottom: 16px; left: 16px; }
+#${ROOT_ID} [data-pos="bottom-right"] { bottom: 16px; right: 16px; }
 `;
 
 function isAppChrome(el) {
@@ -138,6 +237,175 @@ export function createDesktopUi(doc = document) {
 		return own(el);
 	}
 
+	function keepClicks(el) {
+		el.addEventListener('pointerdown', (e) => e.stopPropagation());
+	}
+
+	function hud(opts = {}) {
+		const el = doc.createElement('div');
+		el.className = 'gs-ui-hud';
+		el.dataset.pos = opts.position || 'top';
+		if (opts.title) {
+			const title = doc.createElement('span');
+			title.className = 'gs-ui-hud-title';
+			title.textContent = String(opts.title);
+			el.appendChild(title);
+		}
+		const cells = new Map();
+		function setItem(item) {
+			const id = String(item.id || item.label || 'stat');
+			let cell = cells.get(id);
+			if (!cell) {
+				cell = doc.createElement('span');
+				cell.className = 'gs-ui-stat';
+				cell.dataset.stat = id;
+				const lab = doc.createElement('span');
+				lab.className = 'gs-ui-stat-label';
+				const val = doc.createElement('span');
+				val.className = 'gs-ui-stat-value';
+				cell.append(lab, val);
+				el.appendChild(cell);
+				cells.set(id, cell);
+			}
+			if (item.label != null) cell.querySelector('.gs-ui-stat-label').textContent = String(item.label);
+			cell.querySelector('.gs-ui-stat-value').textContent = item.value == null ? '' : String(item.value);
+		}
+		for (const item of opts.items || []) setItem(item);
+		keepClicks(el);
+		const widget = mount(el, { id: opts.id });
+		widget.set = (id, value) => {
+			const cell = cells.get(String(id));
+			if (!cell) setItem({ id, label: id, value });
+			else cell.querySelector('.gs-ui-stat-value').textContent = value == null ? '' : String(value);
+			return widget;
+		};
+		widget.update = (patch = {}) => {
+			if (patch.title != null) {
+				let title = el.querySelector('.gs-ui-hud-title');
+				if (!title) {
+					title = doc.createElement('span');
+					title.className = 'gs-ui-hud-title';
+					el.prepend(title);
+				}
+				title.textContent = String(patch.title);
+			}
+			if (patch.position) el.dataset.pos = patch.position;
+			for (const item of patch.items || []) setItem(item);
+			return widget;
+		};
+		return widget;
+	}
+
+	function panel(opts = {}) {
+		const el = doc.createElement('div');
+		el.className = 'gs-ui-panel';
+		el.dataset.pos = opts.position || 'top-right';
+		if (opts.title) {
+			const title = doc.createElement('div');
+			title.className = 'gs-ui-panel-title';
+			title.textContent = String(opts.title);
+			el.appendChild(title);
+		}
+		const body = doc.createElement('div');
+		body.className = 'gs-ui-panel-body';
+		if (opts.html != null) body.innerHTML = String(opts.html);
+		else if (opts.text != null || opts.body != null) body.textContent = String(opts.text ?? opts.body);
+		el.appendChild(body);
+		const actions = doc.createElement('div');
+		actions.className = 'gs-ui-panel-actions';
+		const buttons = new Map();
+		for (const b of opts.buttons || []) {
+			const btn = doc.createElement('button');
+			btn.type = 'button';
+			btn.className = 'gs-ui-btn' + (b.variant ? ' gs-ui-btn-' + b.variant : '');
+			if (b.id) btn.dataset.action = b.id;
+			btn.textContent = b.label == null ? 'OK' : String(b.label);
+			btn.addEventListener('click', (e) => {
+				e.stopPropagation();
+				if (typeof b.onClick === 'function') b.onClick(e);
+			});
+			keepClicks(btn);
+			actions.appendChild(btn);
+			if (b.id) buttons.set(b.id, btn);
+		}
+		if (actions.childElementCount) el.appendChild(actions);
+		keepClicks(el);
+		const widget = mount(el, { id: opts.id });
+		widget.setText = (text) => {
+			body.textContent = text == null ? '' : String(text);
+			return widget;
+		};
+		widget.button = (id) => buttons.get(id) || null;
+		return widget;
+	}
+
+	function toastStack() {
+		let stack = root.querySelector(':scope > .gs-ui-toasts');
+		if (!stack) {
+			stack = doc.createElement('div');
+			stack.className = 'gs-ui-toasts';
+			stack.dataset.gsChrome = '1';
+			root.appendChild(stack);
+		}
+		return stack;
+	}
+
+	function toast(opts = {}) {
+		const o = typeof opts === 'string' ? { text: opts } : (opts || {});
+		if (o.id) {
+			for (const w of [...widgets]) {
+				if (w.el && w.el.id === o.id) kill(w);
+			}
+		}
+		const el = doc.createElement('div');
+		el.className = 'gs-ui-toast gs-ui-widget gs-ui-toast-' + (o.kind || 'info');
+		el.setAttribute('role', 'status');
+		if (o.id) el.id = o.id;
+		el.style.pointerEvents = 'auto';
+		const text = doc.createElement('span');
+		text.className = 'gs-ui-toast-text';
+		text.textContent = o.text == null ? (o.message == null ? '' : String(o.message)) : String(o.text);
+		el.appendChild(text);
+		const widget = own(el);
+		for (const action of o.actions || []) {
+			const btn = doc.createElement('button');
+			btn.type = 'button';
+			btn.className = 'gs-ui-btn';
+			btn.textContent = action.label == null ? 'OK' : String(action.label);
+			btn.addEventListener('click', (e) => {
+				e.stopPropagation();
+				if (typeof action.onClick === 'function') action.onClick(e);
+				if (action.dismiss !== false) widget.remove();
+			});
+			el.appendChild(btn);
+		}
+		const close = doc.createElement('button');
+		close.type = 'button';
+		close.className = 'gs-ui-toast-x';
+		close.setAttribute('aria-label', 'Dismiss');
+		close.textContent = '×';
+		close.addEventListener('click', (e) => { e.stopPropagation(); widget.remove(); });
+		el.appendChild(close);
+		keepClicks(el);
+		toastStack().appendChild(el);
+		const duration = o.duration == null ? 3200 : Number(o.duration);
+		if (duration > 0) {
+			const timer = doc.defaultView.setTimeout(() => widget.remove(), duration);
+			widget._cancel = () => doc.defaultView.clearTimeout(timer);
+		}
+		widget.setText = (value) => {
+			text.textContent = value == null ? '' : String(value);
+			return widget;
+		};
+		return widget;
+	}
+
+	function banner(opts = {}) {
+		const o = typeof opts === 'string' ? { text: opts } : { ...(opts || {}) };
+		o.duration = 0;
+		return toast(o);
+	}
+
 	function adopt(el) {
 		if (!(el instanceof Element) || !el.isConnected) return;
 		if (el === root || root.contains(el)) return;
@@ -199,6 +467,10 @@ export function createDesktopUi(doc = document) {
 	const api = {
 		root,
 		mount,
+		hud,
+		panel,
+		toast,
+		banner,
 		clear,
 		beginCapture,
 		endCapture,
