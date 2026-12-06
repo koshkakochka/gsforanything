@@ -17,8 +17,8 @@ const BASE = 'https://openapi.tripo3d.ai/v3';
 export const TRIPO_MODELS = [
 	{ id: 'v3.1-20260211', label: 'H3.1', note: 'Latest high-precision model. AAA pipelines, 3D printing, and flexible manufacturing.', default: true, capabilities: { textTo3D: true, imageTo3D: true } },
 	{ id: 'v3.0-20250812', label: 'H3.0', note: 'Previous stable version, kept for backward compatibility.', capabilities: { textTo3D: true, imageTo3D: true } },
-	{ id: 'P1-20260311', label: 'P1', note: 'Low-poly, 50–20,000 faces. Game pipelines, UGC, and mobile assets.', capabilities: { textTo3D: true, imageTo3D: true } },
 	{ id: 'P2-20260801', label: 'P2', note: 'Native quad topology, up to 50,000 triangles. Game characters, props, and hard-surface assets. GS asks for a triangle GLB unless quad is set.', capabilities: { textTo3D: true, imageTo3D: true } },
+	{ id: 'P1-20260311', label: 'P1', note: 'Low-poly, 50–20,000 faces. Game pipelines, UGC, and mobile assets.', capabilities: { textTo3D: true, imageTo3D: true } },
 ];
 const DEFAULT_MODEL = TRIPO_MODELS.find((m) => m.default).id;
 

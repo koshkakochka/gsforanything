@@ -113,7 +113,7 @@ export function createModelAssets({ THREE, getParent, ui, fetchImpl = fetch, tim
 				const toast = ui().toast?.({ text: message, kind: reason === 'not_configured' ? 'warn' : 'info', duration: 3600 });
 				if (!toast) ui().banner?.({ text: message });
 			}
-			return { mesh: root, fallback: true, reason };
+			return { mesh: root, fallback: true, reason, error: message || null };
 		};
 
 		if (!enabled) return finishFallback('off', '');
@@ -165,11 +165,11 @@ export function createModelAssets({ THREE, getParent, ui, fetchImpl = fetch, tim
 				note?.remove?.();
 				return { mesh: null, cancelled: true, fallback: true, reason: 'cancelled' };
 			}
-			const model = gltf.scene || gltf.scenes?.[0];
-			if (!model) throw new Error('The GLB did not contain a scene.');
-			model.name = root.name + 'Model';
-			model.traverse?.((obj) => { if (obj.isMesh) { obj.castShadow = true; obj.receiveShadow = true; } });
-			replaceContents(root, model);
+			const loaded = gltf.scene || gltf.scenes?.[0];
+			if (!loaded) throw new Error('The GLB did not contain a scene.');
+			loaded.name = root.name + 'Model';
+			loaded.traverse?.((obj) => { if (obj.isMesh) { obj.castShadow = true; obj.receiveShadow = true; } });
+			replaceContents(root, loaded);
 			root.userData.gsGenerated = { prompt, provider, model: task.model || model, fallback: false, taskId: task.id };
 			note?.remove?.();
 			return { mesh: root, task, fallback: false };
