@@ -111,6 +111,18 @@ When they ask for a HUD, panel, buttons, toast, or RPG dialogue, use `core.ui` i
 - `core.ui.toast({ text })` / `core.ui.banner({ text })`
 - `core.ui.dialogue({ start, nodes }, { flags: gs.state, onChoice, onClose })` — nodes have `speaker`, optional `portrait` (initials or image URL) and `tag`, `text`, and `choices` (`label`, `next`, `set`, `close`). Call `dlg.open()` from an NPC click or a panel button.
 
+## Custom 3D assets
+
+When the person wants a unique mesh (a chest, a creature, a weapon), use `core.assets.generate3D` inside `vr-exec`. Pass `model` only if they name one. The editor's 3D asset generator toggle and model dropdown decide the provider. If that toggle is off, or the server has no key, the call returns a primitive (`fallback: true`); build the prop from Three.js primitives instead of calling it again.
+
+```vr-exec
+const chest = await core.assets.generate3D({
+  prompt: 'A low-poly wooden treasure chest with iron bands',
+  name: 'chest',
+  position: [0, 0.3, -2]
+});
+```
+
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 
 ## Theme tab

@@ -314,6 +314,21 @@ core.ui.panel({
 });
 \`\`\`
 
+## Custom 3D assets
+
+When a game needs a unique prop, character, or weapon mesh, call \`core.assets.generate3D\` (also \`gs.assets.generate3D\`). It uses the generator and model selected in Meta Settings → 3D asset generator. Pass \`model\` only when the user names one. Tripo's current ids are \`v3.1-20260211\` (H3.1, default), \`v3.0-20250812\` (H3.0), \`P1-20260311\` (P1, low-poly), and \`P2-20260801\` (P2).
+
+\`\`\`vr-exec
+const chest = await core.assets.generate3D({
+  prompt: 'A low-poly wooden treasure chest with iron bands',
+  name: 'chest',
+  position: [0, 0.3, -2],
+  scale: 1
+});
+\`\`\`
+
+If the toggle is off or the provider has no API key, the call still returns a mesh: a primitive placeholder (\`result.fallback === true\`). Do not invent a second copy. When you already know generation is unavailable, build the prop from Three.js primitives instead of calling the generator.
+
 ## Rules
 
 1. Always use \`vr-exec\` code blocks for code that should be executed in the scene. Regular code blocks are displayed but NOT executed.
@@ -336,7 +351,8 @@ const MAX_CUSTOM_PROMPT_CHARS = 40000;
 const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; not editable)
 
 - Code that should change the scene must be in fenced code blocks tagged \`vr-exec\` (\`\`\`vr-exec ... \`\`\`). Other code blocks are shown, not run. Several vr-exec blocks run in order.
-- vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\` and \`core.ui\`.
+- vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\`, \`core.ui\` and \`core.assets\`.
+- Custom 3D props use \`await core.assets.generate3D({ prompt, name, position, scale, provider?, model?, image? })\` (also \`gs.assets\`). \`model\` is optional and must be one published by the provider (Tripo: \`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). If the Meta Settings toggle is off or the provider is not configured, the call returns a primitive and \`fallback: true\` — build from primitives in that case instead of calling it again.
 - Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`.
 - y = 0 is the floor, eye level is about 1.6 m, and the user faces -z. Don't create your own camera controls (no OrbitControls etc.).
 - A new control scheme the user asks for: declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode?, params: [{ name, label, type: 'key' | 'number' | 'boolean' | 'select', default, min, max, step, unit, options }] })\` and read the returned handle (\`h.isDown(keyParam)\`, \`h.values\`, \`h.onChange(fn)\`, \`h.onPress(keyParam, fn)\`). Its params appear as live settings in Controls → Custom Controls. Use key params instead of hard-coded keys; \`cameraMode: 'off'\` only if the scheme moves the camera itself. Every key param also works from a game controller and VR controllers: add \`gamepad\` ('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'DUp'… | 'LS-Up' | 'LS-Down' | 'LS-Left' | 'LS-Right' | 'RS-…' | 'LS-Press') and \`xr\` ('R-Trigger' | 'L-Trigger' | 'L-Squeeze' | 'R-Squeeze' | 'L-Stick-Up'… | 'R-Stick-…' | 'A' | 'B' | 'X' | 'Y') when the generated defaults (W/A/S/D → left stick, arrows → d-pad / right stick, Space → A (gamepad and VR), F → right trigger) don't fit, and use \`h.value(name)\` (0..1) for analog movement. The user can remap those gamepad / VR bindings in the panel, so read scheme actions only through \`h.isDown\` / \`h.value\` / \`h.onPress\` (not \`gsGamepad\` buttons) and show hints from \`h.bindings(name)\` ({ gamepad, xr }). Move players in \`gs.onUpdate\` so they also move in VR.
@@ -370,7 +386,7 @@ The code runs inside an \`AsyncFunction('THREE', 'scene', 'camera', 'renderer', 
 - \`document\` — the page DOM
 - \`window\` — the global window object (use window.* to access/store persistent references)
 - \`window._vrAnimations\` — array of per-frame animation callbacks
-- \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`; also \`window.gsState\` and \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount). Valid — keep using them, and keep stable \`name\`s on objects.
+- \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`, \`gs.assets\`; also \`window.gsState\`, \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount) and \`window.core.assets.generate3D\`. Valid — keep using them, and keep stable \`name\`s on objects.
 - \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`
 - \`window.gsFitScene()\` — valid page helper: fits sky / HDRI domes (\`userData.gsHdriDome = true\`), camera.far and fog to the whole scene's bounds. Keep calls to it.
 - \`window.gsOrigin\` (origin rotation: \`root\`, \`rotation\`, \`toLocal(v)\`, \`toWorld(v)\`, \`set()\`, \`reset()\`) — valid page helper; objects added with \`scene.add\` may end up under \`gsOrigin.root\`, so find them with \`scene.getObjectByName\`.
