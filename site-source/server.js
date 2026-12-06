@@ -16,6 +16,7 @@ import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
 import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
+import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -578,6 +579,29 @@ app.get('/api/backends', (req, res) => {
 // them instead of a duplicated copy baked into main.js.
 app.get('/api/prompts', (req, res) => {
 	res.json({ systemPrompt: SYSTEM_PROMPT, fixCodePrompt: FIX_CODE_PROMPT, themePrompt: THEME_SYSTEM_PROMPT, chatPromptRequired: CHAT_PROMPT_REQUIRED, maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS });
+});
+
+// 3D model generators. The API key stays in the environment (TRIPO_API_KEY on
+// the Worker). The browser only sees provider ids and cached GLB URLs.
+app.use('/api/model-gen', async (req, res) => {
+	try {
+		const result = await handleModelGenRequest({
+			method: req.method,
+			path: (req.originalUrl || req.url || '').split('?')[0],
+			body: req.body,
+			origin: `${req.protocol}://${req.get('host')}`,
+			env: process.env,
+		});
+		if (result.bytes) {
+			res.status(result.status);
+			for (const [key, value] of Object.entries(result.headers || {})) res.set(key, value);
+			res.send(Buffer.from(result.bytes));
+			return;
+		}
+		res.status(result.status || 200).json(result.json);
+	} catch (err) {
+		res.status(500).json({ error: err.message || 'Model generator failed.' });
+	}
 });
 
 // Read-only relay for public p5.js web editor sketches. editor.p5js.org

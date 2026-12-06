@@ -5,6 +5,7 @@ import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, cr
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
+import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
@@ -328,6 +329,20 @@ async function handleApi(request, env) {
       return env.AGENT_HUB.get(id).fetch(request);
     }
     return workerAgentResponse(memoryAgentHub, request, { ephemeral: true });
+  }
+
+  if (path === "/api/model-gen" || path.startsWith("/api/model-gen/")) {
+    const body = method === "POST" ? await readJsonBody(request) : {};
+    if (method === "POST" && body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleModelGenRequest({
+      method,
+      path,
+      body,
+      origin: requestOrigin(request),
+      env,
+    });
+    if (result.bytes) return new Response(result.bytes, { status: result.status, headers: result.headers });
+    return json(result.json, result.status);
   }
 
   if (method === "GET" && path === "/api/backends") {
