@@ -84,8 +84,8 @@ function newId() {
 	return 'mg_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function cacheKey(provider, prompt, image) {
-	const text = `${provider}\n${prompt || ''}\n${image ? String(image) : ''}`;
+export async function cacheKey(provider, prompt, image, model) {
+	const text = `${provider}\n${model || ''}\n${prompt || ''}\n${image ? String(image) : ''}`;
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
 	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -98,6 +98,7 @@ function publicTask(task, origin) {
 		status: task.status,
 		progress: task.progress || 0,
 		prompt: task.prompt || '',
+		model: task.model || null,
 		glbUrl: ready ? `${origin}/api/model-gen/files/${task.id}` : null,
 		previewUrl: task.previewUrl || null,
 		error: task.error || null,
@@ -144,14 +145,44 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		return list.find((p) => p.id === id) || null;
 	}
 
+	function describeModels(provider) {
+		const models = Array.isArray(provider.models) ? provider.models : [];
+		const fallback = provider.defaultModel || models.find((m) => m.default)?.id || models[0]?.id || null;
+		return {
+			defaultModel: fallback,
+			models: models.map((m) => ({
+				id: m.id,
+				label: m.label || m.id,
+				note: m.note || '',
+				default: m.id === fallback,
+				capabilities: m.capabilities || undefined,
+			})),
+		};
+	}
+
+	function resolveModel(provider, requested) {
+		const described = describeModels(provider);
+		const id = typeof requested === 'string' && requested.trim() ? requested.trim() : described.defaultModel;
+		if (!id) return { id: null };
+		if (described.models.length && !described.models.some((m) => m.id === id)) {
+			return { error: `Unknown model "${id}" for ${provider.label}.`, status: 400 };
+		}
+		return { id };
+	}
+
 	function listProviders() {
 		return {
-			providers: list.map((p) => ({
-				id: p.id,
-				label: p.label,
-				capabilities: { textTo3D: !!p.capabilities?.textTo3D, imageTo3D: !!p.capabilities?.imageTo3D },
-				configured: !!p.configured?.(env),
-			})),
+			providers: list.map((p) => {
+				const models = describeModels(p);
+				return {
+					id: p.id,
+					label: p.label,
+					capabilities: { textTo3D: !!p.capabilities?.textTo3D, imageTo3D: !!p.capabilities?.imageTo3D },
+					configured: !!p.configured?.(env),
+					defaultModel: models.defaultModel,
+					models: models.models,
+				};
+			}),
 		};
 	}
 
@@ -169,8 +200,11 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		if (image && !provider.capabilities?.imageTo3D) return { error: `${provider.label} does not accept images.`, status: 400 };
 		if (!image && !provider.capabilities?.textTo3D) return { error: `${provider.label} does not accept text prompts.`, status: 400 };
 		if (image.startsWith('data:') && image.length > 12_000_000) return { error: 'Image is too large.', status: 400 };
+		const resolved = resolveModel(provider, input.model || input.opts?.model);
+		if (resolved.error) return { error: resolved.error, status: resolved.status || 400 };
+		const model = resolved.id;
 
-		const key = await cacheKey(provider.id, prompt, image);
+		const key = await cacheKey(provider.id, prompt, image, model);
 		const cachedId = await store.getCache(key);
 		if (cachedId) {
 			const cached = await store.getTask(cachedId);
@@ -181,7 +215,7 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 
 		let created;
 		try {
-			created = await provider.createTask({ prompt, image, opts: input.opts || {} }, { env, fetch: fetchImpl });
+			created = await provider.createTask({ prompt, image, model, opts: { ...(input.opts || {}), model } }, { env, fetch: fetchImpl });
 		} catch (err) {
 			return { error: err.message || 'The model generator rejected the request.', status: 502 };
 		}
@@ -189,6 +223,7 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 			id: newId(),
 			provider: provider.id,
 			providerTaskId: created.providerTaskId,
+			model,
 			prompt,
 			hasImage: !!image,
 			cacheKey: key,

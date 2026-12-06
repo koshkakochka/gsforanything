@@ -10,6 +10,11 @@
 //     id: 'example',                          // stable, used in requests and localStorage
 //     label: 'Example 3D',                    // shown in the editor dropdown
 //     capabilities: { textTo3D: true, imageTo3D: false },
+//     defaultModel: 'example-v1',
+//     models: [
+//       { id: 'example-v1', label: 'Example v1', note: 'Default quality.', default: true },
+//       { id: 'example-v2', label: 'Example v2', note: 'Higher detail.' },
+//     ],
 //     configured(env) {
 //       return typeof env.EXAMPLE_API_KEY === 'string' && !!env.EXAMPLE_API_KEY.trim();
 //     },

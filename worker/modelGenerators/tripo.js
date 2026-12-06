@@ -9,7 +9,18 @@
 // Signed model URLs expire; the registry downloads output.model_url immediately.
 
 const BASE = 'https://openapi.tripo3d.ai/v3';
-const MODEL = 'v3.1-20260211';
+
+// 3D generation models from https://developers.tripo3d.ai/en/docs/models-and-versions
+// (checked 2026-12-06). The request field is `model` on
+// POST /v3/generation/text-to-model and POST /v3/generation/image-to-model.
+// Retired v2.5-20250123 is omitted; Tripo returns HTTP 400 for it.
+export const TRIPO_MODELS = [
+	{ id: 'v3.1-20260211', label: 'H3.1', note: 'Latest high-precision model. AAA pipelines, 3D printing, and flexible manufacturing.', default: true, capabilities: { textTo3D: true, imageTo3D: true } },
+	{ id: 'v3.0-20250812', label: 'H3.0', note: 'Previous stable version, kept for backward compatibility.', capabilities: { textTo3D: true, imageTo3D: true } },
+	{ id: 'P1-20260311', label: 'P1', note: 'Low-poly, 50–20,000 faces. Game pipelines, UGC, and mobile assets.', capabilities: { textTo3D: true, imageTo3D: true } },
+	{ id: 'P2-20260801', label: 'P2', note: 'Native quad topology, up to 50,000 triangles. Game characters, props, and hard-surface assets. GS asks for a triangle GLB unless quad is set.', capabilities: { textTo3D: true, imageTo3D: true } },
+];
+const DEFAULT_MODEL = TRIPO_MODELS.find((m) => m.default).id;
 
 function key(env) {
 	const value = env && env.TRIPO_API_KEY;
@@ -76,18 +87,24 @@ export const tripoProvider = {
 	id: 'tripo',
 	label: 'Tripo AI',
 	capabilities: { textTo3D: true, imageTo3D: true },
+	defaultModel: DEFAULT_MODEL,
+	models: TRIPO_MODELS,
 	configured(env) { return !!key(env); },
-	async createTask({ prompt, image, opts = {} }, { env, fetch }) {
+	async createTask({ prompt, image, model, opts = {} }, { env, fetch }) {
+		const chosen = (model || opts.model || DEFAULT_MODEL).trim();
+		const series = chosen.startsWith('P') ? 'p' : 'h';
 		const body = {
-			model: typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : MODEL,
+			model: chosen,
 			texture: opts.texture !== false,
 			pbr: opts.pbr !== false,
 			texture_quality: opts.textureQuality || 'standard',
-			geometry_quality: opts.geometryQuality || 'standard',
 			auto_size: opts.autoSize !== false,
 		};
-		if (Number.isFinite(opts.faceLimit)) body.face_limit = Math.round(opts.faceLimit);
-		else body.face_limit = 40000;
+		if (series === 'h') body.geometry_quality = opts.geometryQuality || 'standard';
+		if (chosen === 'P2-20260801' && opts.quad === true) body.quad = true;
+		const limit = Number.isFinite(opts.faceLimit) ? Math.round(opts.faceLimit) : (series === 'p' ? 8000 : 40000);
+		const cap = chosen === 'P1-20260311' ? [50, 20000] : chosen === 'P2-20260801' ? [48, body.quad ? 25000 : 50000] : [20000, 1500000];
+		body.face_limit = Math.min(cap[1], Math.max(cap[0], limit));
 		if (opts.negativePrompt) body.negative_prompt = String(opts.negativePrompt).slice(0, 255);
 		let path;
 		if (image) {
