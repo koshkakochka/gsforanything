@@ -50,10 +50,17 @@ import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 import { createDesktopUi } from './desktopUi.js';
+import { createModelAssets, readModelGenSettings } from './modelGen.js';
 
 // Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
 // window, and cleared with the scene (see clearUserObjects / teardownBlock).
 const gsDesktopUi = createDesktopUi();
+const gsAssets = createModelAssets({
+	THREE,
+	getParent: () => getWorldContentParent(),
+	ui: () => window.core?.ui,
+});
+window.core.assets = gsAssets;
 
 // ============================================================================
 // Configuration
@@ -3024,6 +3031,7 @@ function clearUserObjects() {
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
+	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
 	window.gsState = {};
@@ -5080,6 +5088,7 @@ function makeBlockApi(rt, hot) {
 		},
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
 		ui: gsDesktopUi.bind(rt),
+		assets: gsAssets.bind(rt),
 		...timers
 	};
 	return { gs, timers };
@@ -5238,7 +5247,8 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 	const args = [THREE, scene, camera, renderer, document, hud, gs];
 	if (useTimers) args.push(...BLOCK_TIMER_PARAMS.map((n) => timers[n]));
 	gsDesktopUi.beginCapture(rt);
-	const stopCapture = () => gsDesktopUi.endCapture(rt);
+	gsAssets.beginCapture(rt);
+	const stopCapture = () => { gsDesktopUi.endCapture(rt); gsAssets.endCapture(rt); };
 	const finish = () => {
 		reanchorStrayObjects();
 		rt.roots = liveUserRoots().filter((r) => !rootsBefore.has(r));
@@ -8633,6 +8643,7 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		objects,
 		codeBlocks: fitted.codeBlocks,
 		...(theme ? { theme } : {}),
+		modelGen: readModelGenSettings(),
 		chatTail
 	};
 }
