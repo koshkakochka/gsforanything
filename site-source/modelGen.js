@@ -201,3 +201,74 @@ export function createModelAssets({ THREE, getParent, ui, fetchImpl = fetch, tim
 	};
 	return api;
 }
+
+export async function initModelGenPanel({ onChange, fetchImpl = fetch } = {}) {
+	const enabled = document.getElementById('dchat-model-gen-enabled');
+	const providerSel = document.getElementById('dchat-model-gen-provider');
+	const modelSel = document.getElementById('dchat-model-gen-model');
+	const status = document.getElementById('dchat-model-gen-status');
+	if (!enabled || !providerSel || !modelSel || !status) return;
+	let providers = [];
+	try {
+		const data = await fetchImpl('/api/model-gen/providers').then((r) => r.json());
+		providers = data.providers || [];
+	} catch {
+		providers = [];
+	}
+	const settings = readModelGenSettings();
+	if (!providers.length) {
+		providerSel.innerHTML = '<option value="">No generators</option>';
+		modelSel.innerHTML = '<option value="">No models</option>';
+		status.textContent = 'No 3D generators are installed on this server.';
+		return;
+	}
+	providerSel.replaceChildren(...providers.map((p) => {
+		const opt = document.createElement('option');
+		opt.value = p.id;
+		opt.textContent = p.label;
+		return opt;
+	}));
+	if (!providers.some((p) => p.id === settings.provider)) settings.provider = providers[0].id;
+	providerSel.value = settings.provider;
+
+	function fillModels() {
+		const provider = providers.find((p) => p.id === providerSel.value) || providers[0];
+		const models = provider.models || [];
+		modelSel.replaceChildren(...(models.length ? models : [{ id: '', label: 'Default' }]).map((m) => {
+			const opt = document.createElement('option');
+			opt.value = m.id;
+			opt.textContent = m.note ? `${m.label} — ${m.note}` : m.label;
+			return opt;
+		}));
+		const wanted = providerSel.value === settings.provider ? settings.model : '';
+		const pick = models.some((m) => m.id === wanted) ? wanted : (provider.defaultModel || models[0]?.id || '');
+		modelSel.value = pick;
+		modelSel.disabled = models.length === 0;
+	}
+	function paintStatus() {
+		const provider = providers.find((p) => p.id === providerSel.value);
+		if (!enabled.checked) {
+			status.textContent = 'Off. Scene code builds props from primitives.';
+			return;
+		}
+		if (!provider?.configured) {
+			status.textContent = `${provider?.label || 'This generator'} is not configured. Add its API key on the server.`;
+			return;
+		}
+		status.textContent = `${provider.label} is ready.`;
+	}
+	function save() {
+		const value = writeModelGenSettings({ enabled: enabled.checked, provider: providerSel.value, model: modelSel.value });
+		settings.enabled = value.enabled;
+		settings.provider = value.provider;
+		settings.model = value.model;
+		paintStatus();
+		try { onChange?.(value); } catch { /* ignore */ }
+	}
+	enabled.checked = settings.enabled;
+	fillModels();
+	paintStatus();
+	enabled.addEventListener('change', save);
+	providerSel.addEventListener('change', () => { fillModels(); save(); });
+	modelSel.addEventListener('change', save);
+}

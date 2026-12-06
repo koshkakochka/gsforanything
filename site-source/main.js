@@ -50,7 +50,7 @@ import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 import { createDesktopUi } from './desktopUi.js';
-import { createModelAssets, readModelGenSettings } from './modelGen.js';
+import { createModelAssets, initModelGenPanel, readModelGenSettings } from './modelGen.js';
 
 // Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
 // window, and cleared with the scene (see clearUserObjects / teardownBlock).
@@ -8703,6 +8703,7 @@ agentLink = createAgentLink({
 	},
 	getSceneState: (opts) => collectAgentSceneState(opts || {})
 });
+initModelGenPanel({ onChange: () => agentLink?.noteSceneChanged?.() });
 agentLink.resume();
 
 initModelSelect();
