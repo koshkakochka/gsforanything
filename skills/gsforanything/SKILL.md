@@ -123,6 +123,15 @@ const chest = await core.assets.generate3D({
 });
 ```
 
+`gs_scene` includes `modelGen` (toggle, selected provider, selected model, and the model list the window published). `GET /api/agent` lists every generator's models. To start a job without writing vr-exec first:
+
+```bash
+node gs-agent.mjs generate-model --prompt "a wooden chest" --model P1-20260311 --position 0,0.3,-2
+node gs-agent.mjs model-status mg_abc
+```
+
+MCP tools: `gs_generate_model` (`prompt`, optional `provider`, `model`, `image`, `position`, `scale`) and `gs_model_status` (`id`). When `fallback` is true, do not call the generator again; build the prop from primitives. The same prompt, provider, and model are cached, so a later `core.assets.generate3D` reuses the GLB.
+
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 
 ## Theme tab

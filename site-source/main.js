@@ -8643,7 +8643,7 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		objects,
 		codeBlocks: fitted.codeBlocks,
 		...(theme ? { theme } : {}),
-		modelGen: readModelGenSettings(),
+		modelGen: { ...readModelGenSettings(), providers: window.gsModelGenCatalog || [] },
 		chatTail
 	};
 }

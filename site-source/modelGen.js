@@ -262,12 +262,16 @@ export async function initModelGenPanel({ onChange, fetchImpl = fetch } = {}) {
 		settings.enabled = value.enabled;
 		settings.provider = value.provider;
 		settings.model = value.model;
+		window.gsModelGenCatalog = providers.map((p) => ({
+			id: p.id, label: p.label, configured: !!p.configured, defaultModel: p.defaultModel || '',
+			models: (p.models || []).map((m) => ({ id: m.id, label: m.label, note: m.note || '' })),
+		}));
 		paintStatus();
 		try { onChange?.(value); } catch { /* ignore */ }
 	}
 	enabled.checked = settings.enabled;
 	fillModels();
-	paintStatus();
+	save();
 	enabled.addEventListener('change', save);
 	providerSel.addEventListener('change', () => { fillModels(); save(); });
 	modelSel.addEventListener('change', save);

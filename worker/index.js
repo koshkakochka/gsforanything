@@ -322,13 +322,13 @@ async function handleApi(request, env) {
     // not depend on that object to describe scene and theme channels.
     if (method === "GET" && path === "/api/agent") {
       const storeLabel = env.AGENT_HUB ? "durable-object" : "memory";
-      return workerAgentResponse({ storeLabel }, request, { ephemeral: !env.AGENT_HUB });
+      return workerAgentResponse({ storeLabel }, request, { ephemeral: !env.AGENT_HUB, env });
     }
     if (env.AGENT_HUB) {
       const id = env.AGENT_HUB.idFromName("gs-agent-hub");
       return env.AGENT_HUB.get(id).fetch(request);
     }
-    return workerAgentResponse(memoryAgentHub, request, { ephemeral: true });
+    return workerAgentResponse(memoryAgentHub, request, { ephemeral: true, env });
   }
 
   if (path === "/api/model-gen" || path.startsWith("/api/model-gen/")) {

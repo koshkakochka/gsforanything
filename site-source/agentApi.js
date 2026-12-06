@@ -3,7 +3,11 @@
 // identical. Responses are plain objects; each host turns them into its own
 // Response / ServerResponse.
 
+import { builtinProviders } from "../worker/modelGenerators/providers.js";
+import { createModelGen } from "../worker/modelGenerators/registry.js";
+
 const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect))?$/;
+const MODEL_GEN_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})\/model-gen(?:\/([A-Za-z0-9_-]+))?$/;
 
 const CORS = {
 	"access-control-allow-origin": "*",
@@ -67,8 +71,17 @@ function discovery(origin, hub, ephemeral, warningText) {
 			{ method: "GET", path: "/api/agent/sessions/:id/events?after=<cursor>&waitMs=<ms>&waitFor=<role>&channel=<scene|theme>", who: "either", note: "Long-poll. Omit channel to receive every event. waitMs is capped at 20 seconds." },
 			{ method: "GET", path: "/api/agent/sessions/:id/stream?after=<cursor>", who: "either", note: "Server-sent events: hello, message, scene, status, ping." },
 			{ method: "PUT", path: "/api/agent/sessions/:id/scene", who: "browser" },
-			{ method: "GET", path: "/api/agent/sessions/:id/scene", who: "either" },
+			{ method: "GET", path: "/api/agent/sessions/:id/scene", who: "either", note: "Includes modelGen: the editor toggle, selected provider and model, and the provider catalog when the window has published it." },
+			{ method: "POST", path: "/api/agent/sessions/:id/model-gen", who: "either", body: { prompt: "a chest", provider: "tripo", model: "P1-20260311", image: "https://example.com/ref.png" }, note: "Starts a 3D generation using the editor's selected provider. Refuses when the 3D asset generator toggle is off." },
+			{ method: "GET", path: "/api/agent/sessions/:id/model-gen/:taskId", who: "either" },
 		],
+		modelGenerators: builtinProviders().map((p) => ({
+			id: p.id,
+			label: p.label,
+			capabilities: p.capabilities || {},
+			defaultModel: p.defaultModel || null,
+			models: (p.models || []).map((m) => ({ id: m.id, label: m.label, note: m.note || "", default: !!m.default })),
+		})),
 		channels: {
 			scene: "Default. Assistant replies run vr-exec in the 3D scene.",
 			theme: "Theme tab. Assistant replies are applied as theme-json / theme-css. Omit channel and the message is scene.",
@@ -143,6 +156,42 @@ function sseStream(hub, sessionId, token, after, signal) {
 	};
 }
 
+async function handleSessionModelGen(hub, req, token, sessionId, taskId) {
+	const method = String(req.method || "GET").toUpperCase();
+	const auth = hub.getScene(sessionId, token);
+	if (!auth.ok) return present(auth);
+	const api = req.modelGen;
+	if (!api) return jsonResult({ error: "Model generation is not available on this host." }, 501);
+	if (method === "GET" && taskId) {
+		const got = await api.getTask(taskId);
+		if (got.error) return jsonResult({ error: got.error }, got.status || 404);
+		return jsonResult(got.task);
+	}
+	if (method === "POST" && !taskId) {
+		const settings = auth.scene?.modelGen || {};
+		if (settings.enabled !== true) {
+			return jsonResult({ fallback: true, reason: "off", message: "3D asset generation is off in the editor. Build the prop from primitives." });
+		}
+		const provider = req.body?.provider || settings.provider || "";
+		if (req.body?.provider && settings.provider && req.body.provider !== settings.provider) {
+			return jsonResult({ error: `The editor has ${settings.provider} selected.` }, 400);
+		}
+		const model = req.body?.model || settings.model || "";
+		const created = await api.createTask({ ...(req.body || {}), provider, model });
+		if (created.error) {
+			const notConfigured = created.code === "not_configured";
+			return jsonResult({
+				error: created.error,
+				code: created.code || null,
+				fallback: notConfigured,
+				reason: notConfigured ? "not_configured" : null,
+			}, created.status || 400);
+		}
+		return jsonResult(created.task, 201);
+	}
+	return jsonResult({ error: "Not found" }, 404);
+}
+
 export async function handleAgentHttp(hub, req) {
 	const method = String(req.method || "GET").toUpperCase();
 	const path = String(req.path || "/").replace(/\/+$/, "") || "/";
@@ -169,6 +218,11 @@ export async function handleAgentHttp(hub, req) {
 		const code = req.body?.pairingCode ?? req.body?.code;
 		const name = req.body?.agentName ?? req.body?.name;
 		return present(hub.pair(code, name, ip), extra);
+	}
+
+	const modelGenMatch = path.match(MODEL_GEN_RE);
+	if (modelGenMatch) {
+		return handleSessionModelGen(hub, req, token, modelGenMatch[1], modelGenMatch[2] || "");
 	}
 
 	const match = path.match(SESSION_RE);
@@ -258,6 +312,7 @@ export async function serveAgentHttp(hub, req, res, options = {}) {
 	described.signal = abortOnDisconnect(req, res);
 	if (options.ephemeral) described.ephemeral = true;
 	if (options.ephemeralMessage) described.ephemeralMessage = options.ephemeralMessage;
+	described.modelGen = createModelGen({ env: process.env, origin: described.origin });
 	const result = await handleAgentHttp(hub, described);
 	await sendAgentResult(res, result);
 }
@@ -291,8 +346,11 @@ export function attachAgentRoutes(app, hub, options = {}) {
 	});
 }
 
-export function workerAgentResponse(hub, request, { ephemeral = false } = {}) {
-	return describeWorkerRequest(request, ephemeral).then((described) => handleAgentHttp(hub, described)).then(agentToWorkerResponse);
+export function workerAgentResponse(hub, request, { ephemeral = false, env = {} } = {}) {
+	return describeWorkerRequest(request, ephemeral).then((described) => {
+		described.modelGen = createModelGen({ env, origin: described.origin });
+		return handleAgentHttp(hub, described);
+	}).then(agentToWorkerResponse);
 }
 
 async function describeWorkerRequest(request, ephemeral) {

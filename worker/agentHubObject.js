@@ -49,6 +49,6 @@ export class AgentHub {
 
 	async fetch(request) {
 		await this.ready;
-		return workerAgentResponse(this.hub, request);
+		return workerAgentResponse(this.hub, request, { env: this.env });
 	}
 }

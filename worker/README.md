@@ -26,7 +26,8 @@ Files:
 
 No secrets live here. `CLAUDE_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `LLM_BACKEND` and
 `OPENAI_MODEL` are Worker secrets (`wrangler secret put …`) and persist across
-deploys. The KV namespace id is not a secret.
+deploys. `TRIPO_API_KEY` is the same kind of secret for the Tripo generator
+(`npx wrangler secret put TRIPO_API_KEY --env dev` on gs-dev). The KV namespace id is not a secret.
 
 Deploy (Node ≥ 22, wrangler 4, logged in):
 

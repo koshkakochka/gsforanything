@@ -113,6 +113,26 @@ async function cmdPair(args) {
 	};
 }
 
+async function cmdGenerateModel(args) {
+	const cfg = requireSession();
+	const prompt = args.prompt || args.text;
+	if (!prompt || prompt === true) fail("Usage: gs-agent.mjs generate-model --prompt \"a chest\" [--provider tripo] [--model P1-20260311] [--image URL] [--position 0,0.3,-2] [--scale 1]");
+	const body = { prompt: String(prompt) };
+	if (args.provider && args.provider !== true) body.provider = String(args.provider);
+	if (args.model && args.model !== true) body.model = String(args.model);
+	if (args.image && args.image !== true) body.image = String(args.image);
+	const data = await api("POST", `/api/agent/sessions/${cfg.sessionId}/model-gen`, { token: cfg.agentToken, baseUrl: cfg.baseUrl, body });
+	const position = typeof args.position === "string" ? args.position.split(",").map((n) => Number(n.trim())) : null;
+	return { ...data, position: position && position.length === 3 && position.every((n) => Number.isFinite(n)) ? position : null, scale: args.scale && args.scale !== true ? Number(args.scale) : null };
+}
+
+async function cmdModelStatus(args) {
+	const cfg = requireSession();
+	const id = args.id || args._[1];
+	if (!id || id === true) fail("Usage: gs-agent.mjs model-status <taskId>");
+	return api("GET", `/api/agent/sessions/${cfg.sessionId}/model-gen/${encodeURIComponent(id)}`, { token: cfg.agentToken, baseUrl: cfg.baseUrl });
+}
+
 function requireSession() {
 	const cfg = loadConfig();
 	if (!cfg.sessionId || !cfg.agentToken) fail("Not paired. Run: gs-agent.mjs pair <CODE> --base <url>");
@@ -292,7 +312,9 @@ const TOOLS = [
 	{ name: "gs_reply", description: "Post an assistant reply. Scene channel (default): include ```vr-exec to change the 3D scene. Theme channel: include ```theme-json or ```theme-css so the Theme tab applies it. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
 	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
 	{ name: "gs_mirror", description: "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { userText: { type: "string" }, replyText: { type: "string" }, channel: { type: "string", description: "scene or theme" } } } },
-	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. Also returns object names, positions, a short chat tail, and the current Theme tab state when GS has published one.", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list).", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position and scale are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" } }, required: ["prompt"] } },
+	{ name: "gs_model_status", description: "Read a 3D generation task started with gs_generate_model. status is queued, running, success, failed, or cancelled. On success, glbUrl is a GS URL that can be loaded in the scene.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -305,6 +327,8 @@ async function callTool(name, args = {}) {
 	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", _: ["send"] }, args.role || "user");
 	if (name === "gs_mirror") return cmdMirror({ "user-text": args.userText || "", "reply-text": args.replyText || "", channel: args.channel || "" });
 	if (name === "gs_scene") return cmdScene();
+	if (name === "gs_generate_model") return cmdGenerateModel(args);
+	if (name === "gs_model_status") return cmdModelStatus({ id: args.id });
 	if (name === "gs_disconnect") return cmdDisconnect();
 	throw new Error(`Unknown tool ${name}`);
 }
@@ -413,6 +437,8 @@ async function main() {
   send --text "..." [--role user] [--channel scene|theme]
   mirror [--user-text "..."] [--reply-text "..."] [--channel scene|theme]
   scene
+  generate-model --prompt "..." [--provider tripo] [--model P1-20260311] [--image URL] [--position 0,0.3,-2] [--scale 1]
+  model-status <taskId>
   stream
   disconnect
   mcp
@@ -435,6 +461,8 @@ Local self-signed HTTPS: add --insecure
 		send: () => cmdSend(args, args.role || "user"),
 		mirror: () => cmdMirror(args),
 		scene: () => cmdScene(),
+		"generate-model": () => cmdGenerateModel(args),
+		"model-status": () => cmdModelStatus(args),
 		stream: () => cmdStream(),
 		disconnect: () => cmdDisconnect(),
 	};

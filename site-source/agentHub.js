@@ -130,6 +130,26 @@ function sanitizeScene(input, now) {
 		role: m?.role === "user" ? "user" : "assistant",
 		text: typeof m?.text === "string" ? m.text.slice(0, 500) : "",
 	})) : [];
+	let modelGen = null;
+	if (input.modelGen && typeof input.modelGen === "object") {
+		const rawProviders = Array.isArray(input.modelGen.providers) ? input.modelGen.providers.slice(0, 8) : [];
+		modelGen = {
+			enabled: input.modelGen.enabled === true,
+			provider: typeof input.modelGen.provider === "string" ? input.modelGen.provider.slice(0, 40) : "",
+			model: typeof input.modelGen.model === "string" ? input.modelGen.model.slice(0, 80) : "",
+			providers: rawProviders.map((p) => ({
+				id: typeof p?.id === "string" ? p.id.slice(0, 40) : "",
+				label: typeof p?.label === "string" ? p.label.slice(0, 80) : "",
+				configured: p?.configured === true,
+				defaultModel: typeof p?.defaultModel === "string" ? p.defaultModel.slice(0, 80) : "",
+				models: Array.isArray(p?.models) ? p.models.slice(0, 12).map((m) => ({
+					id: typeof m?.id === "string" ? m.id.slice(0, 80) : "",
+					label: typeof m?.label === "string" ? m.label.slice(0, 80) : "",
+					note: typeof m?.note === "string" ? m.note.slice(0, 180) : "",
+				})) : [],
+			})),
+		};
+	}
 	let theme = null;
 	if (input.theme && typeof input.theme === "object") {
 		const cssVars = {};
@@ -158,6 +178,7 @@ function sanitizeScene(input, now) {
 		codeBlocks: fitted.codeBlocks,
 		chatTail,
 		...(theme ? { theme } : {}),
+		...(modelGen ? { modelGen } : {}),
 		updatedAt: now,
 	};
 	if (JSON.stringify(scene).length > AGENT_LIMITS.maxSceneChars) {
@@ -180,6 +201,7 @@ function publicSceneStub(scene) {
 		truncated: !!scene.truncated,
 		omittedBlocks: scene.omittedBlocks || 0,
 		...(scene.theme ? { theme: scene.theme } : {}),
+		...(scene.modelGen ? { modelGen: scene.modelGen } : {}),
 	};
 }
 
