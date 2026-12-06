@@ -1,5 +1,6 @@
-// Built-in generators. Tripo and the Meshy stub are registered in later edits;
-// this list is what the Worker and the local server expose.
+// Built-in generators. Each entry is a provider module (see registry.js).
+import { tripoProvider } from './tripo.js';
+
 export function builtinProviders() {
-	return [];
+	return [tripoProvider];
 }
