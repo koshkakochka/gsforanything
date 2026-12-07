@@ -11,6 +11,7 @@ import { randomBytes } from 'crypto';
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from './sceneHdri.js';
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
 import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PREFIX, thumbPathname, thumbStub } from './sceneThumbnail.js';
+import { historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
 import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
@@ -1059,7 +1060,7 @@ async function updateSceneMeta(id, patch) {
 	const index = await readSceneMetaIndex();
 	const prev = index[id] && typeof index[id] === 'object' ? index[id] : {};
 	const next = { ...prev, ...patch };
-	if (!next.description && !next.hasThumbnail && !next.genre) delete index[id];
+	if (!next.description && !next.hasThumbnail && !next.genre && !(Number(next.version) > 1)) delete index[id];
 	else index[id] = next;
 	await blobPut(SCENE_META_PATH, JSON.stringify(index), 'application/json');
 	return index;
@@ -1140,13 +1141,14 @@ app.post('/api/community-scenes', async (req, res) => {
 			const ctxBlob = await blobPut(`${CONTEXT_PREFIX}${id}.json`, encoded, 'application/json');
 			record.creationContext = contextStub(creationContext, id, { blobUrl: ctxBlob.url, size: encoded.length });
 		}
+		record.version = 1;
 		const pathname = communityPathname(id, name, allowExport);
 		const blob = await blobPut(pathname, JSON.stringify(record), 'application/json');
 		res.json({
 			ok: true,
 			url: blob.url,
 			pathname: blob.pathname || pathname,
-			scene: { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: record.updatedAt, size: blob.size, allowExport, description: description || '', ...genreListFields(record), ...listThumbFields(id, hasThumbnail) },
+			scene: { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: record.updatedAt, version: 1, size: blob.size, allowExport, description: description || '', ...genreListFields(record), ...listThumbFields(id, hasThumbnail) },
 			allowExport,
 			// Returned once; the uploader's browser keeps it to prove ownership.
 			ownerKey,
@@ -1182,8 +1184,9 @@ app.get('/api/community-scenes', async (req, res) => {
 				allowExport: s.allowExport !== false,
 				description: descriptionForList(meta.description),
 				...genreListFields(meta),
-				...listThumbFields(s.id, hasThumb),
+				...versionedThumbFields(s.id, hasThumb, meta.version),
 				...listItemTimestamps(s),
+				version: uploadVersionOf(meta),
 				...urls(s.id)
 			};
 		});
@@ -1203,13 +1206,14 @@ app.get('/api/community-scenes/:id', async (req, res) => {
 		if (meta.allowExport === false) record.allowExport = false;
 		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
 		const pub = publicSceneRecord(record, { isOwner });
+		pub.version = uploadVersionOf(record);
 		const thumb = publicThumbnailField({ ...record, ...pub, id: meta.id });
 		if (thumb) pub.thumbnail = thumb;
 		else delete pub.thumbnail;
 		if (pub.description == null) pub.description = descriptionForList(record.description);
 		Object.assign(pub, genreListFields(record));
 		const hasThumb = !!(record.thumbnail && record.thumbnail.stored === 'separate') || !!thumb;
-		res.json({ ...pub, ...listThumbFields(meta.id, hasThumb), ...sceneUrls(req, meta.id) });
+		res.json({ ...pub, ...versionedThumbFields(meta.id, hasThumb, pub.version), ...sceneUrls(req, meta.id) });
 	} catch (error) {
 		console.error('Community get error:', error);
 		res.status(500).json({ error: error.message });
@@ -1339,6 +1343,144 @@ app.head('/api/community-scenes/:id/thumb', serveCommunityThumb);
 app.get('/api/scenes/:id/thumb', serveCommunityThumb);
 app.head('/api/scenes/:id/thumb', serveCommunityThumb);
 
+async function readCommunityHistory(id) {
+	try {
+		const b = await findBlobByPathname(historyBlobPath(id));
+		if (!b) return [];
+		const r = await fetch(b.url);
+		if (!r.ok) return [];
+		const data = await r.json();
+		return Array.isArray(data) ? data : [];
+	} catch {
+		return [];
+	}
+}
+
+// Last few replaced copies, beside the scene blob. Thumbnail bytes are
+// copied; creation context and HDRI files are not (they can be megabytes).
+async function archiveCommunityVersion(id, record) {
+	const snap = previousVersionSnapshot(record);
+	if (snap.hasThumbnail) {
+		const b = await findThumbBlob(id);
+		if (b) {
+			const r = await fetch(b.url);
+			if (r.ok) {
+				const buf = Buffer.from(await r.arrayBuffer());
+				const pathname = thumbHistoryBlobPath(id, snap.version);
+				await blobPut(pathname, buf, r.headers.get('content-type') || 'image/jpeg');
+				snap.thumbPath = pathname;
+			} else snap.hasThumbnail = false;
+		} else snap.hasThumbnail = false;
+	}
+	const { history, dropped } = pushPreviousVersion(await readCommunityHistory(id), snap);
+	await blobPut(historyBlobPath(id), JSON.stringify(history), 'application/json');
+	for (const old of dropped) {
+		if (!old || !old.thumbPath) continue;
+		const b = await findBlobByPathname(old.thumbPath);
+		if (b) await blobDelete(b.url);
+	}
+}
+
+// Replace the scene content of an existing upload. Same id and share link.
+// Only the original uploader (x-gs-owner-key) may do this.
+app.put('/api/community-scenes/:id', async (req, res) => {
+	if (!requireBlob(res)) return;
+	try {
+		const id = req.params.id;
+		if (!SCENE_ID_RE.test(id)) return res.status(404).json({ error: 'Scene not found' });
+		const body = req.body;
+		if (!body || !body.codeBlocks || !Array.isArray(body.codeBlocks)) {
+			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
+		}
+		const meta = await findCommunityBlob(id);
+		if (!meta) return res.status(404).json({ error: 'Scene not found' });
+		const record = await readCommunitySceneRecord(meta);
+		if (meta.allowExport === false) record.allowExport = false;
+		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
+		if (!isOwner) return res.status(403).json({ error: 'Only the scene\'s creator can update it' });
+		const split = splitCommunityUpdate(body);
+		if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
+			return res.status(413).json({ error: 'Description is too large' });
+		}
+		let tagged = null;
+		if (split.hasGenre) {
+			const genreIn = split.genreRaw != null ? split.genreRaw : record.genre;
+			const subIn = split.subGenreRaw != null ? split.subGenreRaw : record.subGenre;
+			if (!String(genreIn || '').trim()) tagged = { genre: '', subGenre: '' };
+			else {
+				tagged = sanitizeGenre({ genre: genreIn, subGenre: subIn });
+				if (tagged.error) return res.status(400).json({ error: tagged.error });
+			}
+		}
+		let ctxEncoded = null;
+		if (split.hasContext) {
+			if (!validCreationContext(split.creationContext)) return res.status(400).json({ error: 'Invalid creationContext' });
+			ctxEncoded = JSON.stringify(split.creationContext);
+			if (ctxEncoded.length > CONTEXT_MAX_CHARS) return res.status(413).json({ error: 'Creation context is too large' });
+		}
+		const parsedThumb = parseThumbnailPayload(split.thumbRaw);
+		const newThumb = parsedThumb && parsedThumb.bytes ? parsedThumb : null;
+		await archiveCommunityVersion(id, record);
+		const now = new Date().toISOString();
+		const version = uploadVersionOf(record) + 1;
+		const name = sanitizeSceneName(split.hasName ? body.name : record.name);
+		const allowExport = split.hasAllowExport ? allowExportFromBody(split.allowExportRaw) : record.allowExport !== false;
+		const next = {
+			...split.cleanFields,
+			id,
+			name,
+			createdAt: record.createdAt || createdAtGuessFromId(id) || record.updatedAt || now,
+			updatedAt: now,
+			version,
+			allowExport,
+			ownerKeyHash: record.ownerKeyHash,
+		};
+		delete next.thumbnail;
+		delete next.environmentHdri;
+		delete next.creationContext;
+		const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === 'string' ? record.description : '');
+		if (description) next.description = description;
+		if (tagged) applyGenreToRecord(next, tagged);
+		else applyGenreToRecord(next, { genre: record.genre || '', subGenre: record.subGenre || '' });
+		const hdriPlan = nextEnvironmentHdri(record, split, id);
+		if (hdriPlan.bytes === 'clear') {
+			const existing = await findHdriBlob(id);
+			if (existing) await blobDelete(existing.url);
+		}
+		if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+		let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === 'separate');
+		if (newThumb) {
+			await blobPut(thumbPathname(id), Buffer.from(newThumb.bytes), newThumb.contentType);
+			next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+			hasThumbnail = true;
+		} else if (hasThumbnail) {
+			next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+		}
+		if (ctxEncoded != null) {
+			const ctxBlob = await blobPut(`${CONTEXT_PREFIX}${id}.json`, ctxEncoded, 'application/json');
+			next.creationContext = contextStub(split.creationContext, id, { blobUrl: ctxBlob.url, size: ctxEncoded.length });
+		} else if (record.creationContext) next.creationContext = record.creationContext;
+		const newPathname = communityPathname(id, name, allowExport);
+		const blob = await blobPut(newPathname, JSON.stringify(next), 'application/json');
+		if (!sameBlobPathname(meta.pathname, newPathname) && meta.url) await blobDelete(meta.url);
+		await updateSceneMeta(id, { description: description || '', hasThumbnail, version, ...genreListFields(next) });
+		res.json({
+			ok: true,
+			url: blob.url,
+			pathname: blob.pathname || newPathname,
+			scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: blob.size, allowExport, description: description || '', ...genreListFields(next), ...versionedThumbFields(id, hasThumbnail, version) },
+			allowExport,
+			version,
+			description: description || '',
+			...genreListFields(next),
+			...sceneUrls(req, id)
+		});
+	} catch (error) {
+		console.error('Community update error:', error);
+		res.status(500).json({ error: error.message });
+	}
+});
+
 app.patch('/api/community-scenes/:id', async (req, res) => {
 	if (!requireBlob(res)) return;
 	try {
@@ -1392,12 +1534,12 @@ app.patch('/api/community-scenes/:id', async (req, res) => {
 			await blobDelete(meta.url);
 		}
 		const hasThumb = !!(record.thumbnail && record.thumbnail.stored === 'separate');
-		await updateSceneMeta(id, { description: descriptionForList(record.description), hasThumbnail: hasThumb, ...genreListFields(record) });
+		await updateSceneMeta(id, { description: descriptionForList(record.description), hasThumbnail: hasThumb, version: uploadVersionOf(record), ...genreListFields(record) });
 		res.json({
 			ok: true,
 			url: blob.url,
 			pathname: blob.pathname || newPathname,
-			scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, size: blob.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...listThumbFields(id, hasThumb) },
+			scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: blob.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...versionedThumbFields(id, hasThumb, record.version) },
 			allowExport,
 			description: descriptionForList(record.description),
 			...genreListFields(record),

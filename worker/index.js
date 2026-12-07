@@ -1,6 +1,7 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
-import { listThumbFields, parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
+import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
+import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
@@ -256,6 +257,28 @@ async function kvGetJson(env, key) {
 
 async function readIndex(env, key) {
   return (await kvGetJson(env, key)) || [];
+}
+
+// Keep the last few replaced copies beside the record (not inside it, so a
+// GET stays one scene). Thumbnail bytes are small enough to copy; creation
+// context and HDRI files are not.
+async function archiveCommunityVersion(env, id, record) {
+  const snap = previousVersionSnapshot(record);
+  if (snap.hasThumbnail) {
+    const { value, metadata } = await env.SCENES.getWithMetadata(thumbKey(id), "arrayBuffer");
+    if (value) {
+      const key = previousThumbKey(id, snap.version);
+      await env.SCENES.put(key, value, { metadata: metadata || { contentType: "image/jpeg" } });
+      snap.thumbKey = key;
+    } else snap.hasThumbnail = false;
+  }
+  let raw = [];
+  try { raw = (await kvGetJson(env, previousVersionsKey(id))) || []; } catch { raw = []; }
+  const { history, dropped } = pushPreviousVersion(raw, snap);
+  await env.SCENES.put(previousVersionsKey(id), JSON.stringify(history));
+  for (const old of dropped) {
+    if (old && old.thumbKey) await env.SCENES.delete(old.thumbKey);
+  }
 }
 
 function listItemTimestamps(meta) {
@@ -591,9 +614,10 @@ async function handleApi(request, env) {
       await env.SCENES.put(contextKey(id), ctxEncoded);
       record.creationContext = contextStub(creationContext, id, { key: contextKey(id), size: ctxEncoded.length });
     }
+    record.version = 1;
     const encoded = JSON.stringify(record);
     await env.SCENES.put(`cs:${id}`, encoded);
-    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record) };
+    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, version: 1, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record) };
     const index = await readIndex(env, "cs-index");
     index.unshift(meta);
     await env.SCENES.put("cs-index", JSON.stringify(index));
@@ -623,8 +647,9 @@ async function handleApi(request, env) {
       allowExport: exportAllowed(s),
       description: descriptionForList(s.description),
       ...genreListFields(s),
-      ...listThumbFields(s.id, s.hasThumbnail),
+      ...versionedThumbFields(s.id, s.hasThumbnail, s.version),
       ...listItemTimestamps(s),
+      version: uploadVersionOf(s),
       ...sceneUrls(request, s.id),
     }));
     return json({ scenes });
@@ -639,12 +664,109 @@ async function handleApi(request, env) {
     if (!record) return json({ error: "Scene not found" }, 404);
     const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
     const pub = publicSceneRecord(record, { isOwner });
+    pub.version = uploadVersionOf(record);
     const thumb = publicThumbnailField({ ...record, ...pub, id });
     if (thumb) pub.thumbnail = thumb;
     else delete pub.thumbnail;
     if (pub.description == null) pub.description = descriptionForList(record.description);
     Object.assign(pub, genreListFields(record));
-    return json({ ...pub, ...listThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb), ...sceneUrls(request, id) });
+    const hasThumb = !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb;
+    return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version), ...sceneUrls(request, id) });
+  }
+
+  // Replace the scene content of an existing upload. Same id and share link.
+  // Only the original uploader (x-gs-owner-key) may do this.
+  if (sceneIdMatch && method === "PUT") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const id = decodeURIComponent(sceneIdMatch[1]);
+    if (!SCENE_ID_RE.test(id)) return json({ error: "Scene not found" }, 404);
+    const body = await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    if (!body.codeBlocks || !Array.isArray(body.codeBlocks)) {
+      return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
+    }
+    const record = await kvGetJson(env, `cs:${id}`);
+    if (!record) return json({ error: "Scene not found" }, 404);
+    const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
+    if (!isOwner) return json({ error: "Only the scene's creator can update it" }, 403);
+    const split = splitCommunityUpdate(body);
+    if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
+      return json({ error: "Description is too large" }, 413);
+    }
+    let tagged = null;
+    if (split.hasGenre) {
+      const genreIn = split.genreRaw != null ? split.genreRaw : record.genre;
+      const subIn = split.subGenreRaw != null ? split.subGenreRaw : record.subGenre;
+      if (!String(genreIn || "").trim()) tagged = { genre: "", subGenre: "" };
+      else {
+        tagged = sanitizeGenre({ genre: genreIn, subGenre: subIn });
+        if (tagged.error) return json({ error: tagged.error }, 400);
+      }
+    }
+    let ctxEncoded = null;
+    if (split.hasContext) {
+      if (!validCreationContext(split.creationContext)) return json({ error: "Invalid creationContext" }, 400);
+      ctxEncoded = JSON.stringify(split.creationContext);
+      if (ctxEncoded.length > CONTEXT_MAX_CHARS) return json({ error: "Creation context is too large" }, 413);
+    }
+    const parsedThumb = parseThumbnailPayload(split.thumbRaw);
+    const newThumb = parsedThumb && parsedThumb.bytes ? parsedThumb : null;
+    await archiveCommunityVersion(env, id, record);
+    const now = new Date().toISOString();
+    const version = uploadVersionOf(record) + 1;
+    const name = sanitizeSceneName(split.hasName ? body.name : record.name);
+    const allowExport = split.hasAllowExport ? allowExportFromBody(split.allowExportRaw) : record.allowExport !== false;
+    const next = {
+      ...split.cleanFields,
+      id,
+      name,
+      createdAt: record.createdAt || createdAtGuessFromId(id) || record.updatedAt || now,
+      updatedAt: now,
+      version,
+      allowExport,
+      ownerKeyHash: record.ownerKeyHash,
+    };
+    delete next.thumbnail;
+    delete next.environmentHdri;
+    delete next.creationContext;
+    const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === "string" ? record.description : "");
+    if (description) next.description = description;
+    if (tagged) applyGenreToRecord(next, tagged);
+    else applyGenreToRecord(next, { genre: record.genre || "", subGenre: record.subGenre || "" });
+    const hdriPlan = nextEnvironmentHdri(record, split, id);
+    if (hdriPlan.bytes === "clear") await env.SCENES.delete(hdriKey(id));
+    if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+    let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === "separate");
+    if (newThumb) {
+      await env.SCENES.put(thumbKey(id), newThumb.bytes, { metadata: { contentType: newThumb.contentType, size: newThumb.bytes.byteLength } });
+      next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+      hasThumbnail = true;
+    } else if (hasThumbnail) {
+      next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+    }
+    if (ctxEncoded != null) {
+      await env.SCENES.put(contextKey(id), ctxEncoded);
+      next.creationContext = contextStub(split.creationContext, id, { key: contextKey(id), size: ctxEncoded.length });
+    } else if (record.creationContext) next.creationContext = record.creationContext;
+    const encoded = JSON.stringify(next);
+    await env.SCENES.put(`cs:${id}`, encoded);
+    const meta = { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(next) };
+    const index = await readIndex(env, "cs-index");
+    const replaced = index.some((s) => s.id === id);
+    const nextIndex = replaced ? index.map((s) => s.id === id ? { ...s, ...meta } : s) : [meta, ...index];
+    await env.SCENES.put("cs-index", JSON.stringify(nextIndex));
+    return json({
+      ok: true,
+      url: `${requestOrigin(request)}/api/community-scenes/${id}`,
+      pathname: meta.pathname,
+      scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: meta.size, allowExport, description: description || "", ...genreListFields(next), ...versionedThumbFields(id, hasThumbnail, version) },
+      allowExport,
+      version,
+      description: description || "",
+      ...genreListFields(next),
+      ...sceneUrls(request, id),
+    });
   }
 
   if (sceneIdMatch && method === "PATCH") {
@@ -695,14 +817,14 @@ async function handleApi(request, env) {
     await env.SCENES.put(`cs:${id}`, encoded);
     const allowExport = exportAllowed(record);
     const index = await readIndex(env, "cs-index");
-    const next = index.map((s) => s.id === id ? { ...s, name, allowExport, updatedAt: record.updatedAt, uploadedAt: record.updatedAt, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, description: descriptionForList(record.description), ...genreListFields(record), hasThumbnail: !!(s.hasThumbnail || (record.thumbnail && record.thumbnail.stored === "separate")) } : s);
+    const next = index.map((s) => s.id === id ? { ...s, name, allowExport, updatedAt: record.updatedAt, uploadedAt: record.updatedAt, version: uploadVersionOf(record), size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, description: descriptionForList(record.description), ...genreListFields(record), hasThumbnail: !!(s.hasThumbnail || (record.thumbnail && record.thumbnail.stored === "separate")) } : s);
     await env.SCENES.put("cs-index", JSON.stringify(next));
     const meta = next.find((s) => s.id === id) || { pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, size: encoded.length };
     return json({
       ok: true,
       url: `${requestOrigin(request)}/api/community-scenes/${id}`,
       pathname: meta.pathname,
-      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...listThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate")) },
+      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...versionedThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate"), record.version) },
       allowExport,
       description: descriptionForList(record.description),
       ...genreListFields(record),
