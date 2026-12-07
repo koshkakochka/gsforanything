@@ -20,6 +20,7 @@ import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalM
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
 import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
+import { uploadVersionOf } from './sceneRevision.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
@@ -2506,6 +2507,21 @@ function ownerHeaders(id, extra = {}) {
 	const key = ownerKeyFor(id);
 	return key ? { ...extra, [OWNER_KEY_HEADER]: key } : extra;
 }
+/** The community upload this scene was loaded from, when this browser holds its owner key. */
+function ownedUploadTarget() {
+	const id = activeScene?.communityId;
+	if (!id || !ownerKeyFor(id)) return null;
+	const listed = communityScenesCache.find((s) => s.id === id) || null;
+	const version = listed?.version || activeScene.communityVersion || 1;
+	return {
+		id,
+		name: (listed && listed.name) || activeScene.name || 'this upload',
+		version: uploadVersionOf({ version }),
+		allowExport: listed ? listed.allowExport !== false : activeScene.communityAllowExport !== false,
+		genre: (listed && listed.genre) || activeScene.communityGenre || '',
+		subGenre: (listed && listed.subGenre) || activeScene.communitySubGenre || '',
+	};
+}
 function sceneExportsAllowed() { return !activeScene?.exportLocked; }
 function showExportsBlocked() {
 	updateStatus('Exports are off for this scene', 'error');
@@ -3565,11 +3581,12 @@ async function copyText(text) {
 	return ok;
 }
 
-async function uploadCurrentSceneToCommunity({ showShare = true, allowExport } = {}) {
+async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, updateTarget, updateOnly = false } = {}) {
 	if (displayOnlyMode) return null;
+	const owned = updateTarget === undefined ? ownedUploadTarget() : updateTarget;
 	// Prefill for the name field: the loaded scene's title, else the name
 	// used for the last upload this session, else the old default.
-	const name = activeScene?.name || lastUploadedName || 'My Scene';
+	const name = activeScene?.name || lastUploadedName || owned?.name || 'My Scene';
 	let sceneData = buildSceneData(name);
 	if (sceneData.codeBlocks.length === 0) {
 		updateStatus('Nothing to upload - add or load something first', 'error');
@@ -3582,10 +3599,27 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport } =
 		return null;
 	}
 	// Ask whether to publish the creation context (chat + files); null = cancelled.
-	sceneData = await GSContext.preparePublish(sceneData);
+	// When this scene is one of our uploads, the dialog also offers to replace it.
+	sceneData = await GSContext.preparePublish(sceneData, { updateTarget: owned, updateOnly: !!updateOnly });
 	if (!sceneData) {
-		updateStatus('Upload cancelled', '');
+		updateStatus(updateOnly ? 'Update cancelled' : 'Upload cancelled', '');
 		return null;
+	}
+	const updateId = sceneData.communityUpdateId || null;
+	const updateName = sceneData.communityUpdateName || owned?.name || sceneData.name;
+	const updateVersion = sceneData.communityUpdateVersion || owned?.version || 1;
+	delete sceneData.communityUpdateId;
+	delete sceneData.communityUpdateName;
+	delete sceneData.communityUpdateVersion;
+	if (updateId) {
+		const ok = await gsConfirm(
+			`Replace "${updateName}" (v${updateVersion}) with the current scene? The share link stays the same.`,
+			{ title: 'Update existing upload', okLabel: 'Overwrite', danger: true }
+		);
+		if (!ok) {
+			updateStatus('Update cancelled', '');
+			return null;
+		}
 	}
 	// Read the live checkbox value after the publish dialog (the default
 	// would have been captured when Upload was clicked, before the user
@@ -3600,29 +3634,44 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport } =
 	let thumb = '';
 	try { thumb = captureCommunityThumbnail({ initial: true }); } catch (err) { console.warn('Community thumbnail capture failed:', err); }
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
-	updateStatus('Uploading to community...', 'connecting');
-	return fetch('/api/community-scenes', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ ...sceneData, allowExport: allowExport !== false })
+	const payload = { ...sceneData, allowExport: allowExport !== false };
+	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
+	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
+	return fetch(url, {
+		method: updateId ? 'PUT' : 'POST',
+		headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
+		body: JSON.stringify(payload)
 	}).then(res => res.json().then(data => ({ ok: res.ok, data }))).then(async ({ ok, data }) => {
-		if (!ok || data.error) throw new Error(data.error || 'Upload failed');
-		const sceneId = data.id || data.scene?.id;
+		if (!ok || data.error) throw new Error(data.error || (updateId ? 'Update failed' : 'Upload failed'));
+		const sceneId = data.id || data.scene?.id || updateId;
 		rememberOwnerKey(sceneId, data.ownerKey);
 		const hdriNote = hdriFile && sceneId ? await uploadSceneHdriFile(sceneId, hdriFile.file) : '';
 		const exportsNote = data.allowExport === false ? ' (exports off)' : '';
 		const uploadedName = data.scene?.name || sceneData.name || name;
+		const version = data.version || data.scene?.version || 1;
 		lastUploadedName = uploadedName;
-		if (activeScene) activeScene.name = uploadedName;
-		updateStatus(`Uploaded "${uploadedName}" to community${exportsNote}${hdriNote}`, hdriNote ? 'error' : 'connected');
+		if (activeScene) {
+			activeScene.name = uploadedName;
+			activeScene.communityId = sceneId;
+			activeScene.communityKey = `id:${sceneId}`;
+			activeScene.communityAllowExport = data.allowExport !== false;
+			activeScene.communityVersion = version;
+			activeScene.communityGenre = data.scene?.genre || payload.genre || '';
+			activeScene.communitySubGenre = data.scene?.subGenre || payload.subGenre || '';
+			if (data.editorUrl) activeScene.editorUrl = data.editorUrl;
+			if (data.viewUrl) activeScene.viewUrl = data.viewUrl;
+		}
+		const verb = updateId ? 'Updated' : 'Uploaded';
+		const versionNote = updateId ? ` (v${version})` : '';
+		updateStatus(`${verb} "${uploadedName}"${versionNote}${updateId ? '' : ' to community'}${exportsNote}${hdriNote}`, hdriNote ? 'error' : 'connected');
 		refreshCommunityScenes();
-		const share = sharePayloadFromMeta(data.scene || { name: uploadedName, id: data.id }, { ...data, ownerKey: undefined });
+		const share = sharePayloadFromMeta(data.scene || { name: uploadedName, id: sceneId }, { ...data, ownerKey: undefined });
 		lastUploadedShare = { sig: shareSignature(sceneData.codeBlocks), share };
 		if (showShare) showShareModal(share);
 		lastUploadedShare.hdriSig = uploadHdriSig;
 		return share;
 	}).catch(err => {
-		updateStatus(`Upload error: ${err.message}`, 'error');
+		updateStatus(`${updateId ? 'Update' : 'Upload'} error: ${err.message}`, 'error');
 		return null;
 	});
 }
@@ -3761,8 +3810,16 @@ function communityDatesMetaText(item, { short = false } = {}) {
 	return parts.join(' · ');
 }
 
-function appendCommunityDatesEl(parent, item) {
-	const text = communityDatesMetaText(item);
+/** Gallery line for a scene upload: "v3 · updated <date>". */
+function communityVersionLabel(item) {
+	const version = uploadVersionOf(item);
+	const { updatedAt } = communityTimestamps(item);
+	const when = formatCommunityDate(updatedAt);
+	return when ? `v${version} · updated ${when}` : `v${version}`;
+}
+
+function appendCommunityDatesEl(parent, item, { versioned = false } = {}) {
+	const text = versioned ? communityVersionLabel(item) : communityDatesMetaText(item);
 	if (!text) return null;
 	const dates = document.createElement('div');
 	dates.className = 'dchat-scene-dates';
@@ -4029,7 +4086,7 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		name.textContent = cs.name;
 		name.title = cs.name + (cs.id ? ` (${cs.id})` : '');
 		nameRow.appendChild(name);
-		appendCommunityDatesEl(nameRow, cs);
+		appendCommunityDatesEl(nameRow, cs, { versioned: true });
 
 		const descWrap = document.createElement('div');
 		descWrap.className = 'dchat-community-desc-wrap';
@@ -4071,6 +4128,25 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 			nameRow.appendChild(badge);
 		}
 		if (owned) {
+			const updateBtn = document.createElement('button');
+			updateBtn.type = 'button';
+			updateBtn.className = 'dchat-btn dchat-community-update-btn';
+			updateBtn.textContent = 'Update with current scene';
+			updateBtn.title = 'Replace this upload with the scene you have open. The share link stays the same.';
+			updateBtn.addEventListener('click', () => {
+				uploadCurrentSceneToCommunity({
+					updateTarget: {
+						id: cs.id,
+						name: cs.name,
+						version: cs.version || 1,
+						allowExport: cs.allowExport !== false,
+						genre: cs.genre || '',
+						subGenre: cs.subGenre || '',
+					},
+					updateOnly: true,
+				});
+			});
+			actions.appendChild(updateBtn);
 			const toggle = document.createElement('button');
 			toggle.className = 'dchat-btn secondary';
 			toggle.dataset.communityExportToggle = cs.id;
@@ -4218,6 +4294,9 @@ function communitySceneFields(data, key) {
 		exportLocked: !communityAllowExport && !data.isOwner,
 		communityKey: key,
 		communityId: data.id || (key.startsWith('id:') ? key.slice(3) : null),
+		communityVersion: uploadVersionOf(data),
+		communityGenre: data.genre || '',
+		communitySubGenre: data.subGenre || '',
 		communityHdri: environmentHdriSignature(data.environmentHdri),
 		communitySig: JSON.stringify(data.codeBlocks),
 		communityOrigin: JSON.stringify(isIdentityOriginRotation(data.originRotation) ? null : normalizeOriginRotation(data.originRotation)),

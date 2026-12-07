@@ -50,3 +50,5 @@ Agents can edit the live scene through the pairing API. They have no community u
 `PUT /api/community-scenes/:id` replaces code blocks, and title, description, thumbnail, genre, and HDRI when those fields are sent. The id and `/e/:id` `/s/:id` links stay. The caller must send `x-gs-owner-key`; the server checks it against `ownerKeyHash` and does not mint a new key. Omitted description, genre, thumbnail, and HDRI are left as stored.
 
 `version` becomes 1 on upload and increments on each successful PUT (`updatedAt` moves with it). The last 3 replaced copies (code, title, description, and the thumbnail bytes) are kept beside the record: Worker `scene:{id}:prev`, Blob `community-scene-history/{id}.json`. Creation context and HDRI bytes are not copied. No new KV binding and no migration.
+
+The publish dialog offers **Update existing upload** next to **Publish as new** when the open scene is one this browser uploaded (`communityId` plus the owner key). Update asks for confirmation, then PUTs. Owned rows in the community list have **Update with current scene**. Tiles show `v3 · updated <date>`.
