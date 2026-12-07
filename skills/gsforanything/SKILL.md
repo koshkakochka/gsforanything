@@ -13,6 +13,10 @@ Cloud models and Ollama stay available in the Model menu. This skill does not us
 
 The folder is `skills/gsforanything/` in the GS repo. Copy that folder (keep `SKILL.md` and `scripts/gs-agent.mjs` together).
 
+### One-command install
+
+From the repo root, `./skills/gsforanything/install.sh` (macOS / Linux) or `powershell -ExecutionPolicy Bypass -File .\skills\gsforanything\install.ps1` (Windows). From inside this folder, `./install.sh` or `.\install.ps1`. That copies the skill into Claude Code and Codex and registers the `gsforanything` MCP server. Details are in `skills/gsforanything/README.md`.
+
 ### Claude Code
 
 ```bash

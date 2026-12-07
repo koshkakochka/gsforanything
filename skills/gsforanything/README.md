@@ -1,0 +1,38 @@
+# GS (gsforanything.com) MCP + skill
+
+Lets Claude Code, Codex, Cursor, or any MCP-capable agent pair with a live GS session and build the WebXR scene. No dependencies; needs Node.js 18+.
+
+## Quick install
+From this folder:
+
+- macOS / Linux: `./install.sh`
+- Windows: `powershell -ExecutionPolicy Bypass -File .\install.ps1`
+
+From the repo root:
+
+- macOS / Linux: `./skills/gsforanything/install.sh`
+- Windows: `powershell -ExecutionPolicy Bypass -File .\skills\gsforanything\install.ps1`
+
+The installer copies the skill to `~/.gsforanything/skill`, `~/.claude/skills/gsforanything`, and `~/.codex/skills/gsforanything`, then registers the `gsforanything` MCP server with Claude Code and Codex.
+
+## Manual setup
+Server command: `node <path-to-this-folder>/scripts/gs-agent.mjs mcp`
+
+Claude Code: `claude mcp add --scope user gsforanything -- node /path/to/gs-agent.mjs mcp`
+
+Codex (`~/.codex/config.toml`):
+```toml
+[mcp_servers.gsforanything]
+command = "node"
+args = ["/path/to/gs-agent.mjs", "mcp"]
+```
+
+Cursor / other clients (`mcp.json`):
+```json
+{ "mcpServers": { "gsforanything": { "command": "node", "args": ["/path/to/gs-agent.mjs", "mcp"] } } }
+```
+
+## Use
+In GS, open the connect-agent option to get a pairing code, then tell your agent: "Pair with GS using code ABCD-EFGH". For the dev site, add `--base https://dev.gsforanything.com` or set `GS_BASE_URL`.
+
+Tools: gs_pair, gs_status, gs_transcript, gs_scene, gs_wait, gs_reply, gs_send, gs_mirror, gs_prompts, gs_generate_model, gs_model_status, gs_disconnect.
