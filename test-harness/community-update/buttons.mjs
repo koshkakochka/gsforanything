@@ -20,6 +20,19 @@ const ok = (name, cond, extra = '') => {
 	console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
 };
 
+const mainSrc = readFileSync(join(repoRoot, 'site-source/main.js'), 'utf8');
+const syncText = readFileSync(join(repoRoot, 'worker/sync-public.sh'), 'utf8');
+const vercelText = readFileSync(join(repoRoot, 'vercel.json'), 'utf8');
+for (const spec of mainSrc.matchAll(/(?:from|import)\s+'\.\/([^']+)'/g)) {
+	const file = spec[1];
+	if (file.startsWith('threejsAddons/')) {
+		ok(`${file} shipped`, syncText.includes('threejsAddons') && vercelText.includes('threejsAddons'));
+		continue;
+	}
+	ok(`${file} is in the Worker asset copy`, syncText.includes(file), file);
+	ok(`${file} is in the Vercel include list`, vercelText.includes(file), file);
+}
+
 const sync = spawn('./sync-public.sh', { cwd: join(repoRoot, 'worker'), stdio: 'inherit' });
 const syncCode = await new Promise((resolve) => sync.on('exit', resolve));
 ok('sync-public.sh exits 0', syncCode === 0, String(syncCode));
@@ -165,6 +178,11 @@ try {
 	await click('#gs-dialog [data-gs-dialog="ok"]');
 	await page.waitForFunction(() => [...document.querySelectorAll('.dchat-scene-dates')].some((el) => /v3 · updated/.test(el.textContent || '')), { timeout: 10000 });
 	ok('Update with current scene bumped that upload to v3', [...scenes.values()].some((s) => s.version === 3));
+
+	await page.waitForFunction(() => (document.getElementById('gs-auth')?.textContent || '').includes('Sign-in not configured'), { timeout: 8000 });
+	ok('sign-in is hidden when Google is not configured', true);
+	await click('.dchat-tab[data-tab="users"]');
+	ok('Users tab opens', await page.$eval('.dchat-tab.active', (el) => el.dataset.tab) === 'users');
 
 	const realErrors = pageErrors.filter((e) => !/WebGL|swiftshader/i.test(e));
 	ok('no page errors', realErrors.length === 0, realErrors.slice(0, 3).join(' | '));

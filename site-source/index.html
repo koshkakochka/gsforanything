@@ -930,6 +930,18 @@
 		#desktop-chat-header-buttons button:hover {
 			background: #4e5168;
 		}
+		#gs-auth { display: flex; align-items: center; gap: 6px; min-width: 0; }
+		#gs-auth .gs-auth-note { font-size: 11px; line-height: 1.2; color: rgba(255,255,255,0.62); max-width: 9em; }
+		#desktop-chat-header-buttons #gs-auth .gs-auth-btn,
+		#desktop-chat-header-buttons #gs-auth .gs-auth-chip {
+			width: auto; height: 24px; padding: 0 8px; font-size: 11px; white-space: nowrap; gap: 6px;
+		}
+		#gs-auth .gs-auth-chip img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; }
+		.gs-user-card, .gs-comment { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+		.gs-user-card img, .gs-comment img { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: #3a3c4e; flex-shrink: 0; }
+		.gs-user-card button, .gs-comment button.linkish, .gs-author-link { background: none; border: 0; color: inherit; cursor: pointer; font: inherit; text-align: left; padding: 0; }
+		.gs-author-link { text-decoration: underline; font-size: 12px; opacity: 0.85; }
+		#dchat-users-list { overflow: auto; min-height: 0; flex: 1; }
 
 		#desktop-chat-messages {
 			flex: 1;
@@ -3427,6 +3439,7 @@
 				<button type="button" id="gs-exit-vr-btn" class="gs-dock-btn" title="Leave the VR session" aria-label="Exit VR">Exit VR</button>
 			</div>
 			<div id="desktop-chat-header-buttons">
+				<div id="gs-auth"></div>
 				<button id="desktop-chat-expand" title="Expand window" aria-label="Expand window">&#x26F6;</button>
 				<button id="desktop-chat-minimize" title="Minimize">&#95;</button>
 			</div>
@@ -3437,6 +3450,7 @@
 			<button class="dchat-tab" data-tab="scenes">📁 Scenes</button>
 			<button class="dchat-tab" data-tab="code">📝 Code</button>
 			<button class="dchat-tab" data-tab="community">🌐 Community</button>
+			<button class="dchat-tab" data-tab="users">👤 <span class="dchat-tab-full">Users</span><span class="dchat-tab-short">Users</span></button>
 			<button class="dchat-tab" data-tab="controls">🎮 Controls</button>
 			<button class="dchat-tab" data-tab="deps">📦 <span class="dchat-tab-full">Dependencies</span><span class="dchat-tab-short">Deps</span></button>
 			<button class="dchat-tab" data-tab="share">🔗 Share &amp; Export</button>
@@ -3721,6 +3735,14 @@
 						Restyle the editor in Chat → Theme, then upload the current theme here to share it.
 					</div>
 				</div>
+			</div>
+		</div>
+
+		<div id="dchat-panel-users" class="dchat-panel">
+			<div id="dchat-users" style="display:flex;flex-direction:column;flex:1;min-height:0;gap:8px">
+				<div id="dchat-users-buttons"></div>
+				<p class="dchat-community-loadhint">A sample of people who have signed in. Shuffle for another set.</p>
+				<div id="dchat-users-list"></div>
 			</div>
 		</div>
 

@@ -2508,9 +2508,15 @@ function ownerHeaders(id, extra = {}) {
 	return key ? { ...extra, [OWNER_KEY_HEADER]: key } : extra;
 }
 /** The community upload this scene was loaded from, when this browser holds its owner key. */
+function sceneIsMine(cs) {
+	if (!cs?.id) return false;
+	if (ownerKeyFor(cs.id)) return true;
+	const me = readUserSession()?.user?.id;
+	return !!(me && cs.ownerUserId && cs.ownerUserId === me);
+}
 function ownedUploadTarget() {
 	const id = activeScene?.communityId;
-	if (!id || !ownerKeyFor(id)) return null;
+	if (!id || !sceneIsMine({ id, ownerUserId: activeScene.communityOwnerId })) return null;
 	const listed = communityScenesCache.find((s) => s.id === id) || null;
 	const version = listed?.version || activeScene.communityVersion || 1;
 	return {
@@ -2522,6 +2528,394 @@ function ownedUploadTarget() {
 		subGenre: (listed && listed.subGenre) || activeScene.communitySubGenre || '',
 	};
 }
+
+const USER_SESSION_KEY = 'gs.userSession';
+let authConfigCache = null;
+let authConfigPromise = null;
+function readUserSession() {
+	try {
+		const v = JSON.parse(localStorage.getItem(USER_SESSION_KEY) || 'null');
+		return v && v.token && v.user && v.user.id ? v : null;
+	} catch { return null; }
+}
+function writeUserSession(session) {
+	try {
+		if (!session) localStorage.removeItem(USER_SESSION_KEY);
+		else localStorage.setItem(USER_SESSION_KEY, JSON.stringify({ token: session.token, user: session.user }));
+	} catch { /* storage blocked */ }
+	renderAuthSlot();
+}
+function authHeaders(extra = {}) {
+	const token = readUserSession()?.token;
+	return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+function ensureAuthConfig() {
+	if (authConfigCache) return Promise.resolve(authConfigCache);
+	if (!authConfigPromise) {
+		authConfigPromise = fetch('/api/auth/config').then((r) => r.json()).then((data) => {
+			authConfigCache = data && data.configured && data.clientId ? { configured: true, clientId: data.clientId } : { configured: false };
+			return authConfigCache;
+		}).catch(() => { authConfigCache = { configured: false }; return authConfigCache; });
+	}
+	return authConfigPromise;
+}
+async function signInWithCredential(credential) {
+	const res = await fetch('/api/auth/session', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ credential }),
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok || !data.token) throw new Error(data.error || 'Sign-in failed');
+	writeUserSession({ token: data.token, user: data.user });
+	updateStatus(`Signed in as ${data.user.displayName}`, 'connected');
+	refreshCommunityScenes();
+	return data.user;
+}
+async function signOut() {
+	const token = readUserSession()?.token;
+	writeUserSession(null);
+	if (token) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+	refreshCommunityScenes();
+	updateStatus('Signed out', '');
+}
+let gisPromise = null;
+function loadGoogleIdentity() {
+	if (window.google?.accounts?.id) return Promise.resolve();
+	if (!gisPromise) {
+		gisPromise = new Promise((resolve, reject) => {
+			const s = document.createElement('script');
+			s.src = 'https://accounts.google.com/gsi/client';
+			s.async = true;
+			s.onload = () => resolve();
+			s.onerror = () => reject(new Error('Could not load Google sign-in'));
+			document.head.appendChild(s);
+		});
+	}
+	return gisPromise;
+}
+async function startGoogleSignIn() {
+	const cfg = await ensureAuthConfig();
+	if (!cfg.configured) return;
+	try {
+		await loadGoogleIdentity();
+		window.google.accounts.id.initialize({
+			client_id: cfg.clientId,
+			callback: (resp) => {
+				if (resp && resp.credential) signInWithCredential(resp.credential).catch((err) => updateStatus(err.message, 'error'));
+			},
+			auto_select: false,
+		});
+		window.google.accounts.id.prompt();
+		const host = document.getElementById('gs-auth-google');
+		if (host) window.google.accounts.id.renderButton(host, { theme: 'filled_black', size: 'small', text: 'signin_with', shape: 'pill' });
+	} catch (err) {
+		updateStatus(err.message || 'Sign-in failed', 'error');
+	}
+}
+function renderAuthSlot() {
+	const host = document.getElementById('gs-auth');
+	if (!host) return;
+	host.replaceChildren();
+	const session = readUserSession();
+	if (session) {
+		const chip = document.createElement('button');
+		chip.type = 'button';
+		chip.className = 'gs-auth-chip';
+		chip.title = session.user.displayName || 'Your profile';
+		if (session.user.avatarUrl) {
+			const img = document.createElement('img');
+			img.alt = '';
+			img.src = session.user.avatarUrl;
+			chip.appendChild(img);
+		}
+		chip.append(document.createTextNode(session.user.displayName || 'You'));
+		chip.addEventListener('click', () => openAccountMenu());
+		host.appendChild(chip);
+		return;
+	}
+	ensureAuthConfig().then((cfg) => {
+		if (!document.getElementById('gs-auth') || readUserSession()) return;
+		host.replaceChildren();
+		if (!cfg.configured) {
+			const note = document.createElement('span');
+			note.className = 'gs-auth-note';
+			note.textContent = 'Sign-in not configured';
+			host.appendChild(note);
+			return;
+		}
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'gs-auth-btn';
+		btn.textContent = 'Sign in';
+		btn.addEventListener('click', () => startGoogleSignIn());
+		const google = document.createElement('span');
+		google.id = 'gs-auth-google';
+		host.append(btn, google);
+	});
+}
+function openAccountMenu() {
+	const session = readUserSession();
+	if (!session) return;
+	openGsModal({
+		id: 'gs-account-menu',
+		title: session.user.displayName || 'Account',
+		body: (el) => {
+			el.replaceChildren();
+			const p = document.createElement('p');
+			p.textContent = session.user.email || '';
+			el.appendChild(p);
+		},
+		actions: [
+			{ id: 'gs-account-profile', label: 'Profile', close: true, onClick: () => { openUserProfile(session.user.id); } },
+			{ id: 'gs-account-edit', label: 'Edit profile', close: true, onClick: () => { openEditProfile(); } },
+			{ id: 'gs-account-out', label: 'Sign out', close: true, onClick: () => { signOut(); } },
+		],
+	});
+}
+function userAvatar(url, name) {
+	const img = document.createElement('img');
+	img.alt = '';
+	if (url) img.src = url;
+	else img.style.visibility = 'hidden';
+	img.title = name || '';
+	return img;
+}
+function openUserProfile(userId) {
+	if (!userId) return;
+	const host = document.createElement('div');
+	host.textContent = 'Loading...';
+	openGsModal({
+		id: 'gs-profile-modal',
+		title: 'Profile',
+		body: host,
+		actions: [{ id: 'gs-profile-close', label: 'Close', className: 'btn-secondary', close: true }],
+	});
+	fetch(`/api/users/${encodeURIComponent(userId)}`).then((r) => r.json().then((data) => ({ ok: r.ok, data }))).then(({ ok, data }) => {
+		host.replaceChildren();
+		if (!ok) { host.textContent = data.error || 'User not found'; return; }
+		const u = data.user;
+		const head = document.createElement('div');
+		head.className = 'gs-user-card';
+		head.appendChild(userAvatar(u.avatarUrl, u.displayName));
+		const info = document.createElement('div');
+		const title = document.createElement('strong');
+		title.textContent = u.displayName || 'Google user';
+		const joined = document.createElement('div');
+		joined.className = 'dchat-scene-dates';
+		joined.textContent = u.joinedAt ? `Joined ${formatCommunityDate(u.joinedAt)}` : '';
+		const bio = document.createElement('p');
+		bio.textContent = u.bio || '';
+		info.append(title, joined, bio);
+		if (readUserSession()?.user?.id === u.id) {
+			const edit = document.createElement('button');
+			edit.type = 'button';
+			edit.className = 'dchat-btn';
+			edit.textContent = 'Edit profile';
+			edit.addEventListener('click', () => openEditProfile());
+			info.appendChild(edit);
+		}
+		head.appendChild(info);
+		host.appendChild(head);
+		const uploads = document.createElement('div');
+		if (!(data.uploads || []).length) uploads.textContent = 'No uploads yet.';
+		for (const scene of data.uploads || []) {
+			const row = document.createElement('div');
+			row.className = 'gs-comment';
+			const label = document.createElement('button');
+			label.type = 'button';
+			label.className = 'linkish';
+			label.textContent = scene.name || scene.id;
+			label.addEventListener('click', () => { loadCommunityScene(scene).catch(() => {}); });
+			row.appendChild(label);
+			uploads.appendChild(row);
+		}
+		host.appendChild(uploads);
+	}).catch((err) => { host.textContent = err.message; });
+}
+function openEditProfile() {
+	const session = readUserSession();
+	if (!session) return;
+	openGsModal({
+		id: 'gs-profile-edit',
+		title: 'Edit profile',
+		body: (el) => {
+			el.replaceChildren();
+			const name = document.createElement('input');
+			name.id = 'gs-profile-name';
+			name.type = 'text';
+			name.maxLength = 80;
+			name.value = session.user.displayName || '';
+			const bio = document.createElement('textarea');
+			bio.id = 'gs-profile-bio';
+			bio.maxLength = 500;
+			bio.rows = 4;
+			bio.value = session.user.bio || '';
+			el.append('Display name', name, 'Bio', bio);
+		},
+		actions: [
+			{ id: 'gs-profile-edit-cancel', label: 'Cancel', className: 'btn-secondary', close: true },
+			{ id: 'gs-profile-edit-save', label: 'Save', className: 'btn-primary', variant: 'primary', close: true, onClick: async () => {
+				const displayName = document.getElementById('gs-profile-name')?.value || '';
+				const bio = document.getElementById('gs-profile-bio')?.value || '';
+				const res = await fetch('/api/users/me', {
+					method: 'PATCH',
+					headers: authHeaders({ 'Content-Type': 'application/json' }),
+					body: JSON.stringify({ displayName, bio }),
+				});
+				const data = await res.json().catch(() => ({}));
+				if (!res.ok) { updateStatus(data.error || 'Could not save profile', 'error'); return false; }
+				writeUserSession({ token: session.token, user: data.user });
+				updateStatus('Profile saved', 'connected');
+			} },
+		],
+	});
+}
+function renderUsersBrowse() {
+	const host = document.getElementById('dchat-users-list');
+	const buttons = document.getElementById('dchat-users-buttons');
+	if (buttons && !buttons.childElementCount) {
+		const shuffle = document.createElement('button');
+		shuffle.type = 'button';
+		shuffle.className = 'dchat-btn';
+		shuffle.textContent = 'Shuffle';
+		shuffle.addEventListener('click', () => renderUsersBrowse());
+		buttons.appendChild(shuffle);
+	}
+	if (!host) return;
+	host.textContent = 'Loading...';
+	Promise.all([ensureAuthConfig(), fetch('/api/users?sample=12').then((r) => r.json().catch(() => ({})))]).then(([cfg, data]) => {
+		host.replaceChildren();
+		const users = data.users || [];
+		if (!users.length) {
+			host.textContent = cfg.configured ? 'No users yet.' : 'Sign-in not configured';
+			return;
+		}
+		for (const u of users) {
+			const card = document.createElement('div');
+			card.className = 'gs-user-card';
+			card.appendChild(userAvatar(u.avatarUrl, u.displayName));
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'linkish';
+			btn.textContent = u.displayName || 'Google user';
+			btn.addEventListener('click', () => openUserProfile(u.id));
+			const bio = document.createElement('div');
+			bio.className = 'dchat-scene-dates';
+			bio.textContent = u.bio || '';
+			const col = document.createElement('div');
+			col.append(btn, bio);
+			card.appendChild(col);
+			host.appendChild(card);
+		}
+	}).catch((err) => { host.textContent = err.message; });
+}
+async function openSceneComments(cs) {
+	if (!cs?.id) return;
+	const host = document.createElement('div');
+	const list = document.createElement('div');
+	const more = document.createElement('button');
+	more.type = 'button';
+	more.className = 'dchat-btn secondary';
+	more.textContent = 'Load more';
+	more.hidden = true;
+	let cursor = null;
+	const mine = sceneIsMine(cs);
+	async function loadMore() {
+		const q = new URLSearchParams();
+		if (cursor) q.set('cursor', cursor);
+		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}/comments?${q}`);
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(data.error || 'Could not load comments');
+		for (const c of data.comments || []) {
+			const row = document.createElement('div');
+			row.className = 'gs-comment';
+			row.appendChild(userAvatar(c.authorAvatar, c.authorName));
+			const col = document.createElement('div');
+			const who = document.createElement('button');
+			who.type = 'button';
+			who.className = 'linkish';
+			who.textContent = c.authorName || 'Google user';
+			who.addEventListener('click', () => openUserProfile(c.userId));
+			const when = document.createElement('div');
+			when.className = 'dchat-scene-dates';
+			when.textContent = c.createdAt ? formatCommunityDate(c.createdAt) : '';
+			const text = document.createElement('p');
+			text.textContent = c.text || '';
+			col.append(who, when, text);
+			const me = readUserSession()?.user?.id;
+			if ((me && me === c.userId) || mine) {
+				const del = document.createElement('button');
+				del.type = 'button';
+				del.className = 'dchat-btn secondary';
+				del.textContent = 'Delete';
+				del.addEventListener('click', async () => {
+					if (!await gsConfirm('Delete this comment?', { title: 'Delete comment', okLabel: 'Delete', danger: true })) return;
+					const r = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE', headers: authHeaders(ownerHeaders(cs.id)) });
+					if (!r.ok) { const b = await r.json().catch(() => ({})); updateStatus(b.error || 'Could not delete comment', 'error'); return; }
+					row.remove();
+				});
+				col.appendChild(del);
+			}
+			row.appendChild(col);
+			list.appendChild(row);
+		}
+		cursor = data.nextCursor || null;
+		more.hidden = !cursor;
+	}
+	host.appendChild(list);
+	more.addEventListener('click', () => loadMore().catch((err) => updateStatus(err.message, 'error')));
+	host.appendChild(more);
+	if (readUserSession()) {
+		const box = document.createElement('textarea');
+		box.rows = 3;
+		box.maxLength = 2000;
+		box.placeholder = 'Write a comment';
+		const post = document.createElement('button');
+		post.type = 'button';
+		post.className = 'dchat-btn accent';
+		post.textContent = 'Post comment';
+		post.addEventListener('click', async () => {
+			const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}/comments`, {
+				method: 'POST',
+				headers: authHeaders({ 'Content-Type': 'application/json' }),
+				body: JSON.stringify({ text: box.value }),
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) { updateStatus(data.error || 'Could not post comment', 'error'); return; }
+			box.value = '';
+			list.replaceChildren();
+			cursor = null;
+			await loadMore();
+		});
+		host.append(box, post);
+	} else {
+		const note = document.createElement('p');
+		note.className = 'gs-auth-note';
+		note.textContent = 'Sign in to comment.';
+		host.appendChild(note);
+	}
+	openGsModal({
+		id: 'gs-comments-modal',
+		title: `Comments on ${cs.name || 'this scene'}`,
+		body: host,
+		actions: [{ id: 'gs-comments-close', label: 'Close', className: 'btn-secondary', close: true }],
+	});
+	loadMore().catch((err) => { list.textContent = err.message; });
+}
+async function deleteCommunityScene(cs) {
+	if (!cs?.id || !sceneIsMine(cs)) return false;
+	if (!await gsConfirm(`Delete "${cs.name}" from the community? The share link will stop working.`, { title: 'Delete upload', okLabel: 'Delete', danger: true })) return false;
+	const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, { method: 'DELETE', headers: authHeaders(ownerHeaders(cs.id)) });
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) { updateStatus(data.error || 'Could not delete upload', 'error'); return false; }
+	updateStatus(`Deleted "${cs.name}"`, 'connected');
+	if (activeScene?.communityId === cs.id) activeScene.communityId = null;
+	refreshCommunityScenes();
+	return true;
+}
+window.gsAuth = { readUserSession, signInWithCredential, signOut, openUserProfile };
+renderAuthSlot();
 function sceneExportsAllowed() { return !activeScene?.exportLocked; }
 function showExportsBlocked() {
 	updateStatus('Exports are off for this scene', 'error');
@@ -3592,6 +3986,12 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		updateStatus('Nothing to upload - add or load something first', 'error');
 		return null;
 	}
+	const authCfg = await ensureAuthConfig();
+	if (authCfg.configured && !readUserSession()?.token) {
+		updateStatus('Sign in to publish', 'error');
+		await gsAlert('Sign in with Google before publishing to the community.', { title: 'Sign in required' });
+		return null;
+	}
 	// Re-uploading someone else's no-export scene (edited or not) would hand
 	// out a copy with exports on.
 	if (!sceneExportsAllowed()) {
@@ -3639,7 +4039,7 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
 	return fetch(url, {
 		method: updateId ? 'PUT' : 'POST',
-		headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
+		headers: authHeaders(updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' }),
 		body: JSON.stringify(payload)
 	}).then(res => res.json().then(data => ({ ok: res.ok, data }))).then(async ({ ok, data }) => {
 		if (!ok || data.error) throw new Error(data.error || (updateId ? 'Update failed' : 'Upload failed'));
@@ -3720,11 +4120,11 @@ function shareCurrentScene() {
 
 /** Creator-only: turn exports on/off for an uploaded scene (PATCH with the owner key). */
 async function setCommunitySceneAllowExport(cs, allowExport) {
-	if (!cs?.id || !ownerKeyFor(cs.id)) return false;
+	if (!cs?.id || !sceneIsMine(cs)) return false;
 	try {
 		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
 			method: 'PATCH',
-			headers: ownerHeaders(cs.id, { 'Content-Type': 'application/json' }),
+			headers: authHeaders(ownerHeaders(cs.id, { 'Content-Type': 'application/json' })),
 			body: JSON.stringify({ allowExport })
 		});
 		const data = await res.json();
@@ -4087,6 +4487,15 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		name.title = cs.name + (cs.id ? ` (${cs.id})` : '');
 		nameRow.appendChild(name);
 		appendCommunityDatesEl(nameRow, cs, { versioned: true });
+		if (cs.ownerUserId) {
+			const author = document.createElement('button');
+			author.type = 'button';
+			author.className = 'gs-author-link';
+			author.textContent = cs.ownerName || 'Author';
+			author.title = 'View profile';
+			author.addEventListener('click', () => openUserProfile(cs.ownerUserId));
+			nameRow.appendChild(author);
+		}
 
 		const descWrap = document.createElement('div');
 		descWrap.className = 'dchat-community-desc-wrap';
@@ -4118,7 +4527,7 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 
 		actions.append(load, share, rename);
 		// The creator gets an exports toggle.
-		const owned = !!ownerKeyFor(cs.id);
+		const owned = sceneIsMine(cs);
 		const exportsOff = cs.allowExport === false;
 		if (exportsOff) {
 			const badge = document.createElement('span');
@@ -4154,7 +4563,19 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 			toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
 			toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
 			actions.appendChild(toggle);
+			const del = document.createElement('button');
+			del.type = 'button';
+			del.className = 'dchat-btn secondary';
+			del.textContent = 'Delete';
+			del.addEventListener('click', () => { deleteCommunityScene(cs); });
+			actions.appendChild(del);
 		}
+		const commentsBtn = document.createElement('button');
+		commentsBtn.type = 'button';
+		commentsBtn.className = 'dchat-btn';
+		commentsBtn.textContent = 'Comments';
+		commentsBtn.addEventListener('click', () => { openSceneComments(cs).catch((err) => updateStatus(err.message, 'error')); });
+		actions.appendChild(commentsBtn);
 		GSMerge.decorateCommunityRow(actions, cs); // "Merge" pick button
 		bindCommunityDescription(descWrap, cs);
 		const genreWrap = document.createElement('div');
@@ -4294,6 +4715,7 @@ function communitySceneFields(data, key) {
 		exportLocked: !communityAllowExport && !data.isOwner,
 		communityKey: key,
 		communityId: data.id || (key.startsWith('id:') ? key.slice(3) : null),
+		communityOwnerId: data.ownerUserId || null,
 		communityVersion: uploadVersionOf(data),
 		communityGenre: data.genre || '',
 		communitySubGenre: data.subGenre || '',
@@ -4335,7 +4757,7 @@ function loadCommunityScene(cs) {
 	updateStatus(`Loading "${name}"...`, 'connecting');
 	const fetchUrl = cs.id ? `/api/community-scenes/${encodeURIComponent(cs.id)}` : cs.url;
 
-	const promise = fetch(fetchUrl, cs.id ? { headers: ownerHeaders(cs.id) } : undefined)
+	const promise = fetch(fetchUrl, cs.id ? { headers: authHeaders(ownerHeaders(cs.id)) } : undefined)
 		.then(async res => {
 			if (!res.ok) {
 				const body = await res.json().catch(() => ({}));
@@ -9777,6 +10199,7 @@ function activateTab(name) {
 	const panel = document.getElementById(`dchat-panel-${tab.dataset.tab}`);
 	if (panel) panel.classList.add('active');
 	if (tab.dataset.tab === 'community') setCommunitySection(communitySection);
+	if (tab.dataset.tab === 'users') renderUsersBrowse();
 	if (tab.dataset.tab === 'code') syncCodeEditorFromState({ force: false });
 	syncCurrentTabLabel();
 	setTabMenuOpen(false);
