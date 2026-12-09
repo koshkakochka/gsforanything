@@ -89,21 +89,63 @@ export function createScene25d(THREE, scene, markSystem) {
 
 	function labelTexture(wPx, hPx, color, label) {
 		const canvas = document.createElement('canvas');
-		canvas.width = Math.max(8, Math.round(wPx * 2));
-		canvas.height = Math.max(8, Math.round(hPx * 2));
+		const cw = Math.max(32, Math.round(Math.max(8, wPx) * 2));
+		const ch = Math.max(32, Math.round(Math.max(8, hPx) * 2));
+		canvas.width = cw;
+		canvas.height = ch;
 		const ctx = canvas.getContext('2d');
 		ctx.fillStyle = '#' + color.getHexString();
-		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		ctx.fillRect(0, 0, cw, ch);
 		if (label) {
-			ctx.fillStyle = '#142033';
-			ctx.font = `600 ${Math.max(16, Math.floor(canvas.height * 0.42))}px sans-serif`;
+			const text = String(label);
+			const maxW = cw * 0.76;
+			const maxH = ch * 0.72;
+			let size = Math.max(10, Math.floor(maxH));
 			ctx.textAlign = 'center';
 			ctx.textBaseline = 'middle';
-			ctx.fillText(String(label), canvas.width / 2, canvas.height / 2);
+			ctx.fillStyle = '#142033';
+			while (size > 10) {
+				ctx.font = `600 ${size}px sans-serif`;
+				if (ctx.measureText(text).width <= maxW) break;
+				size -= 1;
+			}
+			ctx.fillText(text, cw / 2, ch / 2);
 		}
 		const tex = new THREE.CanvasTexture(canvas);
 		tex.colorSpace = THREE.SRGBColorSpace;
 		return tex;
+	}
+
+	// The oblique shear slides each front face up and to the right by
+	// depth * shear. A centered face needs twice that inset, plus a margin,
+	// or the face and its label slide over the neighbor. Depth is capped so
+	// the face still fills most of its cell.
+	function raisedFootprint(kind, cellW, cellH, explicit) {
+		const tall = kind === 'box' && cellH > cellW * 1.25 && cellW <= Math.min(sizeW, sizeH) * 0.14;
+		let depth = tall ? cellW : depthPxFor(kind, cellW, cellH, explicit);
+		if (kind === 'layer') return { w: cellW, h: cellH, depth, tall: false };
+		const margin = Math.max(3, Math.min(cellW, cellH) * 0.06);
+		const maxDepth = Math.min(
+			Math.max(2, (cellW * 0.52 - margin) / (2 * SX)),
+			Math.max(2, (cellH * 0.52 - margin) / (2 * SY))
+		);
+		depth = Math.max(2, Math.min(depth, maxDepth));
+		const w = Math.max(cellW * 0.46, cellW - (2 * SX * depth + margin));
+		const h = Math.max(cellH * 0.46, cellH - (2 * SY * depth + margin));
+		return { w, h, depth, tall };
+	}
+
+	function liftLabel(mesh) {
+		if (!mesh) return;
+		mesh.renderOrder = 6;
+		const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+		for (const m of mats) {
+			if (!m) continue;
+			m.polygonOffset = true;
+			m.polygonOffsetFactor = -4;
+			m.polygonOffsetUnits = -4;
+			m.depthTest = true;
+		}
 	}
 
 	function setPlaneUv(geo, u0, v0, u1, v1) {
@@ -158,11 +200,13 @@ export function createScene25d(THREE, scene, markSystem) {
 
 	function buildPiece(opts) {
 		const color = parseColor(opts.color, opts.kind === 'button' ? 0x3d5afe : 0xf2c14e);
-		const wPx = Math.max(4, opts.w || opts.r * 2 || 40);
-		const hPx = Math.max(4, opts.h || opts.r * 2 || 40);
-		// A small tall piece is a character (capsule). A card is wider, so it stays a block.
-		const tall = opts.kind === 'box' && hPx > wPx * 1.25 && wPx <= Math.min(sizeW, sizeH) * 0.14;
-		const depthPx = tall ? wPx : depthPxFor(opts.kind, wPx, hPx, opts.depth);
+		const cellW = Math.max(4, opts.w || opts.r * 2 || 40);
+		const cellH = Math.max(4, opts.h || opts.r * 2 || 40);
+		const fit = raisedFootprint(opts.kind, cellW, cellH, opts.depth);
+		const wPx = fit.w;
+		const hPx = fit.h;
+		const tall = fit.tall;
+		const depthPx = fit.depth;
 		const scale = ppm();
 		const depthM = depthPx * scale;
 		const wM = wPx * scale;
@@ -182,7 +226,8 @@ export function createScene25d(THREE, scene, markSystem) {
 			body.geometry.rotateX(Math.PI / 2);
 			body.position.z = depthM / 2;
 			top = new THREE.Mesh(new THREE.CircleGeometry(r * 0.72, 28), makeTopMaterial(labelTexture(wPx, hPx, color, opts.label)));
-			top.position.z = depthM + 0.002;
+			top.position.z = depthM + 0.004;
+			liftLabel(top);
 		} else if (tall) {
 			const radius = wM / 2;
 			const length = Math.max(0.001, hM - wM);
@@ -193,7 +238,8 @@ export function createScene25d(THREE, scene, markSystem) {
 			if (opts.label) {
 				top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.62, Math.min(hM * 0.28, wM * 0.42)), makeTopMaterial(labelTexture(wPx, hPx * 0.4, color, opts.label)));
 				// Cancel the oblique shift so the label stays on the face, not above it.
-				top.position.set(-SX * radius, -SY * radius, radius + 0.003);
+				top.position.set(-SX * radius, -SY * radius, radius + 0.004);
+				liftLabel(top);
 			}
 		} else if (opts.kind === 'layer') {
 			body = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, depthM), bodyMaterials(color));
@@ -204,8 +250,9 @@ export function createScene25d(THREE, scene, markSystem) {
 			body = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, depthM), bodyMaterials(color));
 			body.position.z = depthM / 2;
 			const map = opts.mapRect ? sharedTex : labelTexture(wPx, hPx, color, opts.label);
-			top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.98, hM * 0.98), makeTopMaterial(map));
-			top.position.z = depthM + 0.0015;
+			top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.86, hM * 0.86), makeTopMaterial(map));
+			top.position.z = depthM + 0.004;
+			liftLabel(top);
 			if (opts.mapRect) {
 				const r = opts.mapRect;
 				setPlaneUv(top.geometry, r.x / sizeW, 1 - (r.y + r.h) / sizeH, (r.x + r.w) / sizeW, 1 - r.y / sizeH);
@@ -218,7 +265,7 @@ export function createScene25d(THREE, scene, markSystem) {
 		group.add(g);
 		return {
 			id: opts.id, kind: opts.kind, group: g, body, top, shadow,
-			x: opts.x, y: opts.y, w: wPx, h: hPx, depthPx, depthM, elevate: opts.elevate || 0,
+			x: opts.x, y: opts.y, w: cellW, h: cellH, depthPx, depthM, elevate: opts.elevate || 0,
 			capsule: tall, geomW: wM, geomH: hM,
 			onTap: opts.onTap, fromCanvas: !!opts.fromCanvas, placeholder: !!opts.placeholder, color: opts.color, label: opts.label,
 		};
@@ -232,6 +279,21 @@ export function createScene25d(THREE, scene, markSystem) {
 		return { ...opts, x, y, w, h };
 	}
 
+	function restingOn(opts, selfId) {
+		if (opts.elevate != null) return opts.elevate;
+		const x = opts.x || 0;
+		const y = opts.y || 0;
+		const w = opts.w || 0;
+		const h = opts.h || 0;
+		let best = 0;
+		for (const other of pieces.values()) {
+			if (other.id === selfId || other.kind !== 'panel') continue;
+			const inside = x >= other.x - 2 && y >= other.y - 2 && x + w <= other.x + other.w + 2 && y + h <= other.y + other.h + 2;
+			if (inside) best = Math.max(best, other.depthPx + 6);
+		}
+		return best;
+	}
+
 	function place(piece, opts) {
 		const scale = ppm();
 		const box = piece.kind === 'layer' ? clampLayer(opts) : opts;
@@ -242,7 +304,8 @@ export function createScene25d(THREE, scene, markSystem) {
 		// the oblique projection, it stays inside the play-area rectangle.
 		const shiftX = piece.kind === 'layer' ? SX * back * scale : 0;
 		const shiftY = piece.kind === 'layer' ? SY * back * scale : 0;
-		piece.group.position.set((cx - sizeW / 2) * scale + shiftX, (sizeH / 2 - cy) * scale + shiftY, ((opts.elevate || 0) - back) * scale);
+		const elevate = piece.kind === 'panel' || piece.kind === 'layer' ? (opts.elevate || 0) : restingOn(opts, piece.id);
+		piece.group.position.set((cx - sizeW / 2) * scale + shiftX, (sizeH / 2 - cy) * scale + shiftY, (elevate - back) * scale);
 		piece.x = opts.x || 0;
 		piece.y = opts.y || 0;
 		piece.spec = { ...opts, kind: piece.kind, id: piece.id, w: opts.w || piece.w, h: opts.h || piece.h };
@@ -271,6 +334,12 @@ export function createScene25d(THREE, scene, markSystem) {
 			pieces.set(id, piece);
 		}
 		place(piece, { ...opts, w, h });
+		if (kind === 'panel') {
+			for (const other of pieces.values()) {
+				if (other.id === piece.id || other.kind === 'panel' || other.kind === 'layer') continue;
+				if (other.spec && other.spec.elevate == null) place(other, other.spec);
+			}
+		}
 		return { id, depth: piece.depthPx, x: piece.x, y: piece.y, w: piece.w, h: piece.h };
 	}
 

@@ -32,6 +32,10 @@ Cursor / other clients (`mcp.json`):
 { "mcpServers": { "gsforanything": { "command": "node", "args": ["/path/to/gs-agent.mjs", "mcp"] } } }
 ```
 
+## 2.5D scenes
+
+A 2.5D scene uses `gs['2.5d']` (raised boxes, buttons, panels, text, tokens). The helper insets every piece by the oblique wall offset, depth times the shear plus a margin, so a side wall never covers the face or the label of the piece beside it. Leave cells tiled edge to edge. Labels stay on each piece's top face and are sized to fit. The camera frames the full sheared play area.
+
 ## Use
 In GS, open the connect-agent option to get a pairing code, then tell your agent: "Pair with GS using code ABCD-EFGH". For the dev site, add `--base https://dev.gsforanything.com` or set `GS_BASE_URL`.
 
