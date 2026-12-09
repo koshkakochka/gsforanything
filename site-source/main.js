@@ -8349,9 +8349,24 @@ function placeSceneViewStatus() {
 		const rect = header.getBoundingClientRect();
 		if (rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight) below = rect.bottom + 8;
 	}
+	el.style.bottom = 'auto';
 	el.style.top = below > 0
 		? `max(${Math.round(below)}px, calc(env(safe-area-inset-top, 0px) + 8px))`
 		: 'calc(env(safe-area-inset-top, 0px) + 12px)';
+	if (chatGone) return;
+	const toast = el.getBoundingClientRect();
+	const panel = chat.getBoundingClientRect();
+	const overlaps = toast.width > 0 && toast.left < panel.right - 4 && toast.right > panel.left + 4
+		&& toast.top < panel.bottom - 4 && toast.bottom > panel.top + 4;
+	if (!overlaps) return;
+	const gap = 8;
+	if (panel.bottom > 0 && window.innerHeight - panel.bottom - gap - toast.height >= 8) {
+		const y = Math.round(panel.bottom + gap);
+		el.style.top = `max(${y}px, calc(env(safe-area-inset-top, 0px) + 8px))`;
+		return;
+	}
+	el.style.top = 'auto';
+	el.style.bottom = 'calc(env(safe-area-inset-bottom, 0px) + 12px)';
 }
 
 function setSceneViewStatus(text) {

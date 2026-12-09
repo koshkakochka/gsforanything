@@ -40,6 +40,10 @@ async function show(page, text) {
 			headerBottom: header.bottom,
 			chatHidden,
 			parent: el.parentElement === document.body,
+			coversChat: (() => {
+				const chat = document.getElementById('desktop-chat').getBoundingClientRect();
+				return r.left < chat.right - 4 && r.right > chat.left + 4 && r.top < chat.bottom - 4 && r.bottom > chat.top + 4;
+			})(),
 		};
 	});
 }
@@ -55,7 +59,7 @@ async function run(page, label) {
 	for (const text of ['Building 2D…', 'Building 2.5D…', 'Building 3D…']) {
 		const box = await show(page, text);
 		const below = box.chatHidden || box.top >= box.headerBottom - 1;
-		ok(`${label} ${text} fully visible`, onScreen(box) && below, JSON.stringify(box));
+		ok(`${label} ${text} fully visible`, onScreen(box) && below && !box.coversChat, JSON.stringify(box));
 		await page.screenshot({ path: join(shots, `status-${text.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${label}.png`) });
 	}
 	await page.evaluate(() => document.getElementById('desktop-chat').classList.add('hidden'));
