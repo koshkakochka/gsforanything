@@ -2,9 +2,16 @@
 // stay put when the view switches between a flat page and a textured plane
 // in the 3D world. Callers own that plane; this module only paints and
 // collects input.
+//
+// Flat mode draws in CSS pixels of the page (backing store is that size
+// times devicePixelRatio, capped at 2) so a portrait phone is not a
+// stretched 1280×720 bitmap. setResolution(w, h) locks a logical size and
+// letterboxes it with a uniform scale. The in-world window keeps a fixed
+// texture (1280×720, or the locked size) at the right aspect.
 
-const BUFFER_W = 1280;
-const BUFFER_H = 720;
+const WINDOW_W = 1280;
+const WINDOW_H = 720;
+const MAX_DPR = 2;
 
 function blankInput() {
 	return {
@@ -16,11 +23,17 @@ function blankInput() {
 	};
 }
 
+function cappedDpr(view) {
+	const raw = view && view.devicePixelRatio;
+	if (!Number.isFinite(raw) || raw <= 0) return 1;
+	return Math.min(MAX_DPR, raw);
+}
+
 export function createScene2dRuntime(doc = document) {
 	const canvas = doc.createElement('canvas');
 	canvas.id = 'gs-2d-canvas';
-	canvas.width = BUFFER_W;
-	canvas.height = BUFFER_H;
+	canvas.width = WINDOW_W;
+	canvas.height = WINDOW_H;
 	const ctx = canvas.getContext('2d');
 	const root = doc.createElement('div');
 	root.id = 'gs-2d-root';
@@ -35,27 +48,116 @@ export function createScene2dRuntime(doc = document) {
 	let onFrame = null;
 	let raf = 0;
 	let last = 0;
+	let logicalW = WINDOW_W;
+	let logicalH = WINDOW_H;
+	let fittedDpr = 1;
+	let fixed = null;
+	let fitScheduled = false;
 	const prevKeys = new Set();
-	const prevButtons = {};
 
 	function applyViewClass() {
-		root.classList.toggle('gs-2d-flat', playing === '2d' && view === 'flat');
+		const flat = playing === '2d' && view === 'flat';
+		root.classList.toggle('gs-2d-flat', flat);
 		root.classList.toggle('gs-2d-window', playing === '2d' && view === 'window');
-		if (doc.body) doc.body.classList.toggle('gs-mode-2d-flat', playing === '2d' && view === 'flat');
+		root.classList.toggle('gs-2d-fixed', flat && !!fixed);
+		if (doc.body) doc.body.classList.toggle('gs-mode-2d-flat', flat);
+	}
+
+	function notifyResize() {
+		const w = logicalW;
+		const h = logicalH;
+		for (const fn of resizeFns) {
+			try { fn(w, h); } catch (err) { console.error(err); }
+		}
+	}
+
+	function applyBuffer(logW, logH, dpr) {
+		const bufW = Math.max(1, Math.round(logW * dpr));
+		const bufH = Math.max(1, Math.round(logH * dpr));
+		const sizeChanged = logicalW !== logW || logicalH !== logH;
+		const bufferChanged = canvas.width !== bufW || canvas.height !== bufH;
+		if (bufferChanged) {
+			canvas.width = bufW;
+			canvas.height = bufH;
+		}
+		if (bufferChanged || fittedDpr !== dpr) {
+			if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		}
+		logicalW = logW;
+		logicalH = logH;
+		fittedDpr = dpr;
+		return sizeChanged;
+	}
+
+	function fillCanvasBox() {
+		canvas.style.position = 'absolute';
+		canvas.style.left = '0';
+		canvas.style.top = '0';
+		canvas.style.width = '100%';
+		canvas.style.height = '100%';
+		canvas.style.transform = '';
+		canvas.style.maxWidth = '';
+		canvas.style.maxHeight = '';
+	}
+
+	function letterboxCanvas(cssW, cssH) {
+		canvas.style.position = 'absolute';
+		canvas.style.left = '50%';
+		canvas.style.top = '50%';
+		canvas.style.width = cssW + 'px';
+		canvas.style.height = cssH + 'px';
+		canvas.style.maxWidth = '100%';
+		canvas.style.maxHeight = '100%';
+		canvas.style.transform = 'translate(-50%, -50%)';
+	}
+
+	function fit() {
+		const dpr = cappedDpr(doc.defaultView);
+		if (view === 'window') {
+			const logW = fixed ? fixed.w : WINDOW_W;
+			const logH = fixed ? fixed.h : WINDOW_H;
+			if (root.style.width !== logW + 'px') root.style.width = logW + 'px';
+			if (root.style.height !== logH + 'px') root.style.height = logH + 'px';
+			fillCanvasBox();
+			if (applyBuffer(logW, logH, dpr)) notifyResize();
+			return;
+		}
+		root.style.width = '';
+		root.style.height = '';
+		const box = root.getBoundingClientRect();
+		if (box.width < 2 || box.height < 2) return;
+		if (fixed) {
+			const scale = Math.min(box.width / fixed.w, box.height / fixed.h);
+			letterboxCanvas(fixed.w * scale, fixed.h * scale);
+			if (applyBuffer(fixed.w, fixed.h, dpr)) notifyResize();
+			return;
+		}
+		fillCanvasBox();
+		const sized = canvas.getBoundingClientRect();
+		const logW = sized.width > 1 ? sized.width : box.width;
+		const logH = sized.height > 1 ? sized.height : box.height;
+		if (applyBuffer(logW, logH, dpr)) notifyResize();
+	}
+
+	function scheduleFit() {
+		const win = doc.defaultView;
+		if (!win || fitScheduled) return;
+		fitScheduled = true;
+		win.requestAnimationFrame(() => {
+			fitScheduled = false;
+			fit();
+		});
 	}
 
 	function pointerFromEvent(e) {
 		const rect = canvas.getBoundingClientRect();
-		let x;
-		let y;
 		if (rect.width > 0 && rect.height > 0) {
-			x = ((e.clientX - rect.left) / rect.width) * canvas.width;
-			y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-		} else {
-			x = e.offsetX;
-			y = e.offsetY;
+			return {
+				x: ((e.clientX - rect.left) / rect.width) * logicalW,
+				y: ((e.clientY - rect.top) / rect.height) * logicalH,
+			};
 		}
-		return { x, y };
+		return { x: e.offsetX, y: e.offsetY };
 	}
 
 	function rememberPointer(e, down) {
@@ -127,11 +229,26 @@ export function createScene2dRuntime(doc = document) {
 		if (onFrame) onFrame();
 	}
 
+	function lockResolution(w, h) {
+		if (w == null || h == null) {
+			fixed = null;
+		} else {
+			const width = Math.floor(Number(w));
+			const height = Math.floor(Number(h));
+			fixed = Number.isFinite(width) && Number.isFinite(height) && width >= 1 && height >= 1
+				? { w: width, h: height }
+				: null;
+		}
+		applyViewClass();
+		fit();
+		return { width: logicalW, height: logicalH };
+	}
+
 	const api = {
 		canvas,
 		ctx,
-		get width() { return canvas.width; },
-		get height() { return canvas.height; },
+		get width() { return logicalW; },
+		get height() { return logicalH; },
 		state: {},
 		input: {
 			isDown(code) { return input.keys.has(code); },
@@ -142,26 +259,23 @@ export function createScene2dRuntime(doc = document) {
 		},
 		get view() { return view; },
 		get mode() { return playing; },
-		resize(w, h) {
-			const width = Math.max(1, Math.floor(Number(w) || BUFFER_W));
-			const height = Math.max(1, Math.floor(Number(h) || BUFFER_H));
-			if (canvas.width === width && canvas.height === height) return;
-			canvas.width = width;
-			canvas.height = height;
-			for (const fn of resizeFns) {
-				try { fn(width, height); } catch (err) { console.error(err); }
-			}
+		resize(w, h) { return lockResolution(w, h); },
+		setResolution(w, h) { return lockResolution(w, h); },
+		onResize(fn) {
+			if (typeof fn === 'function') resizeFns.add(fn);
+			return () => resizeFns.delete(fn);
 		},
-		onResize(fn) { if (typeof fn === 'function') resizeFns.add(fn); return () => resizeFns.delete(fn); },
 		onUpdate(fn) { if (typeof fn === 'function') updates.add(fn); return () => updates.delete(fn); },
 		setView(next) {
 			view = next === 'window' ? 'window' : 'flat';
 			applyViewClass();
+			fit();
 			return view;
 		},
 		setMode(next) {
 			playing = next === '2d' ? '2d' : '3d';
 			applyViewClass();
+			fit();
 			return playing;
 		},
 	};
@@ -169,22 +283,35 @@ export function createScene2dRuntime(doc = document) {
 	function resetContent() {
 		updates.clear();
 		resizeFns.clear();
+		fixed = null;
 		api.state = {};
 		input.keys.clear();
 		input.just.clear();
 		input.pointer.down = false;
+		applyViewClass();
 		if (ctx) {
-			ctx.setTransform(1, 0, 0, 1, 0, 0);
-			ctx.clearRect(0, 0, canvas.width, canvas.height);
+			ctx.setTransform(fittedDpr, 0, 0, fittedDpr, 0, 0);
+			ctx.clearRect(0, 0, logicalW, logicalH);
 		}
+		fit();
 	}
 
-	raf = doc.defaultView.requestAnimationFrame(frame);
+	const win = doc.defaultView;
+	win?.addEventListener('resize', scheduleFit);
+	win?.addEventListener('orientationchange', scheduleFit);
+	win?.visualViewport?.addEventListener('resize', scheduleFit);
+	if (typeof ResizeObserver === 'function') {
+		const observer = new ResizeObserver(() => scheduleFit());
+		observer.observe(root);
+	}
+
+	raf = win.requestAnimationFrame(frame);
 	applyViewClass();
+	fillCanvasBox();
 
 	return {
 		api, root, canvas, resetContent,
 		setOnFrame(fn) { onFrame = typeof fn === 'function' ? fn : null; },
-		stop() { doc.defaultView.cancelAnimationFrame(raf); },
+		stop() { win.cancelAnimationFrame(raf); },
 	};
 }

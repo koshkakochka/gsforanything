@@ -43,9 +43,10 @@ try {
 	await page.evaluate(() => window.gsSessionCode.add(`
 		const g = gs['2d'];
 		g.state.n = 1;
-		g.ctx.fillStyle = '#ff0000';
-		g.ctx.fillRect(0, 0, 30, 30);
-		g.onUpdate(() => { g.state.n += 1; });
+		const paint = () => { g.ctx.fillStyle = '#ff0000'; g.ctx.fillRect(0, 0, 30, 30); };
+		paint();
+		g.onResize(paint);
+		g.onUpdate(() => { g.state.n += 1; paint(); });
 	`));
 	await page.waitForFunction(() => window.gs2d.state.n > 3, { timeout: 3000 });
 	const pixel = await page.evaluate(() => {
@@ -60,14 +61,17 @@ try {
 		const c = document.getElementById('gs-2d-canvas');
 		const px = Array.from(c.getContext('2d').getImageData(4, 4, 1, 1).data);
 		const mesh = scene.getObjectByName('gs-2d-window');
+		const aspect = mesh ? mesh.scale.y / mesh.scale.x : 0;
 		return {
 			red: px[0] > 200,
 			visible: !!(mesh && mesh.visible),
 			flat: document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'),
 			n: window.gs2d.state.n,
+			aspect,
+			logical: window.gs2d.height / window.gs2d.width,
 		};
 	});
-	ok('windowed 2D keeps the canvas and shows the plane', windowed.red && windowed.visible && !windowed.flat && windowed.n > n1, JSON.stringify(windowed));
+	ok('windowed 2D keeps the canvas and shows the plane', windowed.red && windowed.visible && !windowed.flat && windowed.n > n1 && Math.abs(windowed.aspect - windowed.logical) < 0.02, JSON.stringify(windowed));
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
 	ok('back to flat without resetting the counter', await page.evaluate((start) => window.gs2d.state.n > start && document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'), windowed.n));
 
@@ -80,13 +84,16 @@ try {
 	const touch = await page.evaluate(() => {
 		const c = document.getElementById('gs-2d-canvas');
 		const r = c.getBoundingClientRect();
+		const expectedX = (r.width * 0.25 / r.width) * window.gs2d.width;
+		const expectedY = (r.height * 0.4 / r.height) * window.gs2d.height;
 		c.dispatchEvent(new PointerEvent('pointerdown', {
 			clientX: r.left + r.width * 0.25, clientY: r.top + r.height * 0.4,
 			pointerId: 3, pointerType: 'touch', bubbles: true, buttons: 1,
 		}));
-		return { x: window.gs2d.input.pointer.x, y: window.gs2d.input.pointer.y, down: window.gs2d.input.pointer.down };
+		const p = window.gs2d.input.pointer;
+		return { x: p.x, y: p.y, down: p.down, expectedX, expectedY, width: window.gs2d.width, height: window.gs2d.height };
 	});
-	ok('touch lands on canvas pixels', touch.down && touch.x > 250 && touch.x < 400 && touch.y > 200 && touch.y < 400, JSON.stringify(touch));
+	ok('touch lands on canvas pixels', touch.down && Math.abs(touch.x - touch.expectedX) < 2 && Math.abs(touch.y - touch.expectedY) < 2, JSON.stringify(touch));
 
 	await page.evaluate(() => window.gsSceneMode.setView('window'));
 	const aim = await page.evaluate(() => {
@@ -124,8 +131,9 @@ try {
 	});
 	await page.mouse.click(aim.click.x, aim.click.y);
 	const ray = await page.evaluate(() => ({ ...window.gs2d.input.pointer }));
-	const expectedX = aim.click.u * 1280;
-	const expectedY = (1 - aim.click.v) * 720;
+	const logical = await page.evaluate(() => ({ w: window.gs2d.width, h: window.gs2d.height }));
+	const expectedX = aim.click.u * logical.w;
+	const expectedY = (1 - aim.click.v) * logical.h;
 	ok('3D raycast click maps onto the 2D canvas', Math.abs(ray.x - expectedX) < 40 && Math.abs(ray.y - expectedY) < 40, JSON.stringify({ ray, expectedX, expectedY }));
 
 	await page.evaluate(() => {
@@ -146,6 +154,52 @@ try {
 		scene.add(box);
 	`));
 	ok('existing 3D scene code still adds a mesh', await page.evaluate(() => !!scene.getObjectByName('kept3d')));
+
+	await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+	await page.evaluate(() => {
+		window.gsSceneMode.setPreference('2d');
+		window.gsSceneMode.setView('flat');
+		window.gs2d.setResolution();
+	});
+	await page.waitForFunction(() => window.gs2d.height > window.gs2d.width && window.gs2d.width > 200 && window.gs2d.width < 500, { timeout: 3000 });
+	const portrait = await page.evaluate(() => {
+		const root = document.getElementById('gs-2d-root').getBoundingClientRect();
+		const canvas = document.getElementById('gs-2d-canvas').getBoundingClientRect();
+		const ctx = window.gs2d.ctx;
+		const t = ctx.getTransform();
+		const dpr = t.a;
+		ctx.fillStyle = '#00ff00';
+		ctx.fillRect(2, 2, 40, 40);
+		const side = Math.round(20 * dpr);
+		const img = ctx.getImageData(Math.round(12 * dpr), Math.round(12 * dpr), side, side);
+		let green = 0;
+		for (let i = 1; i < img.data.length; i += 4) if (img.data[i] > 200 && img.data[i - 1] < 40) green++;
+		return {
+			width: window.gs2d.width, height: window.gs2d.height,
+			bufW: window.gs2d.canvas.width, bufH: window.gs2d.canvas.height, dpr,
+			rootW: root.width, rootH: root.height, canvasW: canvas.width, canvasH: canvas.height,
+			green, samples: side * side,
+		};
+	});
+	ok('portrait canvas matches the screen without stretching', Math.abs(portrait.canvasW - portrait.rootW) < 2 && Math.abs(portrait.canvasH - portrait.rootH) < 2 && portrait.height > portrait.width, JSON.stringify(portrait));
+	ok('backing store uses css pixels times dpr', Math.abs(portrait.bufW / portrait.width - portrait.dpr) < 0.05 && Math.abs(portrait.bufH / portrait.height - portrait.dpr) < 0.05, JSON.stringify(portrait));
+	ok('a CSS square stays square', portrait.green === portrait.samples, JSON.stringify(portrait));
+	const letter = await page.evaluate(() => {
+		window.gs2d.setResolution(1280, 720);
+		const root = document.getElementById('gs-2d-root').getBoundingClientRect();
+		const canvas = document.getElementById('gs-2d-canvas').getBoundingClientRect();
+		return { rootW: root.width, rootH: root.height, canvasW: canvas.width, canvasH: canvas.height, w: window.gs2d.width, h: window.gs2d.height };
+	});
+	ok('setResolution letterboxes 1280x720', letter.w === 1280 && letter.h === 720 && Math.abs(letter.canvasW / letter.canvasH - 1280 / 720) < 0.03 && letter.canvasH < letter.rootH - 20, JSON.stringify(letter));
+	await page.evaluate(() => {
+		window.gs2d.setResolution();
+		window.__resized = null;
+		window.gs2d.onResize((w, h) => { window.__resized = { w, h }; });
+	});
+	await page.setViewport({ width: 420, height: 800, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+	await page.waitForFunction(() => window.__resized && window.__resized.h > window.__resized.w && Math.abs(window.__resized.w - window.gs2d.width) < 2, { timeout: 3000 });
+	ok('onResize reports the new css size', await page.evaluate(() => window.__resized.h > 700));
+
 	const realErrors = pageErrors.filter((e) => !/WebGL|swiftshader/i.test(e));
 	ok('no page errors', realErrors.length === 0, realErrors.slice(0, 4).join(' | '));
 } finally {

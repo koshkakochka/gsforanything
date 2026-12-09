@@ -33,11 +33,25 @@
 		   touch-action is intersected with ancestors, so `none` stays on #app and
 		   the canvas only — a none on html/body would also block chat scrolling.
 		   Mouse/desktop input is unaffected. */
-		/* Above the WebGL canvas (z-index auto) and below scene UI (980) and the chat (1000). */
-		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: #111; pointer-events: none; }
-		#gs-2d-root.gs-2d-flat { display: block; pointer-events: auto; width: 100%; height: 100%; min-width: 100vw; min-height: 100dvh; }
-		#gs-2d-root.gs-2d-flat canvas { width: 100%; height: 100%; display: block; touch-action: none; background: #111; }
+		/* Above the WebGL canvas (z-index auto) and below scene UI (980) and the chat (1000).
+		   Flat mode fills the visible viewport (100dvh) inside the safe area. The canvas
+		   box matches that size exactly; the bitmap is not stretched with object-fit. */
+		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: #111; pointer-events: none; box-sizing: border-box; }
+		#gs-2d-root.gs-2d-flat {
+			display: block;
+			pointer-events: auto;
+			top: env(safe-area-inset-top, 0px);
+			left: env(safe-area-inset-left, 0px);
+			right: auto;
+			bottom: auto;
+			width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+			height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+			min-width: 0;
+			min-height: 0;
+		}
+		#gs-2d-root.gs-2d-flat canvas { display: block; touch-action: none; background: #111; }
 		#gs-2d-root.gs-2d-window { display: block; position: fixed; left: 0; top: 0; width: 1280px; height: 720px; transform: translateX(-12000px); pointer-events: none; }
+		#gs-2d-root.gs-2d-window canvas { width: 100%; height: 100%; display: block; }
 		#app canvas {
 			display: block;
 			touch-action: none;
