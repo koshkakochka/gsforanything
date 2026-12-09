@@ -1027,6 +1027,10 @@ for (const [id, text, title] of [
 }
 const sceneViewStatus = document.createElement('span');
 sceneViewStatus.id = 'gs-scene-view-status';
+const modeHint = document.createElement('div');
+modeHint.id = 'gs-mode-hint';
+modeHint.hidden = true;
+document.body.appendChild(modeHint);
 sceneViewStatus.hidden = true;
 xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
 sceneViewToggle.after(sceneViewStatus);
@@ -6366,9 +6370,9 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 // Claude API Integration (via proxy server)
 // ============================================================================
 async function sendMessage(userMessage) {
-	try { applyPromptSceneMode(typeof userMessage === 'string' ? userMessage : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 	if (isLoading) return;
 	if (!userMessage.trim() && pendingAttachments.length === 0) return;
+	try { applyPromptSceneMode(typeof userMessage === 'string' ? userMessage : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 
 	// Fold attachments into this message, then clear the staging area - see
 	// buildUserContent() for how each attachment kind/backend is shaped.
@@ -7916,7 +7920,7 @@ if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist:
 
 try {
 	const savedPref = localStorage.getItem('gs.sceneModePreference');
-	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '3d') sceneModePreference = savedPref;
+	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') sceneModePreference = savedPref;
 	const savedView = localStorage.getItem('gs.scene2dView');
 	if (savedView === 'flat' || savedView === 'window') scene2dView = savedView;
 } catch { /* storage blocked */ }
@@ -8262,7 +8266,7 @@ function update25dCamera() {
 	if (scene2dLive && gs25dApi && !gs25dApi.userBuilt) {
 		gs25dApi.extrudeCanvas(scene2dRuntime.canvas, scene2dRuntime.api.width, scene2dRuntime.api.height);
 	}
-	if (gs25dApi && (gs25dApi.userBuilt || scene2dLive)) {
+	if (gs25dApi && (gs25dApi.userBuilt || gs25dApi.hasPieces() || scene2dLive)) {
 		hide25dBoard();
 		enter25dCamera();
 		gs25dApi.frame(camera);
@@ -8298,14 +8302,39 @@ function renderSceneViewToggle() {
 		: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
 		: sceneEnv.dim === '2d' ? '2d'
 		: '3d';
-	const hasCode = (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length > 0;
 	for (const b of root.querySelectorAll('button')) {
 		const id = b.dataset.sceneView;
 		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
-		const no2d = id === '2d' && sceneEnv.dim !== '2d' && !sceneVersionCache['2d'] && !scene2dLive;
-		const noHalf = id === '2.5d' && sceneEnv.dim === '3d' && !sceneVersionCache['2.5d'] && !hasCode;
-		b.disabled = no2d || noHalf;
+		b.disabled = false;
 	}
+	syncModeHint();
+}
+
+function sceneHasCode() {
+	return (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length > 0;
+}
+
+function syncModeHint() {
+	const hint = document.getElementById('gs-mode-hint');
+	if (!hint) return;
+	if (sceneHasCode() || sceneEnv.dim === '3d') {
+		hint.hidden = true;
+		return;
+	}
+	hint.hidden = false;
+	hint.textContent = sceneEnv.dim === '2d' ? 'Ask for a 2D game' : 'Ask for a 2.5D game';
+}
+
+function enterEmptyMode(id) {
+	sceneModePreference = id === '2d' || id === '2.5d' || id === '3d' ? id : '3d';
+	try { localStorage.setItem('gs.sceneModePreference', sceneModePreference); } catch { /* storage blocked */ }
+	sceneEnv.dim = sceneModePreference === 'auto' ? '3d' : sceneModePreference;
+	if (sceneEnv.dim === '2d') scene2dView = 'flat';
+	if (sceneEnv.dim === '2.5d') gs25dApi?.presentEmpty();
+	else gs25dApi?.clearPlaceholders();
+	applyScene2dPresentation();
+	syncModeHint();
+	renderSceneViewToggle();
 }
 
 function setSceneViewStatus(text) {
@@ -8445,9 +8474,9 @@ async function restoreSceneVersion(mode) {
 
 function rebuildPrompt(target) {
 	if (target === '2.5d') {
-		return 'Rebuild the current game as 2.5D with gs[\'2.5d\'] only (setSize, layer, raisedBox, raisedButton, raisedPanel, raisedText, token). Keep the same rules, layout and state. Every piece stays in place and becomes a raised object whose thickness follows its size. Put scenery on parallax layers. Do not pass a tiny depth and do not move the camera.';
+		return 'Rebuild the current game as 2.5D. The response must be a 2.5D scene: put the playable code in a vr-exec block that uses gs[\'2.5d\'] (setSize, layer, raisedBox, raisedButton, raisedPanel, raisedText, token). Keep the same rules, layout and state. Do not reply with prose only. Do not pass a tiny depth and do not move the camera.';
 	}
-	return 'Rebuild the current game as 2D. Keep the same rules and carry the existing state over where you can. Draw with gs[\'2d\'] on the full page. Lay out from gs[\'2d\'].width and height in CSS pixels, recompute in onResize, and stack the UI vertically on a portrait phone.';
+	return 'Rebuild the current game as 2D. The response must be a 2D scene: put the playable code in a vr-exec block that uses gs[\'2d\'] (canvas, ctx, width, height, onResize, onUpdate). Keep the same rules and state. Lay out from gs[\'2d\'].width and height. Do not reply with prose only and do not build a THREE scene.';
 }
 
 async function chooseScenePresentation(id) {
@@ -8478,22 +8507,35 @@ async function chooseScenePresentation(id) {
 		applyScene2dPresentation();
 		return;
 	}
-	if (id === '3d' && sceneEnv.dim === '3d') return;
-	if (id === '3d' && sceneEnv.dim === '2.5d') {
-		if (sceneVersionCache['3d']) {
-			cacheCurrentVersion();
-			await restoreSceneVersion('3d');
-		}
+	if (id === '3d' && sceneEnv.dim === '2.5d' && sceneVersionCache['3d']) {
+		cacheCurrentVersion();
+		sceneModePreference = '3d';
+		try { localStorage.setItem('gs.sceneModePreference', '3d'); } catch { /* storage blocked */ }
+		await restoreSceneVersion('3d');
 		return;
 	}
-	if ((id === '2d' || id === '2.5d') && sceneVersionCache[id]) {
+	if ((id === '2d' || id === '2.5d') && sceneVersionCache[id] && sceneEnv.dim !== id) {
 		cacheCurrentVersion();
+		sceneModePreference = id;
+		try { localStorage.setItem('gs.sceneModePreference', id); } catch { /* storage blocked */ }
 		await restoreSceneVersion(id);
 		return;
 	}
-	if (id === '2d' && sceneEnv.dim === '3d') return;
-	const live = (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length;
-	if (!live) return;
+	if (!sceneHasCode()) {
+		enterEmptyMode(id);
+		return;
+	}
+	if (id === '3d' && sceneEnv.dim === '3d') return;
+	if (id === '3d') {
+		sceneModePreference = '3d';
+		try { localStorage.setItem('gs.sceneModePreference', '3d'); } catch { /* storage blocked */ }
+		sceneEnv.dim = '3d';
+		gs25dApi?.clearPlaceholders();
+		applyScene2dPresentation();
+		return;
+	}
+	sceneModePreference = id;
+	try { localStorage.setItem('gs.sceneModePreference', id); } catch { /* storage blocked */ }
 	cacheCurrentVersion();
 	const token = ++sceneRebuildToken;
 	sceneRebuildArmed = token;
@@ -8532,6 +8574,10 @@ window.gsSceneMode = {
 	},
 };
 applyScene2dPresentation();
+if (!sceneHasCode() && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
+	if (sceneEnv.dim === '2.5d') gs25dApi?.presentEmpty();
+	syncModeHint();
+}
 
 // Canvas surfaces: a <canvas> shown on a plane in the 3D scene so 2D (p5 /
 // canvas) and raw-WebGL content is visible on desktop, phone and in a

@@ -36,12 +36,12 @@ try {
 	await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
 	await page.waitForFunction(() => window.gsSceneMode && window.gs2d && window.gsSessionCode, { timeout: 20000 });
 	ok('mode toggle defaults to Auto', await page.evaluate(() => window.gsSceneMode.preference() === 'auto' && window.gsSceneMode.playing() === '3d'));
-	ok('top bar shows 3D and disables 2D until there is a 2D scene', await page.evaluate(() => {
+	ok('top bar shows 3D and keeps 2D and 2.5D clickable', await page.evaluate(() => {
 		const bar = document.getElementById('gs-scene-view');
-		const two = bar.querySelector('[data-scene-view="2d"]');
+		const buttons = [...bar.querySelectorAll('button')];
 		const three = bar.querySelector('[data-scene-view="3d"]');
 		const r = bar.getBoundingClientRect();
-		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && two.disabled && three.getAttribute('aria-checked') === 'true';
+		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && buttons.every((b) => !b.disabled) && three.getAttribute('aria-checked') === 'true';
 	}));
 
 	await page.evaluate(() => window.gsSceneMode.setPreference('2d'));
@@ -135,7 +135,14 @@ try {
 	});
 	ok('touch lands on canvas pixels', touch.down && Math.abs(touch.x - touch.expectedX) < 2 && Math.abs(touch.y - touch.expectedY) < 2, JSON.stringify(touch));
 
-	await page.evaluate(() => window.gsSceneMode.setView('window'));
+	await page.evaluate(() => {
+		window.gsSceneMode.setView('window');
+		const mesh = scene.getObjectByName('gs-2d-window');
+		const at = mesh.getWorldPosition(new THREE.Vector3());
+		camera.position.set(at.x, at.y, at.z + 2.4);
+		camera.lookAt(at);
+		camera.updateProjectionMatrix();
+	});
 	const aim = await page.evaluate(() => {
 		const mesh = scene.getObjectByName('gs-2d-window');
 		camera.updateMatrixWorld(true);

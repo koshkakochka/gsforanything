@@ -220,7 +220,7 @@ export function createScene25d(THREE, scene, markSystem) {
 			id: opts.id, kind: opts.kind, group: g, body, top, shadow,
 			x: opts.x, y: opts.y, w: wPx, h: hPx, depthPx, depthM, elevate: opts.elevate || 0,
 			capsule: tall, geomW: wM, geomH: hM,
-			onTap: opts.onTap, fromCanvas: !!opts.fromCanvas, color: opts.color, label: opts.label,
+			onTap: opts.onTap, fromCanvas: !!opts.fromCanvas, placeholder: !!opts.placeholder, color: opts.color, label: opts.label,
 		};
 	}
 
@@ -252,7 +252,14 @@ export function createScene25d(THREE, scene, markSystem) {
 	}
 
 	function upsert(kind, opts) {
-		if (!opts.fromCanvas) userBuilt = true;
+		if (!opts.fromCanvas && !opts.placeholder) {
+			userBuilt = true;
+			for (const [pid, old] of [...pieces]) {
+				if (!old.placeholder) continue;
+				disposePiece(old);
+				pieces.delete(pid);
+			}
+		}
 		if (kind === 'layer') opts = clampLayer(opts);
 		const id = opts.id != null ? String(opts.id) : kind + ':' + pieces.size;
 		let piece = pieces.get(id);
@@ -432,6 +439,27 @@ export function createScene25d(THREE, scene, markSystem) {
 		// Scenery behind the play plane. distance is a fraction of the play
 		// area (0 close, 1 far) so the oblique camera shows parallax.
 		layer(opts = {}) { return upsert('layer', { distance: opts.distance == null ? 0.4 : opts.distance, label: '', ...opts }); },
+		hasPieces() { return pieces.size > 0; },
+		presentEmpty() {
+			if ([...pieces.values()].some((p) => !p.placeholder)) return;
+			this.setSize(960, 540);
+			const was = userBuilt;
+			upsert('layer', {
+				id: 'gs-empty-stage', x: 0, y: 0, w: 960, h: 540,
+				color: '#243044', distance: 0.08, placeholder: true,
+			});
+			const piece = pieces.get('gs-empty-stage');
+			if (piece) piece.placeholder = true;
+			userBuilt = was;
+		},
+		clearPlaceholders() {
+			for (const [pid, old] of [...pieces]) {
+				if (!old.placeholder) continue;
+				disposePiece(old);
+				pieces.delete(pid);
+			}
+			if (!pieces.size) group.visible = false;
+		},
 		raisedText(opts = {}) {
 			const text = String(opts.text || '');
 			const size = opts.size || 28;
