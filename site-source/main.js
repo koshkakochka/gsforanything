@@ -16,7 +16,7 @@ import * as GSMerge from './communityMerge.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
-import { SECURITY_REVIEW_PROMPT, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
+import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
@@ -3448,10 +3448,11 @@ async function reviewCommunityCode(codeBlocks, sceneId) {
 	}
 	const verdict = parseSecurityVerdict(text);
 	if (!verdict) {
-		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.' };
+		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.', model: getActiveModelDisplayName() };
 	}
-	if (!verdict.safe) return { safe: false, findings: verdict.findings, message: 'This community scene was blocked before it could run.' };
-	return { safe: true, findings: [], sceneId };
+	const findings = completeSnippets(verdict.findings, codeBlocks);
+	if (!verdict.safe) return { safe: false, findings, message: 'This community scene was blocked before it could run.', model: getActiveModelDisplayName() };
+	return { safe: true, findings: [], sceneId, model: getActiveModelDisplayName() };
 }
 
 async function loadSceneData(data, fallbackName, { key, source = 'file', extra = null } = {}) {
@@ -3475,7 +3476,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 		if (!review.safe) {
 			const choice = await showSecurityDialog({
 				title: 'Scene blocked',
-				intro: review.message || 'This community scene was blocked before it could run.',
+				intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
 				findings: review.findings,
 				report: true,
 			});
@@ -3825,7 +3826,7 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 			if (Array.isArray(data.findings) && data.findings.length) {
 				await showSecurityDialog({
 					title: 'Upload blocked',
-					intro: data.error || 'This scene was rejected by the security review.',
+					intro: `${data.error || 'This scene was rejected by the security review.'}${data.model ? ` Reviewed by ${data.model}.` : ''}`,
 					findings: data.findings,
 					report: false,
 				});

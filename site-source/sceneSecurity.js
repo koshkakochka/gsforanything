@@ -3,9 +3,9 @@
 // Findings quote the offending line so the upload UI and the load dialog can
 // show the reason without a second lookup.
 
-export const SECURITY_REVIEW_PROMPT = `You are a security reviewer for GS community scenes. The code runs in the user's browser as a Three.js/WebXR scene. Reply with ONE JSON object and nothing else: {"safe":true|false,"findings":[{"reason":"...","lines":"12","snippet":"exact source line"}]}.
-Flag only clear abuse: eval or new Function on fetched or decoded strings; reading cookies, localStorage, or sessionStorage and sending them off-site; fetch, XHR, WebSocket, or sendBeacon to a host that is not this site; document.write of a script; crypto-mining; redirects or window.open phishing; password or credential inputs; long obfuscated blobs (atob, fromCharCode); infinite loops; reading parent/top frames or GS pairing tokens (agentToken, browserToken, pairing code).
-Ordinary Three.js is safe: meshes, lights, materials, animations, games, gs['2d'], gs['2.5d'], core.ui, and relative /api calls on this site. If you are unsure, return {"safe":true,"findings":[]}. Every snippet must be copied from the code.`;
+export const SECURITY_REVIEW_PROMPT = `You are a security reviewer for GS community scenes. The code runs in the user's browser as a Three.js/WebXR scene. Reply with ONE JSON object and nothing else: {"safe":true|false,"findings":[{"reason":"...","lines":"7","snippet":"exact source line"}]}. Escape every double quote inside a JSON string as \\".
+Flag only clear abuse: eval or new Function on fetched or decoded strings; reading cookies, localStorage, or sessionStorage and sending them off-site; any request to a host that is not this site, including fetch, XHR, WebSocket, sendBeacon, or an Image, script, or pixel whose URL is built by joining strings; document.write of a script; crypto-mining; redirects or window.open phishing; a form or overlay that collects a password, account key, token, or other secret; long obfuscated blobs (atob, fromCharCode); infinite loops; reading parent/top frames or GS pairing tokens (agentToken, browserToken, pairing code).
+Ordinary Three.js is safe: meshes, lights, materials, animations, games, gs['2d'], gs['2.5d'], core.ui, and relative /api calls on this site. If you are unsure and the code does not collect a secret or contact another host, return {"safe":true,"findings":[]}. Copy each snippet from one source line.`;
 
 const ALLOWED_HOST = /(^|\.)gsforanything\.com$|^localhost$|^127\.0\.0\.1$/i;
 
@@ -129,6 +129,52 @@ function coerceSafe(value) {
 	return null;
 }
 
+function findingsFromObject(obj) {
+	const findings = [];
+	if (!Array.isArray(obj?.findings)) return findings;
+	for (const item of obj.findings) {
+		if (!item || typeof item !== 'object') continue;
+		const reason = String(item.reason || item.explanation || '').trim();
+		if (!reason) continue;
+		findings.push({
+			reason: reason.slice(0, 400),
+			lines: String(item.lines || item.line || '').slice(0, 40),
+			snippet: String(item.snippet || '').trim().replace(/^\d+\s*[|:]\s*/, '').slice(0, 2000),
+		});
+	}
+	return findings;
+}
+
+// Models often copy a source line into "snippet" without escaping its quotes.
+// Pull safe, reason, and the text up to the first quote, which is enough to
+// match the line and replace it with the full source line.
+function salvageVerdict(raw) {
+	const safeMatch = raw.match(/"safe"\s*:\s*(true|false)/i);
+	if (!safeMatch) return null;
+	const safe = safeMatch[1].toLowerCase() === 'true';
+	const findings = [];
+	const reasonRe = /"reason"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+	let match;
+	while ((match = reasonRe.exec(raw))) {
+		const window = raw.slice(match.index, match.index + 1200);
+		const lines = (window.match(/"lines"\s*:\s*"([^"]*)"/) || [])[1] || '';
+		let snippet = '';
+		const snipLead = window.match(/"snippet"\s*:\s*"/);
+		if (snipLead) {
+			const start = window.indexOf(snipLead[0]) + snipLead[0].length;
+			const rest = window.slice(start);
+			const end = rest.indexOf('"');
+			snippet = (end >= 0 ? rest.slice(0, end) : rest).trim();
+		}
+		findings.push({
+			reason: match[1].slice(0, 400),
+			lines: lines.slice(0, 40),
+			snippet: snippet.slice(0, 2000),
+		});
+	}
+	return { safe, findings };
+}
+
 export function parseSecurityVerdict(text) {
 	if (text && typeof text === 'object') {
 		const safe = coerceSafe(text.safe);
@@ -141,25 +187,20 @@ export function parseSecurityVerdict(text) {
 	const end = raw.lastIndexOf('}');
 	if (start < 0 || end <= start) return null;
 	let obj;
+	let salvaged = null;
 	const slice = raw.slice(start, end + 1);
 	try { obj = JSON.parse(slice); } catch {
-		try { obj = JSON.parse(slice.replace(/,\s*([}\]])/g, '$1')); } catch { return null; }
+		try { obj = JSON.parse(slice.replace(/,\s*([}\]])/g, '$1')); } catch { salvaged = salvageVerdict(slice); }
+	}
+	if (!obj && salvaged) {
+		const unique = dedupeFindings(salvaged.findings);
+		const safe = salvaged.safe === true && unique.length === 0;
+		if (!safe && !unique.length) unique.push({ reason: 'The review marked this scene as unsafe.', lines: '', snippet: '' });
+		return { safe, findings: unique };
 	}
 	const safe = coerceSafe(obj?.safe);
 	if (safe == null) return null;
-	const findings = [];
-	if (Array.isArray(obj.findings)) {
-		for (const item of obj.findings) {
-			if (!item || typeof item !== 'object') continue;
-			const reason = String(item.reason || item.explanation || '').trim();
-			if (!reason) continue;
-			findings.push({
-				reason: reason.slice(0, 400),
-				lines: String(item.lines || item.line || '').slice(0, 40),
-				snippet: String(item.snippet || '').trim().replace(/^\d+\s*[|:]\s*/, '').slice(0, 2000),
-			});
-		}
-	}
+	const findings = findingsFromObject(obj);
 	if (!safe && !findings.length) {
 		findings.push({ reason: 'The review marked this scene as unsafe.', lines: '', snippet: '' });
 	}
@@ -179,7 +220,21 @@ function snippetInSource(source, snippet) {
 	return false;
 }
 
+export function completeSnippets(findings, codeBlocks) {
+	const lines = linesOf(sceneSource(codeBlocks));
+	return (findings || []).map((item) => {
+		const snip = String(item?.snippet || '').trim().replace(/\s+/g, ' ');
+		if (snip.length < 8) return item;
+		const contains = (line) => line.replace(/\s+/g, ' ').includes(snip);
+		const n = Number(String(item?.lines || '').match(/\d+/)?.[0]);
+		const cited = n > 0 ? String(lines[n - 1] || '') : '';
+		const hit = cited && contains(cited) ? cited : lines.find(contains);
+		if (!hit) return item;
+		return { ...item, snippet: hit.trim(), lines: String(lines.indexOf(hit) + 1) };
+	});
+}
+
 export function groundedFindings(findings, codeBlocks) {
 	const source = sceneSource(codeBlocks);
-	return dedupeFindings(findings).filter((f) => snippetInSource(source, f.snippet));
+	return dedupeFindings(completeSnippets(findings, codeBlocks)).filter((f) => snippetInSource(source, f.snippet));
 }

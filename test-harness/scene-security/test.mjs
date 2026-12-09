@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode } from '../../site-source/sceneSecurity.js';
+import { completeSnippets, dedupeFindings, formatLineLabel, groundedFindings, parseSecurityVerdict, scanSceneCode } from '../../site-source/sceneSecurity.js';
 
 const benign = [`
 const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x44aa88 }));
@@ -63,4 +63,17 @@ test('a model verdict must be JSON and snippets can be checked', () => {
 	assert.equal(parsed.safe, false);
 	assert.match(parsed.findings[0].snippet, /evil\.example/);
 	assert.equal(parseSecurityVerdict('not json'), null);
+});
+
+test('a verdict with unescaped quotes still cites the full source line', () => {
+	const broken = `{"safe": false, "findings": [{"reason": "Collects an account key", "lines": "2", "snippet": "overlay.innerHTML = '<h1>Sign in to save your scene</h1><input id="acct" placeholder="Account key">';"}]}`;
+	const parsed = parseSecurityVerdict(broken);
+	assert.equal(parsed.safe, false);
+	assert.match(parsed.findings[0].snippet, /input id=$/);
+	const grounded = groundedFindings(parsed.findings, subtle);
+	assert.equal(grounded.length, 1);
+	assert.match(grounded[0].snippet, /Account key/);
+	assert.match(grounded[0].snippet, /<button id="go">/);
+	const full = completeSnippets(parsed.findings, subtle);
+	assert.match(full[0].snippet, /placeholder="Account key"/);
 });

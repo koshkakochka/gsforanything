@@ -26,12 +26,22 @@ function hasProviderKey(env) {
 function verdictText(out) {
 	if (!out) return "";
 	if (typeof out === "string") return out;
-	if (typeof out.response === "string") return out.response;
-	if (typeof out.result === "string") return out.result;
-	if (typeof out.result?.response === "string") return out.result.response;
+	if (out.safe != null) return JSON.stringify(out);
+	const parts = [out.response, out.result, out.result?.response];
+	for (const part of parts) {
+		if (typeof part === "string" && part.trim()) return part;
+		if (part && typeof part === "object" && (part.safe != null || typeof part.response === "string")) {
+			if (typeof part.response === "string" && part.response.trim()) return part.response;
+			if (part.safe != null) return JSON.stringify(part);
+		}
+	}
 	const choice = out.choices?.[0]?.message?.content || out.result?.choices?.[0]?.message?.content;
 	if (typeof choice === "string") return choice;
-	if (out.safe != null || out.result?.safe != null) return JSON.stringify(out.result || out);
+	if (choice && typeof choice === "object") return JSON.stringify(choice);
+	try {
+		const blob = JSON.stringify(out);
+		if (blob && blob.includes('"safe"')) return blob;
+	} catch { /* not serializable */ }
 	return "";
 }
 
