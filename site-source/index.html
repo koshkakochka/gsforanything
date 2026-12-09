@@ -798,6 +798,15 @@
 		#dchat-panel-meta .gs-dock-btn:hover { background: #4e5168; }
 		#dchat-panel-meta .gs-dock-btn[hidden] { display: none !important; }
 		#dchat-meta-note { font-size: 12px; color: var(--dchat-text-muted, rgba(255,255,255,0.72)); line-height: 1.45; }
+		/* One text node so a drag copies "Version X.Y · commit · date" together. */
+		#gs-version-build {
+			margin: 0;
+			font: 600 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+			color: #fff;
+			user-select: text;
+			-webkit-user-select: text;
+			cursor: text;
+		}
 		#dchat-model-gen { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
 		.dchat-model-gen-toggle, .dchat-model-gen-field { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 		.dchat-model-gen-field { flex-direction: column; align-items: stretch; }
@@ -3988,6 +3997,7 @@
 			<div id="dchat-meta">
 				<div class="dchat-section-label">Meta Settings</div>
 				<p id="dchat-meta-note">App version and headset options, moved here to keep the top of the window clear.</p>
+				<p id="gs-version-build">Version …</p>
 				<div id="dchat-meta-actions">
 					<button type="button" id="gs-version-btn" class="gs-dock-btn" title="Choose GS version" aria-haspopup="dialog" aria-controls="gs-version-modal">GS v…</button>
 					<button type="button" id="cardboard-btn" class="mobile-xr-btn gs-dock-btn" hidden>Cardboard VR</button>

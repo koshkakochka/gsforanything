@@ -7,6 +7,7 @@ import { createVrWindowManager, isHtmlTextField, VR_WINDOW_DISTANCE } from './vr
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
+	formatGsVersion,
 	loadVersionManifest,
 	mergeVersionList,
 	isCurrentVersionEntry
@@ -11255,6 +11256,8 @@ function initGsVersionPicker() {
 	prefix.textContent = 'GS ';
 	btn.append(prefix, `v${GS_VERSION}`);
 	btn.setAttribute('aria-label', `GS version ${GS_VERSION}. Choose version.`);
+	const buildLine = document.getElementById('gs-version-build');
+	if (buildLine) buildLine.textContent = formatGsVersion();
 
 	let versions = mergeVersionList(null);
 	let loading = false;
@@ -11308,7 +11311,9 @@ function initGsVersionPicker() {
 			label.textContent = entry.label || `GS ${entry.id}`;
 			const meta = document.createElement('span');
 			meta.className = 'gs-version-meta';
-			meta.textContent = [entry.date, current ? 'Current' : (entry.url ? 'Open' : entry.id)].filter(Boolean).join(' · ');
+			meta.textContent = current
+				? `${formatGsVersion()} · Current`
+				: [entry.date, entry.url ? 'Open' : entry.id].filter(Boolean).join(' · ');
 			row.appendChild(label);
 			row.appendChild(meta);
 			item.appendChild(row);

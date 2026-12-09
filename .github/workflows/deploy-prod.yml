@@ -1,0 +1,36 @@
+# Production Cloudflare Worker (`gs` / gsforanything.com).
+# There is no automatic deploy on every push besides this workflow: it runs
+# scripts/deploy-prod.sh --confirm, which still requires a clean main checkout.
+name: Deploy Cloudflare prod
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: gs-prod-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-prod:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Deploy gs and smoke-check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '427ce73a5d3f4bb5589f1cff8d9a13f9' }}
+        run: ./scripts/deploy-prod.sh --confirm
