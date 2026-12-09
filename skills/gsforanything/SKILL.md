@@ -9,9 +9,17 @@ GS (https://gsforanything.com) is a WebXR app. The person is in a browser or a h
 
 Cloud models and Ollama stay available in the Model menu. This skill does not use them. Do not ask for an Anthropic, OpenAI, or xAI key.
 
+When a user message starts with `GS_SECURITY_REVIEW`, that is a community-scene security check, not a request to change the scene. Reply with `gs_security_verdict` only (`safe`, and `findings` of `{reason, lines, snippet}`). Do not include `vr-exec`. If you do not answer, GS blocks the load.
+
+The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP). Dev is `https://dev.gsforanything.com/primaryMCP`. A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. `gs_pair` still needs the code from the GS window. Downloads and a short page are on that URL.
+
 ## Install
 
 The folder is `skills/gsforanything/` in the GS repo. Copy that folder (keep `SKILL.md` and `scripts/gs-agent.mjs` together).
+
+### One-command install
+
+From the repo root, `./skills/gsforanything/install.sh` (macOS / Linux) or `powershell -ExecutionPolicy Bypass -File .\skills\gsforanything\install.ps1` (Windows). From inside this folder, `./install.sh` or `.\install.ps1`. That copies the skill into Claude Code and Codex and registers the `gsforanything` MCP server. Details are in `skills/gsforanything/README.md`.
 
 ### Claude Code
 
@@ -101,6 +109,75 @@ scene.add(box);
 ````
 
 5. Read the scene again if you need to confirm what landed. Do not invent a second copy of an object that is already there; update it by `scene.getObjectByName`.
+
+## 2D or 3D
+
+`gs_scene` includes `sceneMode` (`2d` or `3d`) when the window has published it. Missing means 3D: keep writing THREE.js into `scene`.
+
+An explicit "2D", "2.5D" or "3D" wins over the Environment toggle (Auto / 2D / 2.5D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, tic tac toe, or UI tool; 2.5D for isometric or a side-scroller with 3D graphics; and 3D for a VR world or walkthrough. Anything else stays 3D. A vr-exec block that reads `gs['2d']` is shown on the full page even if the prompt decision was 3D.
+
+2.5D keeps 2D layout and gameplay, but every element is a raised 3D object. Use `gs['2.5d']`, not a flat canvas and not your own camera. `setSize(w, h)` is the play area in top-left pixels (y down). `raisedBox`, `raisedButton`, `raisedPanel`, `raisedText` and `token` build the pieces. Thickness follows the object: a long low piece is a slab about as deep as it is tall, a tall character is a shaded capsule, and a token is a disc with a rim. Do not pass a tiny `depth`. Scenery is two or three `layer` calls that stay inside the play area, with different `distance` values (0 close, 1 far) so the oblique view shows parallax without spilling past the frame. Shadows are soft contact shadows under each object. The camera is orthographic with depth sheared about 45° at about 0.6, so every object shows a darker side wall, plus a contact shadow. The helper insets each piece inside its cell by that shear (depth times shear, plus a margin) so a wall never covers a neighbor's face or its label. Tile the cells edge to edge and do not overlap their rectangles. Labels sit on that piece's top face, padded so the text fits, and draw above neighboring walls. The camera frames the whole sheared play area. A tap presses the piece down and hits it. Call `setSize` again on resize, including portrait. Do not set `camera.position` or add OrbitControls. In VR the pieces are a diorama.
+
+In 2D, use `gs['2d']` inside `vr-exec`. It is a full-page canvas (no WebXR camera):
+
+```vr-exec
+const g = gs['2d'];
+g.ctx.fillStyle = '#1b2838';
+g.ctx.fillRect(0, 0, g.width, g.height);
+g.state.x = 80;
+g.onUpdate((dt) => {
+  if (g.input.isDown('ArrowRight')) g.state.x += 240 * dt;
+  g.ctx.fillStyle = '#1b2838';
+  g.ctx.fillRect(0, 0, g.width, g.height);
+  g.ctx.fillStyle = '#e8c547';
+  g.ctx.fillRect(g.state.x, 400, 48, 48);
+});
+```
+
+`g.input` also has `justPressed(code)`, `pointer` (`x`, `y`, `down`), `pointers`, and `gamepad` (`connected`, `axes`, `buttons`). Flat page and the in-world panel are the same canvas; do not start a second one.
+
+Lay out from `g.width` and `g.height` (CSS pixels). Never hard-code 1280×720. Recompute in `g.onResize((w, h) => ...)`. On a portrait phone (height > width) stack the UI vertically. Keep squares square with `Math.min(w, h)`. Fonts are a fraction of the shorter side (at least about 14px) and tap targets are at least 44 CSS px. Pointer coordinates are those same CSS pixels. `g.setResolution(w, h)` locks a logical size and letterboxes it uniformly. For HTML overlays use flex, max-width, vw/dvh, aspect-ratio, and `env(safe-area-inset-*)`. In 3D, on resize set `camera.aspect` and `renderer.setSize(w, h, false)`.
+
+## Screen UI
+
+When they ask for a HUD, panel, buttons, toast, or RPG dialogue, use `core.ui` inside `vr-exec` (the same templates are on `gs.ui`). Do not append a `position:fixed` div to `document.body` or `#overlay-root`. The overlay sits above the 3D view and stays up when the chat window is minimized.
+
+- `core.ui.hud({ items: [{ id, label, value }] })` then `bar.set(id, value)`
+- `core.ui.panel({ title, buttons: [{ label, onClick }] })`
+- `core.ui.toast({ text })` / `core.ui.banner({ text })`
+- `core.ui.dialogue({ start, nodes }, { flags: gs.state, onChoice, onClose })` — nodes have `speaker`, optional `portrait` (initials or image URL) and `tag`, `text`, and `choices` (`label`, `next`, `set`, `close`). Call `dlg.open()` from an NPC click or a panel button.
+
+## Custom 3D assets
+
+When the person wants a unique mesh (a chest, a creature, a weapon), use `core.assets.generate3D` inside `vr-exec`. Pass `model` only if they name one. The editor's 3D asset generator toggle and model dropdown decide the provider. If that toggle is off, or the server has no key, the call returns a primitive (`fallback: true`); build the prop from Three.js primitives instead of calling it again.
+
+The scene is 1 unit = 1 meter in 3D, 2.5D, and VR. Pass `targetSize` (meters) and `axis` (`'height'`, `'width'`, `'depth'`, or `'max'`): a person is about 1.7 m tall, a chair about 0.9 m tall, a car about 4.5 m on its longest side. The helper scales the GLB to that size, sits its base on `position` (y 0 is the floor), and returns `{ mesh, dimensions: { width, height, depth }, scale }`. The same dimensions are on `mesh.userData.dimensions`. Space the next object with `dimensions.width` and `dimensions.depth`. Omit `targetSize` to guess from the name, or 1 m.
+
+```vr-exec
+const person = await core.assets.generate3D({
+  prompt: 'A standing person in a simple coat',
+  name: 'person',
+  targetSize: 1.7,
+  axis: 'height',
+  position: [0, 0, -2]
+});
+const chair = await core.assets.generate3D({
+  prompt: 'A wooden chair',
+  name: 'chair',
+  targetSize: 0.9,
+  axis: 'height',
+  position: [person.dimensions.width + 0.4, 0, -2]
+});
+```
+
+`gs_scene` includes `modelGen` (toggle, selected provider, selected model, and the model list the window published). `GET /api/agent` lists every generator's models. To start a job without writing vr-exec first:
+
+```bash
+node gs-agent.mjs generate-model --prompt "a wooden chair" --model P1-20260311 --target-size 0.9 --axis height --position 0,0,-2
+node gs-agent.mjs model-status mg_abc
+```
+
+MCP tools: `gs_generate_model` (`prompt`, optional `provider`, `model`, `image`, `position`, `scale`, `targetSize`, `axis`) and `gs_model_status` (`id`). `targetSize` (meters) and `axis` (`height`, `width`, `depth`, or `max`) are the real-world size. The vr-exec `core.assets.generate3D` call scales the GLB and returns `dimensions`. When `fallback` is true, do not call the generator again; build the prop from primitives. The same prompt, provider, and model are cached, so a later `core.assets.generate3D` reuses the GLB and still scales it to `targetSize`.
 
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 

@@ -13,6 +13,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const HOME = process.env.GS_AGENT_HOME || path.join(os.homedir(), ".gsforanything");
 const CONFIG_PATH = path.join(HOME, "agent-session.json");
@@ -111,6 +112,30 @@ async function cmdPair(args) {
 		warning: data.warning,
 		config: CONFIG_PATH,
 	};
+}
+
+async function cmdGenerateModel(args) {
+	const cfg = requireSession();
+	const prompt = args.prompt || args.text;
+	if (!prompt || prompt === true) fail("Usage: gs-agent.mjs generate-model --prompt \"a chest\" [--provider tripo] [--model P1-20260311] [--image URL] [--target-size 0.9] [--axis height] [--position 0,0,-2] [--scale 1]");
+	const body = { prompt: String(prompt) };
+	if (args.provider && args.provider !== true) body.provider = String(args.provider);
+	if (args.model && args.model !== true) body.model = String(args.model);
+	if (args.image && args.image !== true) body.image = String(args.image);
+	const rawSize = args["target-size"] && args["target-size"] !== true ? args["target-size"] : args.targetSize;
+	const targetSize = rawSize && rawSize !== true ? Number(rawSize) : null;
+	const axis = args.axis && args.axis !== true ? String(args.axis) : (targetSize ? "max" : null);
+	if (targetSize && Number.isFinite(targetSize)) body.opts = { ...(body.opts || {}), targetMeters: targetSize, sizeAxis: axis || "max", autoSize: true };
+	const data = await api("POST", `/api/agent/sessions/${cfg.sessionId}/model-gen`, { token: cfg.agentToken, baseUrl: cfg.baseUrl, body });
+	const position = typeof args.position === "string" ? args.position.split(",").map((n) => Number(n.trim())) : null;
+	return { ...data, position: position && position.length === 3 && position.every((n) => Number.isFinite(n)) ? position : null, scale: args.scale && args.scale !== true ? Number(args.scale) : null, targetSize: targetSize && Number.isFinite(targetSize) ? targetSize : null, axis };
+}
+
+async function cmdModelStatus(args) {
+	const cfg = requireSession();
+	const id = args.id || args._[1];
+	if (!id || id === true) fail("Usage: gs-agent.mjs model-status <taskId>");
+	return api("GET", `/api/agent/sessions/${cfg.sessionId}/model-gen/${encodeURIComponent(id)}`, { token: cfg.agentToken, baseUrl: cfg.baseUrl });
 }
 
 function requireSession() {
@@ -289,10 +314,13 @@ const TOOLS = [
 	{ name: "gs_prompts", description: "Fetch the GS scene-coding instructions (system prompt). Follow them when writing vr-exec code.", inputSchema: { type: "object", properties: { baseUrl: { type: "string" } } } },
 	{ name: "gs_transcript", description: "Read chat events after a cursor. Pass waitFor=user to block until the person in GS speaks. channel is scene (default, all events when omitted) or theme.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } } } },
 	{ name: "gs_wait", description: "Long-poll for new chat events. waitFor=user blocks until the person in GS speaks; waitFor=system waits for a code-error note. channel=theme waits on the Theme tab only. A scene event with loaded:true carries the Code-tab codeBlocks of a scene that was just loaded. Call again with the returned cursor when timedOut is true.", inputSchema: { type: "object", properties: { after: { type: "number" }, waitFor: { type: "string", description: "user, assistant, system, or any" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } } } },
-	{ name: "gs_reply", description: "Post an assistant reply. Scene channel (default): include ```vr-exec to change the 3D scene. Theme channel: include ```theme-json or ```theme-css so the Theme tab applies it. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
+	{ name: "gs_reply", description: "Post an assistant reply. Scene channel (default): include ```vr-exec to change the scene. Read sceneMode from gs_scene first: 3D (or missing) uses THREE; 2D uses gs['2d'] (canvas, ctx, onUpdate, input) and does not need WebXR. An explicit 2D or 3D in what they say wins; otherwise a platformer, puzzle, card game, tic tac toe, or UI tool is 2D, isometric or a side-scroller with 3D graphics is 2.5D (call gs['2.5d']: setSize, layer for parallax scenery, raisedBox, raisedButton, raisedPanel, raisedText and token; thickness follows each object so slabs, capsules and disc rims all show side walls under the shared oblique camera; same 2D layout, taps and fit, including portrait; the helper insets each piece by the shear so a wall never covers a neighbor's face or label; do not pass a tiny depth), and a VR world or walkthrough is 3D. A block that reads gs['2d'] is shown on the full page. Lay 2D out from gs['2d'].width/height (never hard-code 1280x720) and recompute in onResize, including portrait phones. Theme channel: include ```theme-json or ```theme-css so the Theme tab applies it. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
 	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
 	{ name: "gs_mirror", description: "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { userText: { type: "string" }, replyText: { type: "string" }, channel: { type: "string", description: "scene or theme" } } } },
-	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. Also returns object names, positions, a short chat tail, and the current Theme tab state when GS has published one.", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list).", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). Pass targetSize in meters and axis (height, width, depth, or max): a person is about 1.7 tall, a chair about 0.9 tall, a car about 4.5 on its longest side. The vr-exec core.assets.generate3D call scales the GLB to that size, grounds its base, and returns dimensions. When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position, scale, targetSize, and axis are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" }, targetSize: { type: "number", description: "Meters along axis" }, axis: { type: "string", description: "height, width, depth, or max" } }, required: ["prompt"] } },
+	{ name: "gs_model_status", description: "Read a 3D generation task started with gs_generate_model. status is queued, running, success, failed, or cancelled. On success, glbUrl is a GS URL that can be loaded in the scene.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+	{ name: "gs_security_verdict", description: "Answer a GS_SECURITY_REVIEW message about community scene code. safe is true only when the code is not malicious. findings is {reason, lines, snippet} for each problem. Reply with this tool only. Do not include vr-exec.", inputSchema: { type: "object", properties: { safe: { type: "boolean" }, findings: { type: "array", items: { type: "object", properties: { reason: { type: "string" }, lines: { type: "string" }, snippet: { type: "string" } } } } }, required: ["safe"] } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -305,6 +333,12 @@ async function callTool(name, args = {}) {
 	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", _: ["send"] }, args.role || "user");
 	if (name === "gs_mirror") return cmdMirror({ "user-text": args.userText || "", "reply-text": args.replyText || "", channel: args.channel || "" });
 	if (name === "gs_scene") return cmdScene();
+	if (name === "gs_generate_model") return cmdGenerateModel(args);
+	if (name === "gs_model_status") return cmdModelStatus({ id: args.id });
+	if (name === "gs_security_verdict") {
+		const verdict = { safe: args.safe === true, findings: Array.isArray(args.findings) ? args.findings : [] };
+		return cmdSend({ text: JSON.stringify(verdict), _: ["reply"] }, "assistant");
+	}
 	if (name === "gs_disconnect") return cmdDisconnect();
 	throw new Error(`Unknown tool ${name}`);
 }
@@ -413,6 +447,8 @@ async function main() {
   send --text "..." [--role user] [--channel scene|theme]
   mirror [--user-text "..."] [--reply-text "..."] [--channel scene|theme]
   scene
+  generate-model --prompt "..." [--provider tripo] [--model P1-20260311] [--image URL] [--target-size 0.9] [--axis height] [--position 0,0,-2] [--scale 1]
+  model-status <taskId>
   stream
   disconnect
   mcp
@@ -435,6 +471,8 @@ Local self-signed HTTPS: add --insecure
 		send: () => cmdSend(args, args.role || "user"),
 		mirror: () => cmdMirror(args),
 		scene: () => cmdScene(),
+		"generate-model": () => cmdGenerateModel(args),
+		"model-status": () => cmdModelStatus(args),
 		stream: () => cmdStream(),
 		disconnect: () => cmdDisconnect(),
 	};
@@ -443,4 +481,12 @@ Local self-signed HTTPS: add --insecure
 	if (cmd !== "stream") process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 }
 
-main().catch((err) => fail(err.message));
+function isDirectRun() {
+	const entry = process.argv[1];
+	if (!entry) return false;
+	return import.meta.url === pathToFileURL(path.resolve(entry)).href;
+}
+
+if (isDirectRun()) main().catch((err) => fail(err.message));
+
+export { TOOLS };

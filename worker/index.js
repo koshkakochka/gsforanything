@@ -1,19 +1,26 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
-import { listThumbFields, parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
+import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
+import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
+import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
+import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
+import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
+import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
 
 // Used only when the AgentHub Durable Object binding is missing (local
 // experiments, or a deploy that has not picked up the migration yet).
 const memoryAgentHub = createAgentHub({ storeLabel: "memory" });
+const memoryMcpSessions = memoryMcpStore();
+const memoryMcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 
 const descriptionPatchLimit = createRateLimiter();
 
@@ -21,8 +28,8 @@ const descriptionPatchLimit = createRateLimiter();
 // binding from site-source/server.js are intentionally not included: Workers
 // terminates TLS and does not listen on a port.
 // Static client files are Workers static assets (ASSETS). This module only
-// handles /api/* plus the /s/:id and /e/:id share routes (and redirects the
-// retired /embed/:id route to /s/:id).
+// handles /api/*, /primaryMCP (hosted MCP), the /s/:id and /e/:id share
+// routes, and redirects the retired /embed/:id route to /s/:id.
 
 const LLM_BACKEND_DEFAULT = "openai-sol";
 const OPENAI_MODEL_DEFAULT = "gpt-6-astra";
@@ -257,6 +264,28 @@ async function readIndex(env, key) {
   return (await kvGetJson(env, key)) || [];
 }
 
+// Keep the last few replaced copies beside the record (not inside it, so a
+// GET stays one scene). Thumbnail bytes are small enough to copy; creation
+// context and HDRI files are not.
+async function archiveCommunityVersion(env, id, record) {
+  const snap = previousVersionSnapshot(record);
+  if (snap.hasThumbnail) {
+    const { value, metadata } = await env.SCENES.getWithMetadata(thumbKey(id), "arrayBuffer");
+    if (value) {
+      const key = previousThumbKey(id, snap.version);
+      await env.SCENES.put(key, value, { metadata: metadata || { contentType: "image/jpeg" } });
+      snap.thumbKey = key;
+    } else snap.hasThumbnail = false;
+  }
+  let raw = [];
+  try { raw = (await kvGetJson(env, previousVersionsKey(id))) || []; } catch { raw = []; }
+  const { history, dropped } = pushPreviousVersion(raw, snap);
+  await env.SCENES.put(previousVersionsKey(id), JSON.stringify(history));
+  for (const old of dropped) {
+    if (old && old.thumbKey) await env.SCENES.delete(old.thumbKey);
+  }
+}
+
 function listItemTimestamps(meta) {
   const updatedAt = meta.updatedAt || meta.uploadedAt || null;
   const createdAt = meta.createdAt || createdAtGuessFromId(meta.id) || updatedAt;
@@ -321,13 +350,27 @@ async function handleApi(request, env) {
     // not depend on that object to describe scene and theme channels.
     if (method === "GET" && path === "/api/agent") {
       const storeLabel = env.AGENT_HUB ? "durable-object" : "memory";
-      return workerAgentResponse({ storeLabel }, request, { ephemeral: !env.AGENT_HUB });
+      return workerAgentResponse({ storeLabel }, request, { ephemeral: !env.AGENT_HUB, env });
     }
     if (env.AGENT_HUB) {
       const id = env.AGENT_HUB.idFromName("gs-agent-hub");
       return env.AGENT_HUB.get(id).fetch(request);
     }
-    return workerAgentResponse(memoryAgentHub, request, { ephemeral: true });
+    return workerAgentResponse(memoryAgentHub, request, { ephemeral: true, env });
+  }
+
+  if (path === "/api/model-gen" || path.startsWith("/api/model-gen/")) {
+    const body = method === "POST" ? await readJsonBody(request) : {};
+    if (method === "POST" && body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleModelGenRequest({
+      method,
+      path,
+      body,
+      origin: requestOrigin(request),
+      env,
+    });
+    if (result.bytes) return new Response(result.bytes, { status: result.status, headers: result.headers });
+    return json(result.json, result.status);
   }
 
   if (method === "GET" && path === "/api/backends") {
@@ -497,6 +540,7 @@ async function handleApi(request, env) {
   // declared environmentHdri.kind 'file'; stored as raw bytes under its own
   // KV key (KV values max 25 MiB; HDRI_FILE_MAX_BYTES is 20 MB).
   const sceneHdriMatch = path.match(/^\/api\/community-scenes\/([^/]+)\/hdri$/);
+  const sceneReportMatch = path.match(/^\/api\/community-scenes\/([^/]+)\/report$/);
   if (sceneHdriMatch && (method === "GET" || method === "HEAD")) {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -536,6 +580,45 @@ async function handleApi(request, env) {
     return json({ ok: true, size: body.byteLength, url: hdri.url });
   }
 
+  if (sceneReportMatch && method === "POST") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const sceneId = decodeURIComponent(sceneReportMatch[1]);
+    if (!SCENE_ID_RE.test(sceneId)) return json({ error: "Scene not found" }, 404);
+    const record = await kvGetJson(env, `cs:${sceneId}`);
+    if (!record) return json({ error: "Scene not found" }, 404);
+    const body = await readJsonBody(request);
+    if (body == null || !Array.isArray(body.findings) || !body.findings.length) {
+      return json({ error: "findings are required" }, 400);
+    }
+    const incident = {
+      id: `inc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      sceneId,
+      findings: body.findings.slice(0, 20).map((f) => ({
+        reason: String(f?.reason || "").slice(0, 400),
+        lines: String(f?.lines || "").slice(0, 40),
+        snippet: String(f?.snippet || "").slice(0, 240),
+      })),
+      reporter: uploadClientIp(request),
+      createdAt: new Date().toISOString(),
+    };
+    if (env.AGENT_HUB) {
+      const stub = env.AGENT_HUB.get(env.AGENT_HUB.idFromName("gs-agent-hub"));
+      const saved = await stub.fetch(new Request(new URL("/api/community-reports", request.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(incident),
+      }));
+      if (!saved.ok) return json({ error: "Could not verify this scene. Try again." }, 503);
+    } else {
+      await env.SCENES.put(`incident:${incident.id}`, JSON.stringify(incident));
+    }
+    record.reviewStatus = "reported";
+    record.reportedAt = incident.createdAt;
+    await env.SCENES.put(`cs:${sceneId}`, JSON.stringify(record));
+    return json({ ok: true, id: incident.id, reviewStatus: "reported" });
+  }
+
   if (path === "/api/community-scenes" && method === "POST") {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -543,6 +626,9 @@ async function handleApi(request, env) {
     if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
+    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), callLLM);
+    if (review && !review.pass) return json(review.body, review.status);
+    const securityModel = review?.model || "pre-scan";
     const id = newSceneId();
     const name = sanitizeSceneName(sceneData.name);
     const now = new Date().toISOString();
@@ -576,9 +662,10 @@ async function handleApi(request, env) {
       await env.SCENES.put(contextKey(id), ctxEncoded);
       record.creationContext = contextStub(creationContext, id, { key: contextKey(id), size: ctxEncoded.length });
     }
+    record.version = 1;
     const encoded = JSON.stringify(record);
     await env.SCENES.put(`cs:${id}`, encoded);
-    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record) };
+    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, version: 1, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record) };
     const index = await readIndex(env, "cs-index");
     index.unshift(meta);
     await env.SCENES.put("cs-index", JSON.stringify(index));
@@ -590,6 +677,7 @@ async function handleApi(request, env) {
       allowExport,
       // Returned once; the uploader's browser keeps it to prove ownership.
       ownerKey,
+      securityModel,
       ...sceneUrls(request, id),
     });
   }
@@ -608,8 +696,9 @@ async function handleApi(request, env) {
       allowExport: exportAllowed(s),
       description: descriptionForList(s.description),
       ...genreListFields(s),
-      ...listThumbFields(s.id, s.hasThumbnail),
+      ...versionedThumbFields(s.id, s.hasThumbnail, s.version),
       ...listItemTimestamps(s),
+      version: uploadVersionOf(s),
       ...sceneUrls(request, s.id),
     }));
     return json({ scenes });
@@ -624,12 +713,111 @@ async function handleApi(request, env) {
     if (!record) return json({ error: "Scene not found" }, 404);
     const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
     const pub = publicSceneRecord(record, { isOwner });
+    pub.version = uploadVersionOf(record);
     const thumb = publicThumbnailField({ ...record, ...pub, id });
     if (thumb) pub.thumbnail = thumb;
     else delete pub.thumbnail;
     if (pub.description == null) pub.description = descriptionForList(record.description);
     Object.assign(pub, genreListFields(record));
-    return json({ ...pub, ...listThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb), ...sceneUrls(request, id) });
+    const hasThumb = !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb;
+    return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version), ...sceneUrls(request, id) });
+  }
+
+  // Replace the scene content of an existing upload. Same id and share link.
+  // Only the original uploader (x-gs-owner-key) may do this.
+  if (sceneIdMatch && method === "PUT") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const id = decodeURIComponent(sceneIdMatch[1]);
+    if (!SCENE_ID_RE.test(id)) return json({ error: "Scene not found" }, 404);
+    const body = await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    if (!body.codeBlocks || !Array.isArray(body.codeBlocks)) {
+      return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
+    }
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), callLLM);
+    if (review && !review.pass) return json(review.body, review.status);
+    const record = await kvGetJson(env, `cs:${id}`);
+    if (!record) return json({ error: "Scene not found" }, 404);
+    const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
+    if (!isOwner) return json({ error: "Only the scene's creator can update it" }, 403);
+    const split = splitCommunityUpdate(body);
+    if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
+      return json({ error: "Description is too large" }, 413);
+    }
+    let tagged = null;
+    if (split.hasGenre) {
+      const genreIn = split.genreRaw != null ? split.genreRaw : record.genre;
+      const subIn = split.subGenreRaw != null ? split.subGenreRaw : record.subGenre;
+      if (!String(genreIn || "").trim()) tagged = { genre: "", subGenre: "" };
+      else {
+        tagged = sanitizeGenre({ genre: genreIn, subGenre: subIn });
+        if (tagged.error) return json({ error: tagged.error }, 400);
+      }
+    }
+    let ctxEncoded = null;
+    if (split.hasContext) {
+      if (!validCreationContext(split.creationContext)) return json({ error: "Invalid creationContext" }, 400);
+      ctxEncoded = JSON.stringify(split.creationContext);
+      if (ctxEncoded.length > CONTEXT_MAX_CHARS) return json({ error: "Creation context is too large" }, 413);
+    }
+    const parsedThumb = parseThumbnailPayload(split.thumbRaw);
+    const newThumb = parsedThumb && parsedThumb.bytes ? parsedThumb : null;
+    await archiveCommunityVersion(env, id, record);
+    const now = new Date().toISOString();
+    const version = uploadVersionOf(record) + 1;
+    const name = sanitizeSceneName(split.hasName ? body.name : record.name);
+    const allowExport = split.hasAllowExport ? allowExportFromBody(split.allowExportRaw) : record.allowExport !== false;
+    const next = {
+      ...split.cleanFields,
+      id,
+      name,
+      createdAt: record.createdAt || createdAtGuessFromId(id) || record.updatedAt || now,
+      updatedAt: now,
+      version,
+      allowExport,
+      ownerKeyHash: record.ownerKeyHash,
+    };
+    delete next.thumbnail;
+    delete next.environmentHdri;
+    delete next.creationContext;
+    const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === "string" ? record.description : "");
+    if (description) next.description = description;
+    if (tagged) applyGenreToRecord(next, tagged);
+    else applyGenreToRecord(next, { genre: record.genre || "", subGenre: record.subGenre || "" });
+    const hdriPlan = nextEnvironmentHdri(record, split, id);
+    if (hdriPlan.bytes === "clear") await env.SCENES.delete(hdriKey(id));
+    if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+    let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === "separate");
+    if (newThumb) {
+      await env.SCENES.put(thumbKey(id), newThumb.bytes, { metadata: { contentType: newThumb.contentType, size: newThumb.bytes.byteLength } });
+      next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+      hasThumbnail = true;
+    } else if (hasThumbnail) {
+      next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+    }
+    if (ctxEncoded != null) {
+      await env.SCENES.put(contextKey(id), ctxEncoded);
+      next.creationContext = contextStub(split.creationContext, id, { key: contextKey(id), size: ctxEncoded.length });
+    } else if (record.creationContext) next.creationContext = record.creationContext;
+    const encoded = JSON.stringify(next);
+    await env.SCENES.put(`cs:${id}`, encoded);
+    const meta = { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(next) };
+    const index = await readIndex(env, "cs-index");
+    const replaced = index.some((s) => s.id === id);
+    const nextIndex = replaced ? index.map((s) => s.id === id ? { ...s, ...meta } : s) : [meta, ...index];
+    await env.SCENES.put("cs-index", JSON.stringify(nextIndex));
+    return json({
+      ok: true,
+      url: `${requestOrigin(request)}/api/community-scenes/${id}`,
+      pathname: meta.pathname,
+      scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: meta.size, allowExport, description: description || "", ...genreListFields(next), ...versionedThumbFields(id, hasThumbnail, version) },
+      allowExport,
+      version,
+      description: description || "",
+      ...genreListFields(next),
+      ...sceneUrls(request, id),
+    });
   }
 
   if (sceneIdMatch && method === "PATCH") {
@@ -680,14 +868,14 @@ async function handleApi(request, env) {
     await env.SCENES.put(`cs:${id}`, encoded);
     const allowExport = exportAllowed(record);
     const index = await readIndex(env, "cs-index");
-    const next = index.map((s) => s.id === id ? { ...s, name, allowExport, updatedAt: record.updatedAt, uploadedAt: record.updatedAt, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, description: descriptionForList(record.description), ...genreListFields(record), hasThumbnail: !!(s.hasThumbnail || (record.thumbnail && record.thumbnail.stored === "separate")) } : s);
+    const next = index.map((s) => s.id === id ? { ...s, name, allowExport, updatedAt: record.updatedAt, uploadedAt: record.updatedAt, version: uploadVersionOf(record), size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, description: descriptionForList(record.description), ...genreListFields(record), hasThumbnail: !!(s.hasThumbnail || (record.thumbnail && record.thumbnail.stored === "separate")) } : s);
     await env.SCENES.put("cs-index", JSON.stringify(next));
     const meta = next.find((s) => s.id === id) || { pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, size: encoded.length };
     return json({
       ok: true,
       url: `${requestOrigin(request)}/api/community-scenes/${id}`,
       pathname: meta.pathname,
-      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...listThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate")) },
+      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...versionedThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate"), record.version) },
       allowExport,
       description: descriptionForList(record.description),
       ...genreListFields(record),
@@ -808,10 +996,63 @@ async function serveShareRoute(request, env, kind, rawId) {
   return res;
 }
 
+async function routePrimaryMcp(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
+  const accept = request.headers.get("accept") || "";
+  const sse = method === "GET" && path === "/primaryMCP" && /text\/event-stream/i.test(accept) && !/text\/html/i.test(accept);
+  const needsHub = method === "POST" || method === "DELETE" || sse;
+  if (needsHub && env.AGENT_HUB) {
+    const id = env.AGENT_HUB.idFromName("gs-agent-hub");
+    return env.AGENT_HUB.get(id).fetch(request);
+  }
+  const headers = {};
+  request.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+  let body;
+  let rawLength = 0;
+  if (request.method === "POST") {
+    const text = await request.text();
+    rawLength = text.length;
+    try { body = text ? JSON.parse(text) : undefined; } catch { body = undefined; }
+  }
+  return mcpToWorkerResponse(await handlePrimaryMcp({
+    method: request.method,
+    path: url.pathname,
+    headers,
+    body,
+    rawLength,
+    origin: url.origin,
+    hub: memoryAgentHub,
+    store: memoryMcpSessions,
+    allow: memoryMcpLimit,
+    env,
+    prompts: async () => ({
+      systemPrompt: MCP_SYSTEM_PROMPT,
+      fixCodePrompt: MCP_FIX_PROMPT,
+      themePrompt: MCP_THEME_PROMPT,
+      chatPromptRequired: MCP_CHAT_REQUIRED,
+      maxCustomPromptChars: MCP_MAX_PROMPT,
+    }),
+    readFile: async (name) => {
+      if (!env.ASSETS || name.includes("/") || name.includes("..")) return null;
+      const assetUrl = new URL(request.url);
+      assetUrl.pathname = `/primaryMCP/files/${name}`;
+      assetUrl.search = "";
+      const res = await env.ASSETS.fetch(new Request(assetUrl, { method: "GET" }));
+      if (!res.ok) return null;
+      return new Uint8Array(await res.arrayBuffer());
+    },
+  }));
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/primaryMCP" || path.startsWith("/primaryMCP/")) {
+      return routePrimaryMcp(request, env);
+    }
     if (path === "/api" || path.startsWith("/api/")) {
       return handleApi(request, env);
     }

@@ -60,6 +60,7 @@ gs_prepare_worker_assets() {
   # Rebuild worker/public from site-source and regenerate prompts.js.
   # Must be run from anywhere; paths are absolute via GS_ROOT.
   (cd "$GS_ROOT/worker" && ./sync-public.sh && node gen-prompts.mjs)
+  node "$GS_ROOT/scripts/stamp-version.mjs"
 }
 
 gs_host_ok() {

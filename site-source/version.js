@@ -4,7 +4,22 @@
  * See DEPLOY.md.
  */
 
-export const GS_VERSION = '1.03';
+export const GS_VERSION = '1.04';
+
+/**
+ * Build identity for this published copy. `scripts/stamp-version.mjs` rewrites
+ * commit and date during each deploy, so dev and prod show the build that
+ * was actually shipped. The version number stays GS_VERSION.
+ */
+export const GS_BUILD = { commit: 'unstamped', date: '2026-12-09' };
+
+/** One string for the Meta Settings line: "Version 1.04 · abc1234 · 2026-12-09". */
+export function formatGsVersion(build = GS_BUILD) {
+	const parts = [`Version ${GS_VERSION}`];
+	if (build && build.commit && build.commit !== 'unstamped') parts.push(String(build.commit));
+	if (build && build.date) parts.push(String(build.date));
+	return parts.join(' · ');
+}
 
 /** @typedef {{ id: string, label?: string, url?: string|null, date?: string, changes?: string[] }} GsVersionEntry */
 

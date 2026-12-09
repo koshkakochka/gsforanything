@@ -56,6 +56,10 @@ if ! git -C "$GS_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 1
 fi
 branch="$(git -C "$GS_ROOT" rev-parse --abbrev-ref HEAD)"
+# actions/checkout leaves a detached HEAD. A push to main still is main.
+if [[ "$branch" == "HEAD" && "${GITHUB_REF:-}" == "refs/heads/main" ]]; then
+  branch="main"
+fi
 if [[ "$branch" != "main" ]]; then
   echo "error: production deploys must be made from 'main' (currently on '$branch')" >&2
   exit 1

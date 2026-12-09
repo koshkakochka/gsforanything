@@ -522,12 +522,14 @@ function writePublishPref(pref) {
  * In a headset (no DOM dialog visible) the saved choice is used and a note
  * is added to the chat saying what was shared.
  */
-export async function preparePublish(sceneData) {
+export async function preparePublish(sceneData, options = {}) {
 	const secretsInCode = findSecrets(sceneData.codeBlocks || []);
 	const pref = readPublishPref();
+	const updateTarget = options && options.updateTarget && options.updateTarget.id ? options.updateTarget : null;
+	const updateOnly = !!(options && options.updateOnly && updateTarget);
 	// Always open the dialog so the user can name the scene (desktop, phone,
 	// and in the VR menu). A session with no chat still gets the name field.
-	return new Promise((resolve) => openPublishDialog(sceneData, pref, secretsInCode, resolve));
+	return new Promise((resolve) => openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarget, updateOnly }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,7 +1049,7 @@ export function openViewer(contextKey = null, { payload: forcedPayload = null, t
 	return viewerEl;
 }
 
-function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
+function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarget = null, updateOnly = false } = {}) {
 	const hasContext = hasSessionContent();
 	let packed = null;
 	let busy = false;
@@ -1079,13 +1081,22 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
 		publishMode = null;
 		resolve(result);
 	};
-	const submit = async () => {
+	const submit = async (mode) => {
 		if (busy || done) return;
 		sceneData.name = sanitizeSceneName(nameInput.value, DEFAULT_UPLOAD_NAME);
 		const tagged = genrePicker.getValue();
 		if (tagged.error) return; // genre chosen but no valid sub-genre yet
 		sceneData.genre = tagged.genre;
 		sceneData.subGenre = tagged.subGenre;
+		if (mode === 'update' && updateTarget) {
+			sceneData.communityUpdateId = updateTarget.id;
+			sceneData.communityUpdateName = updateTarget.name || sceneData.name;
+			sceneData.communityUpdateVersion = updateTarget.version || 1;
+		} else {
+			delete sceneData.communityUpdateId;
+			delete sceneData.communityUpdateName;
+			delete sceneData.communityUpdateVersion;
+		}
 		if (hasContext) {
 			writePublishPref({ include: include.checked, files: includeFiles.checked });
 			if (include.checked) {
@@ -1101,8 +1112,9 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
 		}
 		finish(sceneData);
 	};
+	const defaultMode = updateOnly ? 'update' : 'new';
 	nameInput.addEventListener('keydown', (e) => {
-		if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
+		if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(defaultMode); }
 	});
 	const refresh = async () => {
 		if (!hasContext) return;
@@ -1143,7 +1155,10 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
 	// Community tab header. Same id / default / effect; now it lives on this
 	// shared card so it is also visible and toggleable in the XR pane.
 	const allowExportBox = el('input', { type: 'checkbox', id: 'dchat-upload-allow-export' });
-	allowExportBox.checked = publishHooks.getAllowExport?.() !== false;
+	allowExportBox.checked = updateTarget && updateTarget.allowExport != null
+		? updateTarget.allowExport !== false
+		: publishHooks.getAllowExport?.() !== false;
+	if (updateTarget && updateTarget.allowExport != null) publishHooks.setAllowExport?.(allowExportBox.checked);
 	allowExportBox.addEventListener('change', () => publishHooks.setAllowExport?.(allowExportBox.checked));
 	const allowExportField = el('label', {
 		class: 'gs-ctx-check gs-ctx-allow-export dchat-upload-allow-export',
@@ -1151,7 +1166,10 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
 		title: 'Unchecked: people can view the scene but not download it as a 3D model or save its code'
 	}, allowExportBox, el('span', {}, 'Allow others to export uploads'));
 	const genreField = el('div', { class: 'gs-ctx-genre', id: 'gs-ctx-publish-genre-wrap' });
-	const genrePicker = mountGenrePicker(genreField, { idPrefix: 'gs-ctx-publish', allowUncategorized: true, value: { genre: sceneData.genre, subGenre: sceneData.subGenre } });
+	const genreValue = updateTarget
+		? { genre: updateTarget.genre || '', subGenre: updateTarget.subGenre || '' }
+		: { genre: sceneData.genre, subGenre: sceneData.subGenre };
+	const genrePicker = mountGenrePicker(genreField, { idPrefix: 'gs-ctx-publish', allowUncategorized: true, value: genreValue });
 	const contextBits = hasContext ? [
 		el('label', { class: 'gs-ctx-check' }, include, el('span', {}, el('strong', {}, 'Include creation context'), ' — the chat log and info log (settings, code edits)')),
 		el('label', { class: 'gs-ctx-check', style: 'margin-left:24px' }, includeFiles, el('span', {}, 'Include the contents of attached files (otherwise only their names and sizes)')),
@@ -1164,7 +1182,15 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
 		: 'Community scenes are public: anyone with the link can open them.');
 	const bodyWrap = el('div', {});
 	bodyWrap.append(intro, nameField, genreField, allowExportField, ...contextBits);
+	if (updateTarget) {
+		const ver = updateTarget.version || 1;
+		const label = updateTarget.name || 'this upload';
+		bodyWrap.append(el('div', { class: 'gs-ctx-sub', id: 'gs-ctx-update-note' }, updateOnly
+			? `This replaces your upload "${label}" (v${ver}) and keeps the same share link.`
+			: `This scene is your upload "${label}" (v${ver}). Update replaces it and keeps the same share link. Publish as new adds another upload.`));
+	}
 	if (codeWarn) bodyWrap.append(codeWarn);
+	const publishLabel = updateTarget && !updateOnly ? 'Publish as new' : 'Publish';
 	publishHandle = openGsModal({
 		id: 'gs-ctx-publish',
 		className: 'gs-ctx-modal',
@@ -1175,13 +1201,14 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve) {
 		body: bodyWrap,
 		closable: true,
 		closeOnBackdrop: false,
-		onEnter: () => { submit(); },
+		onEnter: () => { submit(defaultMode); },
 		xrInput: () => document.getElementById('gs-ctx-publish-name'),
 		initialFocus: () => document.getElementById('gs-ctx-publish-name'),
 		actions: [
 			hasContext ? { id: 'gs-ctx-preview-btn', label: 'Preview', close: false, onClick: () => { if (packed) openViewer(null, { payload: packed.payload, title: 'Preview: creation context to publish' }); return false; } } : null,
 			{ id: 'gs-ctx-cancel-btn', label: 'Cancel', close: false, onClick: () => { finish(null); return false; } },
-			{ id: 'gs-ctx-publish-btn', label: 'Publish', variant: 'primary', className: 'primary', close: false, onClick: () => { submit(); return false; } }
+			updateTarget ? { id: 'gs-ctx-update-btn', label: 'Update existing upload', variant: updateOnly ? 'primary' : 'secondary', className: updateOnly ? 'primary' : 'secondary', close: false, onClick: () => { submit('update'); return false; } } : null,
+			updateOnly ? null : { id: 'gs-ctx-publish-btn', label: publishLabel, variant: 'primary', className: 'primary', close: false, onClick: () => { submit('new'); return false; } }
 		].filter(Boolean),
 		onClose: (reason) => { if (!done) finish(null); }
 	});

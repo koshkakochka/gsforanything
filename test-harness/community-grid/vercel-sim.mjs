@@ -38,6 +38,12 @@ globalThis.fetch = async (input, init = {}) => {
 };
 const { default: app } = await import(process.env.SERVER_JS || new URL('../../site-source/server.js', import.meta.url).href);
 app.get('/__blobstore', (req, res) => res.json([...store.entries()].map(([p, v]) => ({ p, size: v.body.length, type: v.contentType }))));
+app.get('/__blobstore/file', (req, res) => {
+	const v = store.get(String(req.query.p || ''));
+	if (!v) return res.status(404).end();
+	res.set('Content-Type', v.contentType || 'application/octet-stream');
+	res.send(v.body);
+});
 // Test hook: age a scene record so the one-shot HDRI upload window has closed.
 app.post('/__blobstore/age', (req, res) => {
   for (const [p, v] of store) if (p.startsWith(`community-scenes/${req.body.id}--`)) {

@@ -33,6 +33,36 @@
 		   touch-action is intersected with ancestors, so `none` stays on #app and
 		   the canvas only — a none on html/body would also block chat scrolling.
 		   Mouse/desktop input is unaffected. */
+		/* Above the WebGL canvas (z-index auto) and below scene UI (980) and the chat (1000).
+		   Flat mode fills the visible viewport (100dvh) inside the safe area. The canvas
+		   box matches that size exactly; the bitmap is not stretched with object-fit. */
+		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: #111; pointer-events: none; box-sizing: border-box; }
+		#gs-2d-root.gs-2d-flat {
+			display: block;
+			pointer-events: auto;
+			top: env(safe-area-inset-top, 0px);
+			left: env(safe-area-inset-left, 0px);
+			right: auto;
+			bottom: auto;
+			width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+			height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+			min-width: 0;
+			min-height: 0;
+		}
+		#gs-2d-root.gs-2d-flat canvas { display: block; touch-action: none; background: #111; }
+		#gs-2d-root.gs-2d-window { display: block; position: fixed; left: 0; top: 0; width: 1280px; height: 720px; transform: translateX(-12000px); pointer-events: none; }
+		#gs-2d-root.gs-2d-window canvas { width: 100%; height: 100%; display: block; }
+		/* Same CSS box as the flat page, parked offscreen, so 2.5D maps that layout 1:1. */
+		#gs-2d-root.gs-2d-board {
+			display: block; pointer-events: none;
+			top: env(safe-area-inset-top, 0px);
+			left: env(safe-area-inset-left, 0px);
+			right: auto; bottom: auto;
+			width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+			height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+			transform: translateX(-12000px);
+		}
+		#gs-2d-root.gs-2d-board canvas { width: 100%; height: 100%; display: block; }
 		#app canvas {
 			display: block;
 			touch-action: none;
@@ -41,7 +71,10 @@
 		/* The WebGL view must always cover the visible page. Pinch-zoom, browser
 		   zoom, iOS toolbar show/hide, and orientation must not leave a white
 		   page around the canvas. main.js calls renderer.setSize(..., false) so
-		   these rules are not overwritten by inline pixel sizes. */
+		   these rules are not overwritten by inline pixel sizes.
+		   z-index stays auto. Scene UI is #gs-desktop-ui (desktopUi.js, z-index
+		   980): a sibling of #app, above this canvas and below #desktop-chat
+		   (1000). It is not inside the chat, so minimizing the chat leaves it up. */
 		#app > canvas {
 			position: fixed;
 			inset: 0;
@@ -49,6 +82,7 @@
 			height: 100%;
 			min-width: 100vw;
 			min-height: 100dvh;
+			z-index: auto;
 		}
 		/* In-panel scrolling keeps the browser gesture. contain stops a flick at
 		   the end of the list from chaining into a page pan. */
@@ -230,6 +264,19 @@
 		}
 		#gs-dock #gs-exit-vr-btn:hover,
 		#gs-dock #gs-exit-vr-btn.gs-ray-hover { background: #b91c1c !important; }
+		/* Re-run: at least a 44px target on desktop and phone. The narrow-header
+		   rule shrinks the other dock buttons; this one stays a tap target. */
+		#gs-dock #gs-rerun-btn {
+			min-width: 44px !important;
+			min-height: 44px !important;
+			height: 44px !important;
+			padding: 0 12px !important;
+			--gs-dock-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 5a7 7 0 0 1 6.32 4H16v2h6V5h-2v2.27A9 9 0 1 0 21 13h-2a7 7 0 1 1-7-8z'/%3E%3C/svg%3E");
+		}
+		#gs-dock #gs-rerun-btn:disabled {
+			opacity: 0.4 !important;
+			cursor: default;
+		}
 
 		#gs-dock #XRButton::before,
 		#gs-dock .gs-dock-btn::before,
@@ -751,6 +798,19 @@
 		#dchat-panel-meta .gs-dock-btn:hover { background: #4e5168; }
 		#dchat-panel-meta .gs-dock-btn[hidden] { display: none !important; }
 		#dchat-meta-note { font-size: 12px; color: var(--dchat-text-muted, rgba(255,255,255,0.72)); line-height: 1.45; }
+		/* One text node so a drag copies "Version X.Y · commit · date" together. */
+		#gs-version-build {
+			margin: 0;
+			font: 600 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+			color: #fff;
+			user-select: text;
+			-webkit-user-select: text;
+			cursor: text;
+		}
+		#dchat-model-gen { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+		.dchat-model-gen-toggle, .dchat-model-gen-field { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+		.dchat-model-gen-field { flex-direction: column; align-items: stretch; }
+		#dchat-model-gen select { width: 100%; box-sizing: border-box; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: inherit; }
 
 		#dchat-render { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 16px; box-sizing: border-box; }
 		#dchat-render .dchat-section-label { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--dchat-text-muted, rgba(255,255,255,0.72)); }
@@ -876,6 +936,18 @@
 			font-size: 20px; letter-spacing: 0.14em; font-weight: 700; text-align: center;
 			color: #fff; background: rgba(0, 0, 0, 0.28); border-radius: 8px; padding: 8px 10px;
 			user-select: text;
+			-webkit-user-select: text;
+		}
+		/* One text node for "XXXX-XXXX". A hyphen is a word boundary, so the
+		   code must not be split into spans, a pseudo-element dash, or a flex
+		   gap, and no ancestor may set user-select:none. */
+		#desktop-agent-code-value {
+			display: block;
+			white-space: nowrap;
+			cursor: text;
+			user-select: text;
+			-webkit-user-select: text;
+			-webkit-touch-callout: default;
 		}
 		#desktop-agent-expiry {
 			margin-top: 4px; font-family: inherit; font-size: 11px; font-weight: 400;
@@ -2600,6 +2672,9 @@
 			text-align: center;
 			min-width: 0;
 		}
+		.dchat-community-scene-actions-row .dchat-community-update-btn {
+			flex: 1 1 100%;
+		}
 
 		/* Nested sub-tabs (Chat Scene|Theme, Community Scenes|Themes|Genres) */
 		#dchat-chat-subtabs,
@@ -3294,6 +3369,56 @@
 			#gs-xr-mode { height: 44px; }
 			#gs-xr-mode button { height: 38px; min-width: 44px; font-size: 12px; }
 		}
+		/* 2D / 3D view, same chrome as AR / VR, always in the top bar. */
+		#gs-scene-view {
+			display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+			box-sizing: border-box; height: 32px;
+			border-radius: 10px; background: rgba(255, 255, 255, 0.06);
+			border: 1px solid rgba(255, 255, 255, 0.14); flex-shrink: 0;
+			position: relative; z-index: 3; touch-action: manipulation;
+			pointer-events: auto;
+		}
+		body.gs-xr-presenting #gs-dock #gs-scene-view { height: 36px; }
+		body.gs-xr-presenting #gs-dock #gs-scene-view button { height: 30px; min-width: 44px; font-size: 13px; }
+		#gs-scene-view button {
+			height: 26px; min-width: 34px; padding: 0 8px; border: none; border-radius: 8px;
+			background: transparent; color: rgba(255, 255, 255, 0.82); cursor: pointer;
+			font: 700 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; letter-spacing: 0.03em;
+			touch-action: manipulation;
+		}
+		#gs-scene-view button[aria-checked="true"] { background: #4f46e5; color: #fff; }
+		#gs-scene-view button:disabled { opacity: 0.38; cursor: not-allowed; }
+		#gs-scene-view button:hover:not(:disabled):not([aria-checked="true"]) { background: rgba(255, 255, 255, 0.12); }
+		#gs-scene-view button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
+		#gs-scene-view-status {
+			position: fixed;
+			z-index: 1300;
+			left: max(12px, env(safe-area-inset-left, 0px));
+			right: max(12px, env(safe-area-inset-right, 0px));
+			width: fit-content;
+			max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+			margin-left: auto;
+			margin-right: auto;
+			box-sizing: border-box;
+			padding: 8px 14px;
+			border-radius: 12px;
+			background: rgba(15, 18, 28, 0.94);
+			border: 1px solid rgba(253, 230, 138, 0.45);
+			color: #fde68a;
+			font: 600 14px/1.35 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+			text-align: center;
+			white-space: normal;
+			overflow: visible;
+			pointer-events: none;
+			top: calc(env(safe-area-inset-top, 0px) + 12px);
+		}
+		#gs-scene-view-status[hidden] { display: none !important; }
+		@media (pointer: coarse) {
+			#gs-scene-view { height: 48px; }
+			#gs-scene-view button { height: 44px; min-width: 44px; min-height: 44px; font-size: 13px; padding: 0 10px; }
+		}
+		html.gs-phone #gs-scene-view { height: 48px; }
+		html.gs-phone #gs-scene-view button { height: 44px; min-width: 44px; min-height: 44px; font-size: 13px; }
 		/* The toggle takes ~70px of the top bar: go compact (no icons, smaller
 		   text) earlier, and only take a row of its own at the narrowest. */
 		@container gs-chat-header (max-width: 440px) {
@@ -3412,7 +3537,7 @@
 			     before Exit VR) and, only inside a VR session (this window is
 			     the VR menu), a big red Exit VR button. Version and Cardboard
 			     VR are in the Meta Settings tab. -->
-			<div id="gs-dock" role="toolbar" aria-label="VR">
+			<div id="gs-dock" role="toolbar" aria-label="Scene view and VR">
 				<button type="button" id="gs-exit-vr-btn" class="gs-dock-btn" title="Leave the VR session" aria-label="Exit VR">Exit VR</button>
 			</div>
 			<div id="desktop-chat-header-buttons">
@@ -3543,9 +3668,15 @@
 			<div id="dchat-env">
 				<div id="dchat-dim">
 					<div class="dchat-section-label" style="margin-bottom:8px">2D / 3D</div>
-					<div id="dchat-dim-mode" class="dchat-seg" role="radiogroup" aria-label="Scene type">
+					<div id="dchat-dim-mode" class="dchat-seg" role="radiogroup" aria-label="Scene mode">
+						<button type="button" class="dchat-btn secondary" data-dim="auto" role="radio">Auto</button>
 						<button type="button" class="dchat-btn secondary" data-dim="2d" role="radio">2D</button>
+						<button type="button" class="dchat-btn secondary" data-dim="2.5d" role="radio">2.5D</button>
 						<button type="button" class="dchat-btn secondary" data-dim="3d" role="radio">3D</button>
+					</div>
+					<div id="dchat-2d-view" class="dchat-seg" role="radiogroup" aria-label="2D view" hidden>
+						<button type="button" class="dchat-btn secondary" data-view="flat" role="radio">Flat page</button>
+						<button type="button" class="dchat-btn secondary" data-view="window" role="radio">In 3D</button>
 					</div>
 					<div id="dchat-dim-sub" class="dchat-seg" role="radiogroup" aria-label="Rendering library">
 						<button type="button" class="dchat-btn secondary" data-dim-lib="p5" data-for-dim="2d" role="radio">p5.js</button>
@@ -3866,11 +3997,26 @@
 			<div id="dchat-meta">
 				<div class="dchat-section-label">Meta Settings</div>
 				<p id="dchat-meta-note">App version and headset options, moved here to keep the top of the window clear.</p>
+				<p id="gs-version-build">Version …</p>
 				<div id="dchat-meta-actions">
 					<button type="button" id="gs-version-btn" class="gs-dock-btn" title="Choose GS version" aria-haspopup="dialog" aria-controls="gs-version-modal">GS v…</button>
 					<button type="button" id="cardboard-btn" class="mobile-xr-btn gs-dock-btn" hidden>Cardboard VR</button>
 				</div>
 				<p id="dchat-meta-cardboard-note" class="dchat-controls-help">On a phone that doesn't support WebXR, Cardboard VR appears here.</p>
+				<div id="dchat-model-gen">
+					<div class="dchat-section-label">3D asset generator</div>
+					<label class="dchat-model-gen-toggle" for="dchat-model-gen-enabled">
+						<input type="checkbox" id="dchat-model-gen-enabled" />
+						Generate 3D assets with AI
+					</label>
+					<label class="dchat-model-gen-field" for="dchat-model-gen-provider">Provider
+						<select id="dchat-model-gen-provider"></select>
+					</label>
+					<label class="dchat-model-gen-field" for="dchat-model-gen-model">Model
+						<select id="dchat-model-gen-model"></select>
+					</label>
+					<p id="dchat-model-gen-status" class="dchat-controls-help"></p>
+				</div>
 			</div>
 		</div>
 

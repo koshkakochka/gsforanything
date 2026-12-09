@@ -11,11 +11,15 @@ import { randomBytes } from 'crypto';
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from './sceneHdri.js';
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
 import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PREFIX, thumbPathname, thumbStub } from './sceneThumbnail.js';
+import { historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
 import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
 import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
+import { attachPrimaryMcp } from './primaryMcpNode.js';
+import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
+import { reviewCommunityUpload } from '../worker/sceneReview.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -140,7 +144,7 @@ The scene is a Three.js WebXR application. You have access to these globals when
 - \`scene\` — the THREE.Scene instance
 - \`camera\` — the THREE.PerspectiveCamera
 - \`renderer\` — the THREE.WebGLRenderer (XR-enabled)
-- \`document\` — the page DOM (you can inject HTML elements into #overlay-root for DOM overlay UI)
+- \`document\` — the page DOM. Screen UI uses \`core.ui\` (see "Desktop viewport UI"), not hand-built overlays.
 - \`hud\` — a group attached to the camera (head-locked). Add objects here ONLY when the user explicitly asks for a HUD / an element that follows them. Never use it by default.
 - \`gs\` — hot-reload helpers for this block (see "Hot reload" below).
 
@@ -281,15 +285,91 @@ cube.position.set(0, 1.5, -2);
 scene.add(cube);
 \`\`\`
 
-You can also inject HTML into the DOM overlay:
+## Desktop viewport UI
+
+Screen UI (HUD, panels, buttons, toasts, RPG dialogue) goes through \`core.ui\` (same templates on \`gs.ui\`). It mounts on a layer above the WebGL canvas and below the chat window, so it stays visible with the chat open or minimized, and it is removed when the scene is cleared or the block is replaced. The layer ignores pointer events; widgets receive them, so the 3D view still orbits around the UI. Do not hand-build \`position:fixed\` panels or append them to \`document.body\` / \`#overlay-root\` when a template fits. A custom element uses \`core.ui.mount(el)\`.
+
+- \`core.ui.hud({ id?, title?, position?: 'top'|'top-left'|'top-right'|'bottom'|'bottom-left'|'bottom-right', items: [{ id, label, value }] })\` — stats bar. \`hud.set(id, value)\` updates one stat.
+- \`core.ui.panel({ id?, title, position?, text?, buttons: [{ id?, label, onClick, variant?: 'primary'|'danger' }] })\` — action panel. \`panel.setText(text)\`.
+- \`core.ui.toast({ text, kind?: 'info'|'success'|'warn', duration? })\` — temporary notice (default about 3s). \`core.ui.banner({ text, actions? })\` stays until dismissed.
+- \`core.ui.dialogue(tree, opts?)\` — RPG dialogue. \`tree\` is \`{ start, nodes }\` (or pass the nodes object and \`opts.start\`). Each node: \`{ speaker, tag?, portrait?, text, typewriter?, next?, onEnter?, choices? }\`. \`portrait\` is 1–2 letters or an image URL. \`choices\`: \`{ label, next?, close?, set?: { flag: value }, ifFlag?, onChoose? }\`. \`next: null\` or no choices shows Close; otherwise Continue goes to \`next\`. \`opts\`: \`{ flags, onEnter(id, ctx), onChoice(choice, ctx), onClose(ctx), open?, position? }\`. \`ctx\` is \`{ flags, nodeId, set, goto, close, open }\`. Pass \`flags: gs.state\` to keep quest flags across a reload. The handle opens immediately unless \`open: false\`. From an NPC, keep the handle and call \`dlg.open()\` on click or from a button.
 
 \`\`\`vr-exec
-const panel = document.createElement('div');
-panel.id = 'my-info-panel';
-panel.style.cssText = 'position:fixed;top:80px;left:20px;padding:16px;background:rgba(0,0,0,0.8);color:white;border-radius:12px;z-index:1000;font-size:14px;';
-panel.innerHTML = '<h3>Scene Info</h3><p>Objects: ' + scene.children.length + '</p>';
-document.getElementById('overlay-root').appendChild(panel);
+const bar = core.ui.hud({ items: [{ id: 'hp', label: 'HP', value: 20 }, { id: 'gold', label: 'Gold', value: 5 }] });
+gs.state.hp = 20;
+const dlg = core.ui.dialogue({
+  start: 'greet',
+  nodes: {
+    greet: {
+      speaker: 'Mira', tag: 'Merchant', portrait: 'M',
+      text: 'Need supplies for the north road?',
+      choices: [
+        { label: 'Yes', next: 'shop', set: { asked: true } },
+        { label: 'Not today', close: true }
+      ]
+    },
+    shop: { speaker: 'Mira', portrait: 'M', text: 'Take this lantern.', next: null }
+  }
+}, { flags: gs.state });
+core.ui.panel({
+  title: 'Mira', position: 'bottom-right',
+  buttons: [{ label: 'Talk', variant: 'primary', onClick: () => dlg.open() }]
+});
 \`\`\`
+
+## Custom 3D assets
+
+When a game needs a unique prop, character, or weapon mesh, call \`core.assets.generate3D\` (also \`gs.assets.generate3D\`). It uses the generator and model selected in Meta Settings → 3D asset generator. Pass \`model\` only when the user names one. Tripo's current ids are \`v3.1-20260211\` (H3.1, default), \`v3.0-20250812\` (H3.0), \`P1-20260311\` (P1, low-poly), and \`P2-20260801\` (P2).
+
+The scene is 1 unit = 1 meter in 3D, 2.5D, and VR. Pass \`targetSize\` (meters) and \`axis\` (\`'height'\`, \`'width'\`, \`'depth'\`, or \`'max'\`): a person is about 1.7 m tall, a chair about 0.9 m tall, a car about 4.5 m on its longest side. The helper scales the GLB uniformly to that size, sits its base on \`position\` (y 0 is the floor; that is the bounding-box min.y), and returns \`{ mesh, dimensions: { width, height, depth }, scale }\`. The same dimensions are on \`mesh.userData.dimensions\`. Place the next object using \`dimensions.width\` and \`dimensions.depth\`. Omit \`targetSize\` to guess from the name, or 1 m. \`scale\` is only an extra multiplier.
+
+\`\`\`vr-exec
+const person = await core.assets.generate3D({
+  prompt: 'A standing person in a simple coat',
+  name: 'person',
+  targetSize: 1.7,
+  axis: 'height',
+  position: [0, 0, -2]
+});
+const chair = await core.assets.generate3D({
+  prompt: 'A wooden chair',
+  name: 'chair',
+  targetSize: 0.9,
+  axis: 'height',
+  position: [person.dimensions.width + 0.4, 0, -2]
+});
+\`\`\`
+
+If the toggle is off or the provider has no API key, the call still returns a mesh of that size: a primitive placeholder (\`result.fallback === true\`). Do not invent a second copy. When you already know generation is unavailable, build the prop from Three.js primitives instead of calling the generator.
+
+## 2D, 2.5D or 3D
+
+The editor tells you the playing mode in a settings note (Auto, 2D, 2.5D, or 3D). An explicit "2D", "2.5D" or "3D" in the user's words wins. If they leave it on Auto and do not say, a platformer, puzzle, card game, tic tac toe, or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. If the mode is missing, build 3D.
+
+For 2D, use \`gs['2d']\` (canvas, ctx, onUpdate(fn), input.isDown / justPressed / pointer / gamepad). It is a full-page canvas. Do not require WebXR or a THREE camera. For 3D, keep using THREE and \`scene.add\`.
+
+For 2.5D, keep 2D layout and rules, and build every visible thing with \`gs['2.5d']\` (not a flat canvas, not raw meshes, and not your own camera). The helper draws an oblique cabinet view: orthographic, depth sheared about 45° at about 0.6 scale, so every object shows a darker side wall the same way. Thickness follows the object, not a fixed pixel size: a long low piece becomes a thick slab (about as deep as it is tall, with a lighter top edge), a compact block is about a quarter of its short side, a tall character is a shaded capsule, and a \`token\` is a disc with a visible rim. Scenery is two or three \`layer\` calls inside the play area (never larger than \`setSize\`, and not past its edges) with different \`distance\` values (0 close, 1 far) so the view has parallax. The helper keeps those layers inside the frame after the shear. Shadows are soft contact shadows tucked under each object. Each piece is lit and casts a contact shadow. A piece that rests on a slab or panel passes \`elevate\` from that piece's returned \`depth\` so it sits in front and receives the tap. A tap presses it down and hits that piece. Pass x, y, w, h in top-left pixels, y down. \`setSize(width, height)\` is the play area; call it again on resize so the whole area, including the shear, fits portrait and landscape. Do not set \`camera.position\`, pass a tiny \`depth\`, or add OrbitControls. Nothing is cropped and a side wall must not cover a neighbor. The helper insets every piece inside its cell by the oblique wall offset (depth times the shear, plus a margin) so a wall never covers the face or the label of the piece beside or behind it. Leave cells tiled edge to edge; do not overlap their rectangles. Labels are drawn on that piece's own top face, padded so the words fit, and they stay above neighboring walls. A piece inside a panel sits on that panel. The camera frames the whole sheared play area.
+
+\`\`\`
+const d = gs['2.5d'];
+d.setSize(w, h);
+d.layer({ id, x, y, w, h, color, distance });
+d.raisedBox({ id, x, y, w, h, color, label, onTap });
+d.raisedButton({ id, x, y, w, h, label, onTap });
+d.token({ id, x, y, r, color, elevate });
+\`\`\`
+
+## Layout
+
+Never stretch a scene to fill the screen. Lay out from the real viewport.
+
+- 2D: use \`gs['2d'].width\` and \`height\` (CSS pixels). Never hard-code 1280×720. Recompute layout in \`onResize(w, h)\` as well as the first frame. When height > width (a portrait phone), stack the UI vertically. Keep squares square with \`const s = Math.min(width, height)\`. Font sizes are a fraction of the shorter side, at least about 14px. Tap targets are at least 44 CSS px. \`input.pointer\` and events mapped with \`getBoundingClientRect\` are CSS pixels in that same width/height. \`setResolution(w, h)\` locks a logical size and letterboxes it with a uniform scale.
+- HTML/DOM overlays: responsive CSS (\`flex\`, \`max-width: 100%\`, \`vw\` / \`dvh\`, \`aspect-ratio\`) and \`env(safe-area-inset-*)\`.
+- 3D: on resize set \`camera.aspect = width / height\`, \`camera.updateProjectionMatrix()\`, and \`renderer.setSize(width, height, false)\`. The main view already does this; do it again if your code replaces the camera or renderer size.
+
+## Community security review
+
+If the user message starts with \`GS_SECURITY_REVIEW\`, do not change the scene. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Escape quotes in snippets. Snippets must be copied from the code. Flag a form that collects a password or account key, and a request to another host even when it is an Image or a URL joined from pieces. Ordinary Three.js is safe.
 
 ## Rules
 
@@ -313,12 +393,17 @@ const MAX_CUSTOM_PROMPT_CHARS = 40000;
 const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; not editable)
 
 - Code that should change the scene must be in fenced code blocks tagged \`vr-exec\` (\`\`\`vr-exec ... \`\`\`). Other code blocks are shown, not run. Several vr-exec blocks run in order.
-- vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\` and \`gsControls\`.
+- Scene mode is Auto, 2D, 2.5D, or 3D. An explicit "2D", "2.5D" or "3D" wins; otherwise follow the settings note. Auto: a platformer, puzzle, card game, tic tac toe, or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D. 2D draws with \`gs['2d']\` on the full page. 2.5D uses \`gs['2.5d']\` (\`setSize\`, \`layer\`, \`raisedBox\`, \`raisedButton\`, \`raisedPanel\`, \`raisedText\`, \`token\`). Thickness follows each object (slabs, capsules, disc rims), scenery is parallax \`layer\`s, and the shared oblique camera shows side walls on every piece. The helper insets each piece by the shear (depth times shear, plus a margin) so a wall never covers a neighbor's face or label; labels sit on the top face, padded to fit. Tile cells edge to edge and do not overlap them. Same 2D layout and taps, whole sheared play area fitted, including portrait. Do not aim the camera or set a tiny depth. 3D uses THREE as usual.
+- Never stretch to fill a screen. 2D: lay out from \`gs['2d'].width\` / \`height\` (CSS pixels); never hard-code 1280×720; recompute in \`onResize\`. Portrait (height > width): stack UI vertically. Keep squares square with \`Math.min(width, height)\`. Fonts are a fraction of the shorter side (at least ~14px). Tap targets are at least 44 CSS px. Pointer coordinates are CSS pixels. \`setResolution(w, h)\` letterboxes a locked size uniformly. HTML overlays: \`flex\`, \`max-width\`, \`vw\`/\`dvh\`, \`aspect-ratio\`, \`env(safe-area-inset-*)\`. 3D: on resize set \`camera.aspect\` and \`renderer.setSize(w, h, false)\`.
+- vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\`, \`core.ui\` and \`core.assets\`.
+- Custom 3D props use \`await core.assets.generate3D({ prompt, name, position, targetSize, axis, scale, provider?, model?, image? })\` (also \`gs.assets\`). \`targetSize\` is meters and \`axis\` is \`'height'\`, \`'width'\`, \`'depth'\`, or \`'max'\` (a person ~1.7 m tall, a chair ~0.9 m tall, a car ~4.5 m on its longest side). 1 unit = 1 m in 3D, 2.5D, and VR. The call scales the model uniformly, sits its base on \`position\` (y 0 is the floor, the bounding-box min.y), and returns \`dimensions\` \`{ width, height, depth }\` plus \`scale\` (also \`mesh.userData.dimensions\`). Space the next object with width and depth. Omit \`targetSize\` to guess from the name, or 1 m. \`scale\` is an extra multiplier. \`model\` is optional and must be one published by the provider (Tripo: \`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). If the Meta Settings toggle is off or the provider is not configured, the call returns a primitive of that size and \`fallback: true\` — build from primitives in that case instead of calling it again.
+- Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`.
 - y = 0 is the floor, eye level is about 1.6 m, and the user faces -z. Don't create your own camera controls (no OrbitControls etc.).
 - A new control scheme the user asks for: declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode?, params: [{ name, label, type: 'key' | 'number' | 'boolean' | 'select', default, min, max, step, unit, options }] })\` and read the returned handle (\`h.isDown(keyParam)\`, \`h.values\`, \`h.onChange(fn)\`, \`h.onPress(keyParam, fn)\`). Its params appear as live settings in Controls → Custom Controls. Use key params instead of hard-coded keys; \`cameraMode: 'off'\` only if the scheme moves the camera itself. Every key param also works from a game controller and VR controllers: add \`gamepad\` ('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'DUp'… | 'LS-Up' | 'LS-Down' | 'LS-Left' | 'LS-Right' | 'RS-…' | 'LS-Press') and \`xr\` ('R-Trigger' | 'L-Trigger' | 'L-Squeeze' | 'R-Squeeze' | 'L-Stick-Up'… | 'R-Stick-…' | 'A' | 'B' | 'X' | 'Y') when the generated defaults (W/A/S/D → left stick, arrows → d-pad / right stick, Space → A (gamepad and VR), F → right trigger) don't fit, and use \`h.value(name)\` (0..1) for analog movement. The user can remap those gamepad / VR bindings in the panel, so read scheme actions only through \`h.isDown\` / \`h.value\` / \`h.onPress\` (not \`gsGamepad\` buttons) and show hints from \`h.bindings(name)\` ({ gamepad, xr }). Move players in \`gs.onUpdate\` so they also move in VR.
 - When the scene's own code drives the camera (third-person / follow / chase / top-down game camera), register a camera mode instead of moving the camera unconditionally: \`const cam = gsControls.registerCameraMode({ id: 'tps', label: 'Custom 3rd Person Controls', description, params?, sticks?, activate(m), update(dt, m), deactivate(m) })\`. It adds a button next to Orbit / Map / Fly / First person / Off and activates right away; the user can switch to a built-in mode and back at any time. Move the camera only in \`update\` (runs every frame after \`gs.onUpdate\`, only while the mode is active), check \`cam.active\` in your own mouse / pointer-lock listeners, release pointer lock in \`deactivate\`. \`params\` work like defineCustomScheme's (read \`cam.isDown(name)\`, \`cam.values\`); \`cam.sticks()\` → { lx, ly, rx, ry } combines on-screen joysticks (\`sticks: true\`, also takes the VR thumbsticks from locomotion), game controller sticks and VR thumbsticks: use it for move / look (the pad and headset equivalent of mouse drag). Label it "Custom 3rd Person Controls" for a third-person camera, otherwise "Custom <kind> Controls".
 - The whole scene must be visible at once. A sky / HDRI dome (inside-out sphere or GroundedSkybox) gets \`userData.gsHdriDome = true\` and must enclose every object: size it from the full scene bounds (radius × 1.5) and refit when the scene changes. \`camera.far\` must reach past everything, dome included (never a fixed small value), and fog must not hide objects. Call \`gsFitScene()\` after building or changing a scene: it fits domes, camera.far and fog to the scene bounds.
 - Never use native \`alert\` / \`confirm\` / \`prompt\` (not clickable in VR): use \`await gsAlert(msg)\`, \`await gsConfirm(msg, { okLabel, cancelLabel, danger })\` (true/false) and \`await gsPrompt(msg, defaultText)\` (text or null).
+- A user message that starts with \`GS_SECURITY_REVIEW\` is a community-scene security check. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Escape quotes in snippets. Do not include vr-exec. Flag only clear abuse (exfiltration, eval of fetched strings, unknown-host network calls including an Image or a URL joined from pieces, miners, phishing redirects, a form that collects a password or account key, obfuscated payloads, infinite loops, parent frames, pairing tokens). Ordinary Three.js and gs helpers are safe.
 - A user message may start with a "[GS editor settings: ...]" note. Follow it and don't mention it.`;
 
 // Returns the system prompt for a /api/chat request: the default, or the
@@ -346,7 +431,7 @@ The code runs inside an \`AsyncFunction('THREE', 'scene', 'camera', 'renderer', 
 - \`document\` — the page DOM
 - \`window\` — the global window object (use window.* to access/store persistent references)
 - \`window._vrAnimations\` — array of per-frame animation callbacks
-- \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`; also \`window.gsState\`. Valid — keep using them, and keep stable \`name\`s on objects.
+- \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`, \`gs.assets\`; also \`window.gsState\`, \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount) and \`window.core.assets.generate3D\`. Valid — keep using them, keep \`targetSize\` / \`axis\` and the returned \`dimensions\`, and keep stable \`name\`s on objects.
 - \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`
 - \`window.gsFitScene()\` — valid page helper: fits sky / HDRI domes (\`userData.gsHdriDome = true\`), camera.far and fog to the whole scene's bounds. Keep calls to it.
 - \`window.gsOrigin\` (origin rotation: \`root\`, \`rotation\`, \`toLocal(v)\`, \`toWorld(v)\`, \`set()\`, \`reset()\`) — valid page helper; objects added with \`scene.add\` may end up under \`gsOrigin.root\`, so find them with \`scene.getObjectByName\`.
@@ -555,6 +640,42 @@ app.get('/api/backends', (req, res) => {
 // them instead of a duplicated copy baked into main.js.
 app.get('/api/prompts', (req, res) => {
 	res.json({ systemPrompt: SYSTEM_PROMPT, fixCodePrompt: FIX_CODE_PROMPT, themePrompt: THEME_SYSTEM_PROMPT, chatPromptRequired: CHAT_PROMPT_REQUIRED, maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS });
+});
+
+// Hosted MCP (Streamable HTTP). Same tools as gs-agent.mjs mcp. The pairing
+// token stays on the MCP session in this process (the Worker stores it in the
+// AgentHub Durable Object). A scene call without a successful gs_pair is refused.
+attachPrimaryMcp(app, agentHub, {
+	prompts: () => ({
+		systemPrompt: SYSTEM_PROMPT,
+		fixCodePrompt: FIX_CODE_PROMPT,
+		themePrompt: THEME_SYSTEM_PROMPT,
+		chatPromptRequired: CHAT_PROMPT_REQUIRED,
+		maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS,
+	}),
+});
+
+// 3D model generators. The API key stays in the environment (TRIPO_API_KEY on
+// the Worker). The browser only sees provider ids and cached GLB URLs.
+app.use('/api/model-gen', async (req, res) => {
+	try {
+		const result = await handleModelGenRequest({
+			method: req.method,
+			path: (req.originalUrl || req.url || '').split('?')[0],
+			body: req.body,
+			origin: `${req.protocol}://${req.get('host')}`,
+			env: process.env,
+		});
+		if (result.bytes) {
+			res.status(result.status);
+			for (const [key, value] of Object.entries(result.headers || {})) res.set(key, value);
+			res.send(Buffer.from(result.bytes));
+			return;
+		}
+		res.status(result.status || 200).json(result.json);
+	} catch (err) {
+		res.status(500).json({ error: err.message || 'Model generator failed.' });
+	}
 });
 
 // Read-only relay for public p5.js web editor sketches. editor.p5js.org
@@ -996,7 +1117,7 @@ async function updateSceneMeta(id, patch) {
 	const index = await readSceneMetaIndex();
 	const prev = index[id] && typeof index[id] === 'object' ? index[id] : {};
 	const next = { ...prev, ...patch };
-	if (!next.description && !next.hasThumbnail && !next.genre) delete index[id];
+	if (!next.description && !next.hasThumbnail && !next.genre && !(Number(next.version) > 1)) delete index[id];
 	else index[id] = next;
 	await blobPut(SCENE_META_PATH, JSON.stringify(index), 'application/json');
 	return index;
@@ -1032,6 +1153,8 @@ app.post('/api/community-scenes', async (req, res) => {
 		if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
+		const review = await reviewCommunityUpload(process.env, sceneData.codeBlocks, requestClientIp(req));
+		if (review) return res.status(review.status).json(review.body);
 		const id = newSceneId();
 		const name = sanitizeSceneName(sceneData.name);
 		const now = new Date().toISOString();
@@ -1077,13 +1200,14 @@ app.post('/api/community-scenes', async (req, res) => {
 			const ctxBlob = await blobPut(`${CONTEXT_PREFIX}${id}.json`, encoded, 'application/json');
 			record.creationContext = contextStub(creationContext, id, { blobUrl: ctxBlob.url, size: encoded.length });
 		}
+		record.version = 1;
 		const pathname = communityPathname(id, name, allowExport);
 		const blob = await blobPut(pathname, JSON.stringify(record), 'application/json');
 		res.json({
 			ok: true,
 			url: blob.url,
 			pathname: blob.pathname || pathname,
-			scene: { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: record.updatedAt, size: blob.size, allowExport, description: description || '', ...genreListFields(record), ...listThumbFields(id, hasThumbnail) },
+			scene: { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: record.updatedAt, version: 1, size: blob.size, allowExport, description: description || '', ...genreListFields(record), ...listThumbFields(id, hasThumbnail) },
 			allowExport,
 			// Returned once; the uploader's browser keeps it to prove ownership.
 			ownerKey,
@@ -1093,6 +1217,23 @@ app.post('/api/community-scenes', async (req, res) => {
 		console.error('Community upload error:', error);
 		res.status(500).json({ error: error.message });
 	}
+});
+
+const communityReports = [];
+app.post('/api/community-scenes/:id/report', async (req, res) => {
+	const id = req.params.id;
+	if (!SCENE_ID_RE.test(id)) return res.status(404).json({ error: 'Scene not found' });
+	const findings = req.body?.findings;
+	if (!Array.isArray(findings) || !findings.length) return res.status(400).json({ error: 'findings are required' });
+	const incident = {
+		id: `inc_${Date.now().toString(36)}`,
+		sceneId: id,
+		findings: findings.slice(0, 20),
+		reporter: requestClientIp(req),
+		createdAt: new Date().toISOString(),
+	};
+	communityReports.push(incident);
+	res.json({ ok: true, id: incident.id, reviewStatus: 'reported' });
 });
 
 app.get('/api/community-scenes', async (req, res) => {
@@ -1119,8 +1260,9 @@ app.get('/api/community-scenes', async (req, res) => {
 				allowExport: s.allowExport !== false,
 				description: descriptionForList(meta.description),
 				...genreListFields(meta),
-				...listThumbFields(s.id, hasThumb),
+				...versionedThumbFields(s.id, hasThumb, meta.version),
 				...listItemTimestamps(s),
+				version: uploadVersionOf(meta),
 				...urls(s.id)
 			};
 		});
@@ -1140,13 +1282,14 @@ app.get('/api/community-scenes/:id', async (req, res) => {
 		if (meta.allowExport === false) record.allowExport = false;
 		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
 		const pub = publicSceneRecord(record, { isOwner });
+		pub.version = uploadVersionOf(record);
 		const thumb = publicThumbnailField({ ...record, ...pub, id: meta.id });
 		if (thumb) pub.thumbnail = thumb;
 		else delete pub.thumbnail;
 		if (pub.description == null) pub.description = descriptionForList(record.description);
 		Object.assign(pub, genreListFields(record));
 		const hasThumb = !!(record.thumbnail && record.thumbnail.stored === 'separate') || !!thumb;
-		res.json({ ...pub, ...listThumbFields(meta.id, hasThumb), ...sceneUrls(req, meta.id) });
+		res.json({ ...pub, ...versionedThumbFields(meta.id, hasThumb, pub.version), ...sceneUrls(req, meta.id) });
 	} catch (error) {
 		console.error('Community get error:', error);
 		res.status(500).json({ error: error.message });
@@ -1276,6 +1419,146 @@ app.head('/api/community-scenes/:id/thumb', serveCommunityThumb);
 app.get('/api/scenes/:id/thumb', serveCommunityThumb);
 app.head('/api/scenes/:id/thumb', serveCommunityThumb);
 
+async function readCommunityHistory(id) {
+	try {
+		const b = await findBlobByPathname(historyBlobPath(id));
+		if (!b) return [];
+		const r = await fetch(b.url);
+		if (!r.ok) return [];
+		const data = await r.json();
+		return Array.isArray(data) ? data : [];
+	} catch {
+		return [];
+	}
+}
+
+// Last few replaced copies, beside the scene blob. Thumbnail bytes are
+// copied; creation context and HDRI files are not (they can be megabytes).
+async function archiveCommunityVersion(id, record) {
+	const snap = previousVersionSnapshot(record);
+	if (snap.hasThumbnail) {
+		const b = await findThumbBlob(id);
+		if (b) {
+			const r = await fetch(b.url);
+			if (r.ok) {
+				const buf = Buffer.from(await r.arrayBuffer());
+				const pathname = thumbHistoryBlobPath(id, snap.version);
+				await blobPut(pathname, buf, r.headers.get('content-type') || 'image/jpeg');
+				snap.thumbPath = pathname;
+			} else snap.hasThumbnail = false;
+		} else snap.hasThumbnail = false;
+	}
+	const { history, dropped } = pushPreviousVersion(await readCommunityHistory(id), snap);
+	await blobPut(historyBlobPath(id), JSON.stringify(history), 'application/json');
+	for (const old of dropped) {
+		if (!old || !old.thumbPath) continue;
+		const b = await findBlobByPathname(old.thumbPath);
+		if (b) await blobDelete(b.url);
+	}
+}
+
+// Replace the scene content of an existing upload. Same id and share link.
+// Only the original uploader (x-gs-owner-key) may do this.
+app.put('/api/community-scenes/:id', async (req, res) => {
+	if (!requireBlob(res)) return;
+	try {
+		const id = req.params.id;
+		if (!SCENE_ID_RE.test(id)) return res.status(404).json({ error: 'Scene not found' });
+		const body = req.body;
+		if (!body || !body.codeBlocks || !Array.isArray(body.codeBlocks)) {
+			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
+		}
+		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req));
+		if (review) return res.status(review.status).json(review.body);
+		const meta = await findCommunityBlob(id);
+		if (!meta) return res.status(404).json({ error: 'Scene not found' });
+		const record = await readCommunitySceneRecord(meta);
+		if (meta.allowExport === false) record.allowExport = false;
+		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
+		if (!isOwner) return res.status(403).json({ error: 'Only the scene\'s creator can update it' });
+		const split = splitCommunityUpdate(body);
+		if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
+			return res.status(413).json({ error: 'Description is too large' });
+		}
+		let tagged = null;
+		if (split.hasGenre) {
+			const genreIn = split.genreRaw != null ? split.genreRaw : record.genre;
+			const subIn = split.subGenreRaw != null ? split.subGenreRaw : record.subGenre;
+			if (!String(genreIn || '').trim()) tagged = { genre: '', subGenre: '' };
+			else {
+				tagged = sanitizeGenre({ genre: genreIn, subGenre: subIn });
+				if (tagged.error) return res.status(400).json({ error: tagged.error });
+			}
+		}
+		let ctxEncoded = null;
+		if (split.hasContext) {
+			if (!validCreationContext(split.creationContext)) return res.status(400).json({ error: 'Invalid creationContext' });
+			ctxEncoded = JSON.stringify(split.creationContext);
+			if (ctxEncoded.length > CONTEXT_MAX_CHARS) return res.status(413).json({ error: 'Creation context is too large' });
+		}
+		const parsedThumb = parseThumbnailPayload(split.thumbRaw);
+		const newThumb = parsedThumb && parsedThumb.bytes ? parsedThumb : null;
+		await archiveCommunityVersion(id, record);
+		const now = new Date().toISOString();
+		const version = uploadVersionOf(record) + 1;
+		const name = sanitizeSceneName(split.hasName ? body.name : record.name);
+		const allowExport = split.hasAllowExport ? allowExportFromBody(split.allowExportRaw) : record.allowExport !== false;
+		const next = {
+			...split.cleanFields,
+			id,
+			name,
+			createdAt: record.createdAt || createdAtGuessFromId(id) || record.updatedAt || now,
+			updatedAt: now,
+			version,
+			allowExport,
+			ownerKeyHash: record.ownerKeyHash,
+		};
+		delete next.thumbnail;
+		delete next.environmentHdri;
+		delete next.creationContext;
+		const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === 'string' ? record.description : '');
+		if (description) next.description = description;
+		if (tagged) applyGenreToRecord(next, tagged);
+		else applyGenreToRecord(next, { genre: record.genre || '', subGenre: record.subGenre || '' });
+		const hdriPlan = nextEnvironmentHdri(record, split, id);
+		if (hdriPlan.bytes === 'clear') {
+			const existing = await findHdriBlob(id);
+			if (existing) await blobDelete(existing.url);
+		}
+		if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+		let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === 'separate');
+		if (newThumb) {
+			await blobPut(thumbPathname(id), Buffer.from(newThumb.bytes), newThumb.contentType);
+			next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+			hasThumbnail = true;
+		} else if (hasThumbnail) {
+			next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+		}
+		if (ctxEncoded != null) {
+			const ctxBlob = await blobPut(`${CONTEXT_PREFIX}${id}.json`, ctxEncoded, 'application/json');
+			next.creationContext = contextStub(split.creationContext, id, { blobUrl: ctxBlob.url, size: ctxEncoded.length });
+		} else if (record.creationContext) next.creationContext = record.creationContext;
+		const newPathname = communityPathname(id, name, allowExport);
+		const blob = await blobPut(newPathname, JSON.stringify(next), 'application/json');
+		if (!sameBlobPathname(meta.pathname, newPathname) && meta.url) await blobDelete(meta.url);
+		await updateSceneMeta(id, { description: description || '', hasThumbnail, version, ...genreListFields(next) });
+		res.json({
+			ok: true,
+			url: blob.url,
+			pathname: blob.pathname || newPathname,
+			scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: blob.size, allowExport, description: description || '', ...genreListFields(next), ...versionedThumbFields(id, hasThumbnail, version) },
+			allowExport,
+			version,
+			description: description || '',
+			...genreListFields(next),
+			...sceneUrls(req, id)
+		});
+	} catch (error) {
+		console.error('Community update error:', error);
+		res.status(500).json({ error: error.message });
+	}
+});
+
 app.patch('/api/community-scenes/:id', async (req, res) => {
 	if (!requireBlob(res)) return;
 	try {
@@ -1329,12 +1612,12 @@ app.patch('/api/community-scenes/:id', async (req, res) => {
 			await blobDelete(meta.url);
 		}
 		const hasThumb = !!(record.thumbnail && record.thumbnail.stored === 'separate');
-		await updateSceneMeta(id, { description: descriptionForList(record.description), hasThumbnail: hasThumb, ...genreListFields(record) });
+		await updateSceneMeta(id, { description: descriptionForList(record.description), hasThumbnail: hasThumb, version: uploadVersionOf(record), ...genreListFields(record) });
 		res.json({
 			ok: true,
 			url: blob.url,
 			pathname: blob.pathname || newPathname,
-			scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, size: blob.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...listThumbFields(id, hasThumb) },
+			scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: blob.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...versionedThumbFields(id, hasThumb, record.version) },
 			allowExport,
 			description: descriptionForList(record.description),
 			...genreListFields(record),

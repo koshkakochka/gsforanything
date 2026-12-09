@@ -7,6 +7,7 @@ import { createVrWindowManager, isHtmlTextField, VR_WINDOW_DISTANCE } from './vr
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
+	formatGsVersion,
 	loadVersionManifest,
 	mergeVersionList,
 	isCurrentVersionEntry
@@ -16,10 +17,15 @@ import * as GSMerge from './communityMerge.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
+import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
 import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
+import { uploadVersionOf } from './sceneRevision.js';
+import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d } from './sceneMode.js';
+import { createScene2dRuntime } from './scene2d.js';
+import { createScene25d } from './scene25d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
@@ -49,6 +55,18 @@ import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
+import { createDesktopUi } from './desktopUi.js';
+import { createModelAssets, initModelGenPanel, readModelGenSettings } from './modelGen.js';
+
+// Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
+// window, and cleared with the scene (see clearUserObjects / teardownBlock).
+const gsDesktopUi = createDesktopUi();
+const gsAssets = createModelAssets({
+	THREE,
+	getParent: () => getWorldContentParent(),
+	ui: () => window.core?.ui,
+});
+window.core.assets = gsAssets;
 
 // ============================================================================
 // Configuration
@@ -965,6 +983,69 @@ for (const [id, text, title] of [['ar', 'AR', 'Augmented reality: your room (pas
 	xrModeToggle.appendChild(b);
 }
 xrEntryButton.parentNode.insertBefore(xrModeToggle, xrEntryButton);
+// 2D | 3D sits in the same top bar, immediately before AR | VR. It stays
+// visible when this device has no WebXR (the AR/VR control hides then).
+// Minimizing the window hides the whole bar, same as Enter VR.
+const sceneViewToggle = document.createElement('div');
+sceneViewToggle.id = 'gs-scene-view';
+sceneViewToggle.setAttribute('role', 'radiogroup');
+sceneViewToggle.setAttribute('aria-label', '2D, 2.5D or 3D view');
+for (const [id, text, title] of [
+	['2d', '2D', 'Full-page 2D canvas'],
+	['2.5d', '2.5D', '2D gameplay rendered with 3D meshes'],
+	['3d', '3D', '3D world, or the 2D canvas on a panel'],
+]) {
+	const b = document.createElement('button');
+	b.type = 'button';
+	b.dataset.sceneView = id;
+	b.setAttribute('role', 'radio');
+	b.textContent = text;
+	b.title = title;
+	// iOS Safari often skips click unless the gesture is a pointerup on the
+	// button itself. pointerup handles the tap; the later click is ignored.
+	let armed = false;
+	b.addEventListener('pointerdown', (e) => {
+		if (e.button && e.button !== 0) return;
+		armed = true;
+		e.stopPropagation();
+	});
+	b.addEventListener('pointerup', (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (!armed || b.disabled) { armed = false; return; }
+		armed = false;
+		b.dataset.gsTap = String(Date.now());
+		chooseScenePresentation(id);
+	});
+	b.addEventListener('click', (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		const tap = Number(b.dataset.gsTap || 0);
+		if (Date.now() - tap < 700) return;
+		if (b.disabled) return;
+		chooseScenePresentation(id);
+	});
+	sceneViewToggle.appendChild(b);
+}
+const sceneViewStatus = document.createElement('div');
+sceneViewStatus.id = 'gs-scene-view-status';
+sceneViewStatus.setAttribute('role', 'status');
+sceneViewStatus.hidden = true;
+document.body.appendChild(sceneViewStatus);
+xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
+const rerunBtn = document.createElement('button');
+rerunBtn.type = 'button';
+rerunBtn.id = 'gs-rerun-btn';
+rerunBtn.className = 'gs-dock-btn';
+rerunBtn.title = 'Re-run scene';
+rerunBtn.setAttribute('aria-label', 'Re-run scene');
+rerunBtn.textContent = 'Re-run';
+rerunBtn.disabled = true;
+rerunBtn.addEventListener('click', (e) => {
+	e.stopPropagation();
+	rerunCurrentScene();
+});
+xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -2494,6 +2575,21 @@ function ownerHeaders(id, extra = {}) {
 	const key = ownerKeyFor(id);
 	return key ? { ...extra, [OWNER_KEY_HEADER]: key } : extra;
 }
+/** The community upload this scene was loaded from, when this browser holds its owner key. */
+function ownedUploadTarget() {
+	const id = activeScene?.communityId;
+	if (!id || !ownerKeyFor(id)) return null;
+	const listed = communityScenesCache.find((s) => s.id === id) || null;
+	const version = listed?.version || activeScene.communityVersion || 1;
+	return {
+		id,
+		name: (listed && listed.name) || activeScene.name || 'this upload',
+		version: uploadVersionOf({ version }),
+		allowExport: listed ? listed.allowExport !== false : activeScene.communityAllowExport !== false,
+		genre: (listed && listed.genre) || activeScene.communityGenre || '',
+		subGenre: (listed && listed.subGenre) || activeScene.communitySubGenre || '',
+	};
+}
 function sceneExportsAllowed() { return !activeScene?.exportLocked; }
 function showExportsBlocked() {
 	updateStatus('Exports are off for this scene', 'error');
@@ -2513,6 +2609,7 @@ function refreshExportPermissionUi() {
 function snapshotSystemObjects() {
 	systemObjectIds.clear();
 	scene.traverse(obj => systemObjectIds.add(obj.uuid));
+	if (scene2dSurface?.mesh) systemObjectIds.add(scene2dSurface.mesh.uuid);
 	for (const helper of arGizmoHelpers) {
 		helper.traverse(obj => systemObjectIds.add(obj.uuid));
 	}
@@ -2698,11 +2795,22 @@ function captureCommunityThumbnail({ initial = true } = {}) {
 window.__gsCaptureCommunityThumbnail = (opts) => captureCommunityThumbnail(opts);
 window.__gsPaintElementToCanvas = paintElementToCanvas;
 
+function disposeMaterial(mat) {
+	if (!mat || mat.isMaterial !== true) return;
+	for (const key of ['map', 'lightMap', 'aoMap', 'emissiveMap', 'bumpMap', 'normalMap', 'displacementMap', 'roughnessMap', 'metalnessMap', 'alphaMap', 'envMap', 'specularMap', 'gradientMap']) {
+		const tex = mat[key];
+		if (tex && tex.isTexture) tex.dispose();
+	}
+	mat.dispose();
+}
+
 function disposeRecursive(obj) {
+	if (!obj) return;
+	if (obj.isAudio) { try { obj.stop(); } catch { /* already stopped */ } }
 	if (obj.geometry) obj.geometry.dispose();
 	if (obj.material) {
-		if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
-		else obj.material.dispose();
+		if (Array.isArray(obj.material)) obj.material.forEach(disposeMaterial);
+		else disposeMaterial(obj.material);
 	}
 	for (const child of [...obj.children]) {
 		disposeRecursive(child);
@@ -3005,22 +3113,40 @@ function revertCodeEditor() {
 	setCodeEditorStatus('Reverted', '');
 }
 
+// True once scene code has touched gs['2d']. A 2.5D switch then keeps that
+// canvas instead of building a different scene.
+let scene2dLive = false;
+let scene25dLive = false;
+let _rerunHoldMode = false;
+let gs25dApi = null;
+
 function clearUserObjects() {
 	// Full reset: stop every block's timers/listeners/dispose hooks and forget
 	// hot-reload state (scene objects are removed wholesale below).
+	// Dispose hooks run first so they can still see their widgets. The desktop
+	// overlay is then emptied. Clear scene and Code tab Full reset both come
+	// through here; hot reload uses teardownBlock instead.
 	for (const rt of _blockRuntimes.values()) {
+		releaseRuntimeMedia(rt);
 		for (const fn of rt.disposers) { try { fn(); } catch { /* ignore */ } }
 		for (const id of rt.timeouts) window.clearTimeout(id);
 		for (const id of rt.intervals) window.clearInterval(id);
 		for (const id of rt.rafs) window.cancelAnimationFrame(id);
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
+	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
+	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
+	scene2dLive = false;
+	scene25dLive = false;
+	try { gs25dApi?.clear(); } catch (e) { console.error('2.5d reset failed:', e); }
+	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
 	window.gsState = {};
 	// Stop p5 sketches / drop canvas surfaces and scene-owned gamepad hooks
 	// before the meshes and _vrAnimations they live in are thrown away.
 	for (const surf of [...gsSurfaces]) {
+		if (surf.persistent) continue;
 		try { surf.dispose(); } catch (e) { console.error('surface dispose failed:', e); }
 	}
 	if (typeof gsGamepad !== 'undefined') gsGamepad._reset();
@@ -3087,6 +3213,7 @@ function setActiveScene(sc) {
 	syncCodeEditorFromState({ force: true });
 	renderDomSceneList();
 	refreshExportPermissionUi();
+	syncRerunButton();
 }
 
 /** Chat back to a fresh start: API history, bubbles (desktop + VR) and the
@@ -3179,6 +3306,9 @@ function buildSceneData(name) {
 	return {
 		version: 1,
 		name,
+		sceneMode: playbackSceneMode(sceneEnv.dim),
+		sceneModePreference: normalizeSceneModePreference(sceneModePreference),
+		scene2dView: normalizeScene2dView(scene2dView),
 		createdAt: new Date().toISOString(),
 		thumbnail: pendingExportThumbnail || '',
 		...environmentHdriForScene(), // { environmentHdri } when an HDRI is active (URL ones; files on upload)
@@ -3266,6 +3396,109 @@ async function downloadVrsceneJson() {
 // links) as the one active scene: the old scene, its chat-built code and its
 // chat history are replaced, never stacked. Resolves once its code has run,
 // with the HDRI promise (a note when the scene's HDRI couldn't load).
+function showSecurityDialog({ title, intro, findings, report }) {
+	const body = document.createElement('div');
+	body.id = 'gs-security-findings';
+	const lead = document.createElement('p');
+	lead.textContent = intro || '';
+	body.appendChild(lead);
+	for (const finding of dedupeFindings(findings)) {
+		const reason = document.createElement('p');
+		const where = formatLineLabel(finding.lines);
+		reason.textContent = where ? `${finding.reason} (${where})` : finding.reason;
+		const pre = document.createElement('pre');
+		pre.className = 'gs-security-snippet';
+		pre.textContent = finding.snippet || '';
+		pre.style.whiteSpace = 'pre-wrap';
+		pre.style.overflowX = 'auto';
+		pre.style.maxWidth = '100%';
+		pre.style.wordBreak = 'break-word';
+		pre.style.margin = '0 0 12px';
+		pre.style.padding = '8px 10px';
+		pre.style.background = '#11141c';
+		pre.style.borderRadius = '8px';
+		pre.style.font = '13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+		body.append(reason, pre);
+	}
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (value) => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+		const handle = openGsModal({
+			id: 'gs-security-review',
+			title: title || 'Security review',
+			body,
+			closable: true,
+			closeOnBackdrop: false,
+			actions: [
+				{ id: 'gs-security-cancel', label: report ? 'Cancel' : 'OK', close: false, onClick: () => { finish(report ? 'cancel' : 'ok'); handle.close(); return false; } },
+				report ? { id: 'gs-security-report', label: 'Report', variant: 'danger', className: 'danger', close: false, onClick: () => { finish('report'); handle.close(); return false; } } : null,
+			].filter(Boolean),
+			onClose: () => finish(report ? 'cancel' : 'ok'),
+		});
+	});
+}
+
+const securityVerdictCache = new Map();
+
+function reusableSecurityVerdict(result) {
+	if (!result) return false;
+	if (result.safe) return true;
+	const reason = String(result.findings?.[0]?.reason || '');
+	if (/could not verify|did not return a security verdict|Pair an external agent/i.test(reason)) return false;
+	return Array.isArray(result.findings) && result.findings.length > 0;
+}
+
+async function reviewCommunityCode(codeBlocks, sceneId) {
+	const cacheKey = sceneSource(codeBlocks);
+	if (cacheKey && securityVerdictCache.has(cacheKey)) return securityVerdictCache.get(cacheKey);
+	const remember = (result) => {
+		if (cacheKey && reusableSecurityVerdict(result)) securityVerdictCache.set(cacheKey, result);
+		return result;
+	};
+	const pre = scanSceneCode(codeBlocks);
+	if (!pre.safe) {
+		return remember({ safe: false, findings: pre.findings, message: 'This community scene was blocked before it could run.' });
+	}
+	const code = sceneSource(codeBlocks).slice(0, 14000);
+	const ask = `GS_SECURITY_REVIEW\nReview this community scene. Reply with one JSON object only: {"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}. Do not include vr-exec.\n\n${code}`;
+	let text = '';
+	try {
+		if (selectedBackend === 'agent') {
+			if (!agentLink?.isPaired?.()) throw new Error('Pair an external agent before loading community code, or choose another model.');
+			text = await agentLink.waitForAssistant('user', ask, 45000);
+		} else if (selectedBackend === 'ollama') {
+			const data = await callOllamaDirect(SECURITY_REVIEW_PROMPT, [{ role: 'user', content: ask }], selectedOllamaModel);
+			text = data.content?.[0]?.text || '';
+		} else {
+			const response = await fetch('/api/chat', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					messages: [{ role: 'user', content: ask }],
+					backend: selectedBackend,
+					systemPrompt: SECURITY_REVIEW_PROMPT,
+				}),
+			});
+			const payload = await response.json().catch(() => ({}));
+			if (!response.ok) throw new Error(payload.error || 'The security review did not finish.');
+			text = payload.content?.[0]?.text || '';
+		}
+	} catch (err) {
+		return { safe: false, findings: [{ reason: err.message || 'Could not verify this scene. Try again.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.' };
+	}
+	const verdict = parseSecurityVerdict(text);
+	if (!verdict) {
+		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.', model: getActiveModelDisplayName() };
+	}
+	const findings = completeSnippets(verdict.findings, codeBlocks);
+	if (!verdict.safe) return remember({ safe: false, findings, message: 'This community scene was blocked before it could run.', model: getActiveModelDisplayName() });
+	return remember({ safe: true, findings: [], sceneId, model: getActiveModelDisplayName() });
+}
+
 async function loadSceneData(data, fallbackName, { key, source = 'file', extra = null } = {}) {
 	if (!data || !Array.isArray(data.codeBlocks)) {
 		throw new Error('Invalid scene data: missing codeBlocks');
@@ -3282,6 +3515,30 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 		...(Array.isArray(data.mergedFrom) ? { mergedFrom: data.mergedFrom } : {}),
 		...extra
 	};
+	if (source === 'community') {
+		const review = await reviewCommunityCode(data.codeBlocks, data.id || extra?.communityId);
+		if (!review.safe) {
+			const choice = await showSecurityDialog({
+				title: 'Scene blocked',
+				intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
+				findings: review.findings,
+				report: true,
+			});
+			if (choice === 'report' && (data.id || extra?.communityId)) {
+				try {
+					await fetch(`/api/community-scenes/${encodeURIComponent(data.id || extra.communityId)}/report`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ findings: review.findings }),
+					});
+					updateStatus('Report filed. This scene is flagged for review.', 'connected');
+				} catch (err) {
+					updateStatus(`Report failed: ${err.message}`, 'error');
+				}
+			}
+			throw new Error('This community scene was blocked by a security review.');
+		}
+	}
 	setActiveScene(sc);
 	const hdriApplied = applySceneEnvironmentHdri(data);
 	applySceneOriginRotation(data);
@@ -3548,11 +3805,12 @@ async function copyText(text) {
 	return ok;
 }
 
-async function uploadCurrentSceneToCommunity({ showShare = true, allowExport } = {}) {
+async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, updateTarget, updateOnly = false } = {}) {
 	if (displayOnlyMode) return null;
+	const owned = updateTarget === undefined ? ownedUploadTarget() : updateTarget;
 	// Prefill for the name field: the loaded scene's title, else the name
 	// used for the last upload this session, else the old default.
-	const name = activeScene?.name || lastUploadedName || 'My Scene';
+	const name = activeScene?.name || lastUploadedName || owned?.name || 'My Scene';
 	let sceneData = buildSceneData(name);
 	if (sceneData.codeBlocks.length === 0) {
 		updateStatus('Nothing to upload - add or load something first', 'error');
@@ -3565,10 +3823,27 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport } =
 		return null;
 	}
 	// Ask whether to publish the creation context (chat + files); null = cancelled.
-	sceneData = await GSContext.preparePublish(sceneData);
+	// When this scene is one of our uploads, the dialog also offers to replace it.
+	sceneData = await GSContext.preparePublish(sceneData, { updateTarget: owned, updateOnly: !!updateOnly });
 	if (!sceneData) {
-		updateStatus('Upload cancelled', '');
+		updateStatus(updateOnly ? 'Update cancelled' : 'Upload cancelled', '');
 		return null;
+	}
+	const updateId = sceneData.communityUpdateId || null;
+	const updateName = sceneData.communityUpdateName || owned?.name || sceneData.name;
+	const updateVersion = sceneData.communityUpdateVersion || owned?.version || 1;
+	delete sceneData.communityUpdateId;
+	delete sceneData.communityUpdateName;
+	delete sceneData.communityUpdateVersion;
+	if (updateId) {
+		const ok = await gsConfirm(
+			`Replace "${updateName}" (v${updateVersion}) with the current scene? The share link stays the same.`,
+			{ title: 'Update existing upload', okLabel: 'Overwrite', danger: true }
+		);
+		if (!ok) {
+			updateStatus('Update cancelled', '');
+			return null;
+		}
 	}
 	// Read the live checkbox value after the publish dialog (the default
 	// would have been captured when Upload was clicked, before the user
@@ -3583,29 +3858,54 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport } =
 	let thumb = '';
 	try { thumb = captureCommunityThumbnail({ initial: true }); } catch (err) { console.warn('Community thumbnail capture failed:', err); }
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
-	updateStatus('Uploading to community...', 'connecting');
-	return fetch('/api/community-scenes', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ ...sceneData, allowExport: allowExport !== false })
-	}).then(res => res.json().then(data => ({ ok: res.ok, data }))).then(async ({ ok, data }) => {
-		if (!ok || data.error) throw new Error(data.error || 'Upload failed');
-		const sceneId = data.id || data.scene?.id;
+	const payload = { ...sceneData, allowExport: allowExport !== false };
+	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
+	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
+	return fetch(url, {
+		method: updateId ? 'PUT' : 'POST',
+		headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
+		body: JSON.stringify(payload)
+	}).then(res => res.json().then(data => ({ ok: res.ok, status: res.status, data }))).then(async ({ ok, data }) => {
+		if (!ok || data.error) {
+			if (Array.isArray(data.findings) && data.findings.length) {
+				await showSecurityDialog({
+					title: 'Upload blocked',
+					intro: `${data.error || 'This scene was rejected by the security review.'}${data.model ? ` Reviewed by ${data.model}.` : ''}`,
+					findings: data.findings,
+					report: false,
+				});
+			}
+			throw new Error(data.error || (updateId ? 'Update failed' : 'Upload failed'));
+		}
+		const sceneId = data.id || data.scene?.id || updateId;
 		rememberOwnerKey(sceneId, data.ownerKey);
 		const hdriNote = hdriFile && sceneId ? await uploadSceneHdriFile(sceneId, hdriFile.file) : '';
 		const exportsNote = data.allowExport === false ? ' (exports off)' : '';
 		const uploadedName = data.scene?.name || sceneData.name || name;
+		const version = data.version || data.scene?.version || 1;
 		lastUploadedName = uploadedName;
-		if (activeScene) activeScene.name = uploadedName;
-		updateStatus(`Uploaded "${uploadedName}" to community${exportsNote}${hdriNote}`, hdriNote ? 'error' : 'connected');
+		if (activeScene) {
+			activeScene.name = uploadedName;
+			activeScene.communityId = sceneId;
+			activeScene.communityKey = `id:${sceneId}`;
+			activeScene.communityAllowExport = data.allowExport !== false;
+			activeScene.communityVersion = version;
+			activeScene.communityGenre = data.scene?.genre || payload.genre || '';
+			activeScene.communitySubGenre = data.scene?.subGenre || payload.subGenre || '';
+			if (data.editorUrl) activeScene.editorUrl = data.editorUrl;
+			if (data.viewUrl) activeScene.viewUrl = data.viewUrl;
+		}
+		const verb = updateId ? 'Updated' : 'Uploaded';
+		const versionNote = updateId ? ` (v${version})` : '';
+		updateStatus(`${verb} "${uploadedName}"${versionNote}${updateId ? '' : ' to community'}${exportsNote}${hdriNote}`, hdriNote ? 'error' : 'connected');
 		refreshCommunityScenes();
-		const share = sharePayloadFromMeta(data.scene || { name: uploadedName, id: data.id }, { ...data, ownerKey: undefined });
+		const share = sharePayloadFromMeta(data.scene || { name: uploadedName, id: sceneId }, { ...data, ownerKey: undefined });
 		lastUploadedShare = { sig: shareSignature(sceneData.codeBlocks), share };
 		if (showShare) showShareModal(share);
 		lastUploadedShare.hdriSig = uploadHdriSig;
 		return share;
 	}).catch(err => {
-		updateStatus(`Upload error: ${err.message}`, 'error');
+		updateStatus(`${updateId ? 'Update' : 'Upload'} error: ${err.message}`, 'error');
 		return null;
 	});
 }
@@ -3744,8 +4044,16 @@ function communityDatesMetaText(item, { short = false } = {}) {
 	return parts.join(' · ');
 }
 
-function appendCommunityDatesEl(parent, item) {
-	const text = communityDatesMetaText(item);
+/** Gallery line for a scene upload: "v3 · updated <date>". */
+function communityVersionLabel(item) {
+	const version = uploadVersionOf(item);
+	const { updatedAt } = communityTimestamps(item);
+	const when = formatCommunityDate(updatedAt);
+	return when ? `v${version} · updated ${when}` : `v${version}`;
+}
+
+function appendCommunityDatesEl(parent, item, { versioned = false } = {}) {
+	const text = versioned ? communityVersionLabel(item) : communityDatesMetaText(item);
 	if (!text) return null;
 	const dates = document.createElement('div');
 	dates.className = 'dchat-scene-dates';
@@ -4012,7 +4320,7 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		name.textContent = cs.name;
 		name.title = cs.name + (cs.id ? ` (${cs.id})` : '');
 		nameRow.appendChild(name);
-		appendCommunityDatesEl(nameRow, cs);
+		appendCommunityDatesEl(nameRow, cs, { versioned: true });
 
 		const descWrap = document.createElement('div');
 		descWrap.className = 'dchat-community-desc-wrap';
@@ -4054,6 +4362,25 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 			nameRow.appendChild(badge);
 		}
 		if (owned) {
+			const updateBtn = document.createElement('button');
+			updateBtn.type = 'button';
+			updateBtn.className = 'dchat-btn dchat-community-update-btn';
+			updateBtn.textContent = 'Update with current scene';
+			updateBtn.title = 'Replace this upload with the scene you have open. The share link stays the same.';
+			updateBtn.addEventListener('click', () => {
+				uploadCurrentSceneToCommunity({
+					updateTarget: {
+						id: cs.id,
+						name: cs.name,
+						version: cs.version || 1,
+						allowExport: cs.allowExport !== false,
+						genre: cs.genre || '',
+						subGenre: cs.subGenre || '',
+					},
+					updateOnly: true,
+				});
+			});
+			actions.appendChild(updateBtn);
 			const toggle = document.createElement('button');
 			toggle.className = 'dchat-btn secondary';
 			toggle.dataset.communityExportToggle = cs.id;
@@ -4201,6 +4528,9 @@ function communitySceneFields(data, key) {
 		exportLocked: !communityAllowExport && !data.isOwner,
 		communityKey: key,
 		communityId: data.id || (key.startsWith('id:') ? key.slice(3) : null),
+		communityVersion: uploadVersionOf(data),
+		communityGenre: data.genre || '',
+		communitySubGenre: data.subGenre || '',
 		communityHdri: environmentHdriSignature(data.environmentHdri),
 		communitySig: JSON.stringify(data.codeBlocks),
 		communityOrigin: JSON.stringify(isIdentityOriginRotation(data.originRotation) ? null : normalizeOriginRotation(data.originRotation)),
@@ -5026,30 +5356,122 @@ function liveUserRoots() {
 	return userContentRoots();
 }
 
+let scene2dApi = null;
+let scene2dRuntime = null;
+let scene2dSurface = null;
+let sceneModePreference = 'auto';
+let scene2dView = 'flat';
+// Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
+// top-bar toggle can switch back without asking the model again.
+const sceneVersionCache = Object.create(null);
+let sceneRebuildToken = 0;
+let sceneRebuildArmed = 0;
+
 function newBlockRuntime(key, code) {
 	return {
 		key, code, roots: [], anims: [], timeouts: new Set(), intervals: new Set(), rafs: new Set(),
-		listeners: [], disposers: [], overlay: [], surfaces: [], spawn: new Map()
+		listeners: [], disposers: [], overlay: [], surfaces: [], widgets: [], spawn: new Map(),
+		audio: new Set(), contexts: new Set(), elements: new Set()
 	};
+}
+
+// The block that is executing right now (or one of its timers / frame
+// callbacks). Listeners, audio and DOM nodes it creates are recorded on it
+// so Re-run can remove them instead of stacking another copy.
+let _captureRt = null;
+
+const _nativeAddEvent = EventTarget.prototype.addEventListener;
+const _nativeRemoveEvent = EventTarget.prototype.removeEventListener;
+EventTarget.prototype.addEventListener = function (type, fn, opts) {
+	_nativeAddEvent.call(this, type, fn, opts);
+	const rt = _captureRt;
+	if (rt && typeof fn === 'function') rt.listeners.push([this, type, fn, opts]);
+};
+EventTarget.prototype.removeEventListener = function (type, fn, opts) {
+	_nativeRemoveEvent.call(this, type, fn, opts);
+	const rt = _captureRt;
+	if (!rt) return;
+	const i = rt.listeners.findIndex((row) => row[0] === this && row[1] === type && row[2] === fn);
+	if (i >= 0) rt.listeners.splice(i, 1);
+};
+
+function _trackAudio(audio) {
+	if (_captureRt && audio) _captureRt.audio.add(audio);
+	return audio;
+}
+const _NativeAudio = window.Audio;
+function _SceneAudio(...args) {
+	return _trackAudio(new _NativeAudio(...args));
+}
+_SceneAudio.prototype = _NativeAudio.prototype;
+window.Audio = _SceneAudio;
+for (const name of ['AudioContext', 'webkitAudioContext']) {
+	const Native = window[name];
+	if (typeof Native !== 'function') continue;
+	const Wrapped = function SceneAudioContext(...args) {
+		const ctx = new Native(...args);
+		if (_captureRt) _captureRt.contexts.add(ctx);
+		return ctx;
+	};
+	Wrapped.prototype = Native.prototype;
+	window[name] = Wrapped;
+}
+const _nativeCreateElement = document.createElement.bind(document);
+document.createElement = function (tag, opts) {
+	const el = _nativeCreateElement(tag, opts);
+	if (_captureRt && el) _captureRt.elements.add(el);
+	return el;
+};
+
+function withCapture(rt, fn) {
+	const prev = _captureRt;
+	_captureRt = rt;
+	try { return fn(); }
+	finally { _captureRt = prev; }
+}
+
+function releaseRuntimeMedia(rt) {
+	if (!rt) return;
+	for (const audio of rt.audio || []) {
+		try { audio.pause(); audio.removeAttribute('src'); if (audio.load) audio.load(); } catch { /* ignore */ }
+	}
+	for (const ctx of rt.contexts || []) {
+		try { if (ctx.state !== 'closed') ctx.close(); } catch { /* ignore */ }
+	}
+	for (const el of rt.elements || []) {
+		if (!el || !el.isConnected) continue;
+		if (el.closest && el.closest('#desktop-chat, #app, #gs-2d-root, #gs-modal-root, #gs-dialog-root, #gs-desktop-ui')) continue;
+		if (el.id && systemOverlayIds.has(el.id)) continue;
+		if (el.tagName === 'AUDIO') { try { el.pause(); } catch { /* ignore */ } }
+		try { el.remove(); } catch { /* ignore */ }
+	}
 }
 
 function makeBlockApi(rt, hot) {
 	if (!_blockStates.has(rt.key)) _blockStates.set(rt.key, {});
 	const timers = {
 		setTimeout(fn, ms, ...args) {
-			const id = window.setTimeout(() => { rt.timeouts.delete(id); if (typeof fn === 'function') fn(...args); }, ms);
+			const id = window.setTimeout(() => {
+				rt.timeouts.delete(id);
+				if (typeof fn === 'function') withCapture(rt, () => fn(...args));
+			}, ms);
 			rt.timeouts.add(id);
 			return id;
 		},
 		setInterval(fn, ms, ...args) {
-			const id = window.setInterval(fn, ms, ...args);
+			const id = window.setInterval(() => {
+				if (typeof fn === 'function') withCapture(rt, () => fn(...args));
+			}, ms, ...args);
 			rt.intervals.add(id);
 			return id;
 		},
 		clearTimeout(id) { rt.timeouts.delete(id); window.clearTimeout(id); },
 		clearInterval(id) { rt.intervals.delete(id); window.clearInterval(id); },
 		requestAnimationFrame(fn) {
-			const id = window.requestAnimationFrame((t) => { rt.rafs.delete(id); fn(t); });
+			const id = window.requestAnimationFrame((t) => {
+				rt.rafs.delete(id);
+				withCapture(rt, () => fn(t));
+			});
 			rt.rafs.add(id);
 			return id;
 		},
@@ -5061,8 +5483,9 @@ function makeBlockApi(rt, hot) {
 		state: _blockStates.get(rt.key),
 		onUpdate(fn) {
 			if (typeof fn !== 'function') return fn;
-			window._vrAnimations.push(fn);
-			return fn;
+			const wrapped = (t) => withCapture(rt, () => fn(t));
+			window._vrAnimations.push(wrapped);
+			return wrapped;
 		},
 		on(target, type, fn, opts) {
 			if (!target || typeof target.addEventListener !== 'function') return;
@@ -5070,6 +5493,16 @@ function makeBlockApi(rt, hot) {
 			rt.listeners.push([target, type, fn, opts]);
 		},
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
+		ui: gsDesktopUi.bind(rt),
+		assets: gsAssets.bind(rt),
+		get '2d'() {
+			ensureScene2dFromCode();
+			return scene2dApi;
+		},
+		get '2.5d'() {
+			ensureScene25dFromCode();
+			return gs25dApi;
+		},
 		...timers
 	};
 	return { gs, timers };
@@ -5181,7 +5614,10 @@ function restoreBlockState(snap, rt) {
 /** Undo everything one block run created, leaving every other block alone. */
 function teardownBlock(rt) {
 	if (!rt) return;
+	releaseRuntimeMedia(rt);
 	for (const fn of rt.disposers) { try { fn(); } catch (e) { console.warn('block dispose hook failed', e); } }
+	// Replacing this block (Code tab hot reload / new code) drops only its widgets.
+	try { gsDesktopUi.release(rt); } catch (e) { console.warn('desktop ui release failed', e); }
 	for (const id of rt.timeouts) window.clearTimeout(id);
 	for (const id of rt.intervals) window.clearInterval(id);
 	for (const id of rt.rafs) window.cancelAnimationFrame(id);
@@ -5215,6 +5651,7 @@ function runTrackedBlock(code, key, { hot = false, compiled = null } = {}) {
 }
 
 async function runTrackedBlockNow(code, key, { hot, compiled }) {
+	if (codeRequestsScene2d(code)) ensureScene2dFromCode();
 	const { fn, timers: useTimers } = compiled || compileVrBlock(code);
 	const rt = newBlockRuntime(key, code);
 	const rootsBefore = new Set(liveUserRoots());
@@ -5225,6 +5662,9 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 	const { gs, timers } = makeBlockApi(rt, hot);
 	const args = [THREE, scene, camera, renderer, document, hud, gs];
 	if (useTimers) args.push(...BLOCK_TIMER_PARAMS.map((n) => timers[n]));
+	gsDesktopUi.beginCapture(rt);
+	gsAssets.beginCapture(rt);
+	const stopCapture = () => { gsDesktopUi.endCapture(rt); gsAssets.endCapture(rt); };
 	const finish = () => {
 		reanchorStrayObjects();
 		rt.roots = liveUserRoots().filter((r) => !rootsBefore.has(r));
@@ -5235,20 +5675,28 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		_blockRuntimes.set(key, rt);
 	};
 	let run;
+	const prevCapture = _captureRt;
+	_captureRt = rt;
 	try {
 		run = Promise.resolve(fn(...args));
 	} catch (err) {
+		_captureRt = prevCapture;
 		finish();
+		stopCapture();
 		throw err;
 	}
+	run.then(stopCapture, stopCapture);
 	// A block that keeps awaiting (big model download) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
+	// Capture stays up until the block's own promise settles, so a late
+	// append is still owned by this block.
 	let timer = 0;
 	const capped = new Promise((resolve) => { timer = window.setTimeout(() => resolve('timeout'), BLOCK_ATTRIBUTION_WAIT_MS); });
 	try {
 		const r = await Promise.race([run, capped]);
 		if (r === 'timeout') run.finally(reanchorStrayObjects).catch(() => {});
 	} finally {
+		_captureRt = prevCapture;
 		window.clearTimeout(timer);
 		finish();
 	}
@@ -6085,6 +6533,9 @@ function textForAgent(userMessage, userContent, attachments) {
 // by a paired external agent (the poll loop delivers those replies).
 async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	if (turnEpoch !== sceneEpoch) return;
+	const rebuildToken = sceneRebuildArmed;
+	const rebuildCancelled = rebuildToken && rebuildToken !== sceneRebuildToken;
+	sceneRebuildArmed = 0;
 	const { displayText, codeBlocks } = parseVrExecBlocks(rawText);
 	const shownBlocks = codeBlocks.slice();
 
@@ -6096,6 +6547,19 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 		codeBlockCount: codeBlocks.length, executedBlocks: shownBlocks
 	});
 
+	if (rebuildCancelled) {
+		setSceneViewStatus('');
+		updateStatus('Switched back', 'connected');
+		renderDomChat();
+		return;
+	}
+	if (rebuildToken && codeBlocks.length > 0) {
+		clearUserObjects();
+		executedCodeBlocks = [];
+		if (activeScene) activeScene.codeBlocks = [];
+		sceneEnv.dim = playbackSceneMode(sceneEnv.dim);
+	}
+	if (rebuildToken) setSceneViewStatus('');
 	if (codeBlocks.length > 0) {
 		let execCount = 0;
 		let fixCount = 0;
@@ -6148,6 +6612,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	} else {
 		updateStatus('Connected', 'connected');
 	}
+	renderSceneViewToggle();
 }
 
 // ============================================================================
@@ -6156,6 +6621,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 async function sendMessage(userMessage) {
 	if (isLoading) return;
 	if (!userMessage.trim() && pendingAttachments.length === 0) return;
+	try { applyPromptSceneMode(typeof userMessage === 'string' ? userMessage : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 
 	// Fold attachments into this message, then clear the staging area - see
 	// buildUserContent() for how each attachment kind/backend is shaped.
@@ -6183,6 +6649,7 @@ async function sendMessage(userMessage) {
 	// is drawn immediately — otherwise it only appears on the next render (which
 	// previously required a click/interaction to trigger).
 	isLoading = true;
+	syncRerunButton();
 	sendButton.disabled = true;
 	updateStatus('Sending...', '');
 	renderDomChat();
@@ -6258,6 +6725,7 @@ async function sendMessage(userMessage) {
 			sendButton.disabled = false;
 			renderDomChat();
 		}
+		syncRerunButton();
 	}
 }
 
@@ -6332,8 +6800,9 @@ GSMerge.initCommunityMerge({
 	parseVrExecBlocks: (text) => parseVrExecBlocks(text),
 	callChat: async (apiMessages) => {
 		isLoading = true;
+		syncRerunButton();
 		renderDomChat();
-		try { return await callSceneChatBackend(apiMessages); } finally { isLoading = false; renderDomChat(); }
+		try { return await callSceneChatBackend(apiMessages); } finally { isLoading = false; renderDomChat(); syncRerunButton(); }
 	},
 	// The merged scene replaces the active scene (and its chat); neither
 	// original is touched. Failing blocks go through the normal auto-fix
@@ -6795,8 +7264,11 @@ let modelTransformDragging = false;
 	}
 }
 
+// Set once 2.5D owns the camera. sceneEnv is declared later, so this flag is
+// what the control setup can read while the module is still starting.
+let gs25dLockCamera = false;
 function cameraControlsSuspended() {
-	return !!(renderer.xr.isPresenting || mobileXRMode || modelTransformDragging);
+	return !!(renderer.xr.isPresenting || mobileXRMode || modelTransformDragging || gs25dLockCamera);
 }
 
 const cameraControls = createCameraControls({
@@ -7608,7 +8080,7 @@ function setSceneEnv(patch, { persist = true } = {}) {
 
 function renderSceneEnvUi() {
 	document.querySelectorAll('#dchat-dim-mode [data-dim]').forEach((btn) => {
-		const on = btn.dataset.dim === sceneEnv.dim;
+		const on = btn.dataset.dim === sceneModePreference;
 		btn.classList.toggle('active', on);
 		btn.setAttribute('aria-checked', on ? 'true' : 'false');
 	});
@@ -7619,17 +8091,33 @@ function renderSceneEnvUi() {
 		btn.classList.toggle('active', on);
 		btn.setAttribute('aria-checked', on ? 'true' : 'false');
 	});
+	const viewRow = document.getElementById('dchat-2d-view');
+	if (viewRow) viewRow.hidden = sceneEnv.dim !== '2d';
+	document.querySelectorAll('#dchat-2d-view [data-view]').forEach((btn) => {
+		const on = btn.dataset.view === scene2dView;
+		btn.classList.toggle('active', on);
+		btn.setAttribute('aria-checked', on ? 'true' : 'false');
+	});
 	const note = document.getElementById('dchat-dim-note');
-	if (note) note.textContent = SCENE_ENV_NOTES[lib] || '';
+	if (note) {
+		const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
+		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[lib] || ''}`;
+		note.textContent = sceneModePreference === 'auto'
+			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D, and a VR world or walkthrough is 3D.`
+			: how;
+	}
 }
 
 document.querySelectorAll('#dchat-dim-mode [data-dim]').forEach((btn) => {
-	btn.addEventListener('click', () => setSceneEnv({ dim: btn.dataset.dim }));
+	btn.addEventListener('click', () => setSceneModePreference(btn.dataset.dim));
 });
 document.querySelectorAll('#dchat-dim-sub [data-dim-lib]').forEach((btn) => {
 	btn.addEventListener('click', () => {
 		setSceneEnv(btn.dataset.forDim === '2d' ? { lib2d: btn.dataset.dimLib } : { lib3d: btn.dataset.dimLib });
 	});
+});
+document.querySelectorAll('#dchat-2d-view [data-view]').forEach((btn) => {
+	btn.addEventListener('click', () => setScene2dView(btn.dataset.view));
 });
 
 const DEP_STATUS_LABELS = { idle: 'Not loaded', loading: 'Loading…', loaded: 'Loaded', error: 'Failed to load' };
@@ -7681,6 +8169,766 @@ if (GS_DEPS) GS_DEPS.onChange(renderDependenciesUi);
 renderDependenciesUi();
 renderSceneEnvUi();
 if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
+
+try {
+	const savedPref = localStorage.getItem('gs.sceneModePreference');
+	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') sceneModePreference = savedPref;
+	const savedView = localStorage.getItem('gs.scene2dView');
+	if (savedView === 'flat' || savedView === 'window') scene2dView = savedView;
+} catch { /* storage blocked */ }
+if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
+else sceneEnv.dim = '3d';
+
+function ensureScene2dWindow() {
+	if (scene2dSurface && scene2dSurface.mesh && scene2dSurface.mesh.geometry) return scene2dSurface;
+	// Live texture of the same 2D canvas (CanvasTexture, refreshed every
+	// frame). drawElementImage is not required: we already own the canvas.
+	scene2dSurface = gsCreateCanvasSurface({
+		canvas: scene2dRuntime.canvas,
+		context: null,
+		widthMeters: 1.6,
+		name: 'gs-2d-window',
+		addToScene: false,
+	});
+	scene2dSurface.persistent = true;
+	scene2dSurface.mesh.visible = false;
+	systemObjectIds.add(scene2dSurface.mesh.uuid);
+	return scene2dSurface;
+}
+
+// Upright panel about 1.8 m in front of the eyes, long side about 1.5 m,
+// aspect taken from the canvas so a portrait page is not stretched.
+function placeScene2dPanel(surface) {
+	if (!surface || !surface.mesh) return;
+	const mesh = surface.mesh;
+	camera.updateMatrixWorld();
+	const eye = camera.getWorldPosition(new THREE.Vector3());
+	const forward = new THREE.Vector3();
+	camera.getWorldDirection(forward);
+	forward.y = 0;
+	if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+	forward.normalize();
+	const pos = eye.clone().addScaledVector(forward, 1.8);
+	const parent = mesh.parent || getWorldContentParent();
+	parent.updateWorldMatrix(true, false);
+	parent.worldToLocal(pos);
+	mesh.position.copy(pos);
+	mesh.up.set(0, 1, 0);
+	mesh.lookAt(eye);
+	const c = scene2dRuntime.canvas;
+	const aspect = c.height / Math.max(1, c.width);
+	surface.widthMeters = aspect >= 1 ? 1.5 / aspect : 1.5;
+	surface._aspect = -1;
+	surface.update();
+}
+
+// 2.5D looks like a flat game. Meshes keep their depth, but the camera is
+// fixed: side-on or straight down, narrow field of view, fitted to the
+// viewport. It pans with a player on that plane only. In VR the same meshes
+// become a diorama in front of the headset instead of this flat view.
+let gs25dRig = null;
+let gs25dSavedCam = null;
+let gs25dDiorama = false;
+const _25box = new THREE.Box3();
+const _25size = new THREE.Vector3();
+const _25center = new THREE.Vector3();
+const _25point = new THREE.Vector3();
+
+function ensure25dRig() {
+	if (gs25dRig) return gs25dRig;
+	gs25dRig = new THREE.Group();
+	gs25dRig.name = 'gs-25d-rig';
+	scene.add(gs25dRig);
+	systemObjectIds.add(gs25dRig.uuid);
+	return gs25dRig;
+}
+
+function adopt25dChildren() {
+	const rig = ensure25dRig();
+	for (const child of [...scene.children]) {
+		if (child === rig || child === camera) continue;
+		if (systemObjectIds.has(child.uuid)) continue;
+		rig.attach(child);
+	}
+}
+
+function release25dRig() {
+	if (!gs25dRig) return;
+	gs25dRig.position.set(0, 0, 0);
+	gs25dRig.quaternion.identity();
+	gs25dRig.scale.set(1, 1, 1);
+	gs25dRig.updateMatrixWorld(true);
+	for (const child of [...gs25dRig.children]) scene.attach(child);
+	scene.remove(gs25dRig);
+	systemObjectIds.delete(gs25dRig.uuid);
+	gs25dRig = null;
+	gs25dDiorama = false;
+}
+
+function playBounds25d() {
+	if (!gs25dRig || !gs25dRig.children.length) return null;
+	_25box.setFromObject(gs25dRig);
+	if (_25box.isEmpty()) return null;
+	_25box.getSize(_25size);
+	_25box.getCenter(_25center);
+	if (!Number.isFinite(_25size.x)) return null;
+	return { size: _25size, center: _25center };
+}
+
+// Look straight at the largest face. A side-scroller is thin along Z, so this
+// is a side view. A board is thin along its normal, so the whole grid faces
+// the camera. Never default to a view that turns the board edge-on.
+function viewAxis25d(size) {
+	if (size.x <= size.y && size.x <= size.z) return 'x';
+	if (size.y <= size.x && size.y <= size.z) return 'y';
+	return 'z';
+}
+
+function enter25dCamera() {
+	if (gs25dSavedCam) return;
+	gs25dSavedCam = {
+		fov: camera.fov,
+		pos: camera.position.clone(),
+		quat: camera.quaternion.clone(),
+		up: camera.up.clone(),
+	};
+	camera.fov = 18;
+	camera.updateProjectionMatrix();
+	gs25dLockCamera = true;
+	try { cameraControls.refreshEnabled(); } catch { /* controls not ready */ }
+}
+
+function leave25dCamera() {
+	if (gs25dApi) gs25dApi.hide();
+	if (!gs25dSavedCam && !gs25dRig) return;
+	if (gs25dSavedCam) {
+		camera.fov = gs25dSavedCam.fov;
+		camera.position.copy(gs25dSavedCam.pos);
+		camera.quaternion.copy(gs25dSavedCam.quat);
+		camera.up.copy(gs25dSavedCam.up);
+		camera.updateProjectionMatrix();
+		gs25dSavedCam = null;
+	}
+	gs25dLockCamera = false;
+	try { cameraControls.refreshEnabled(); } catch { /* controls not ready */ }
+	hide25dBoard();
+	release25dRig();
+}
+
+function hide25dBoard() {
+	if (gs25dBoard) gs25dBoard.group.visible = false;
+}
+
+function frame25dCamera() {
+	hide25dBoard();
+	adopt25dChildren();
+	if (gs25dDiorama && gs25dRig) {
+		gs25dRig.position.set(0, 0, 0);
+		gs25dRig.quaternion.identity();
+		gs25dRig.scale.set(1, 1, 1);
+		gs25dRig.updateMatrixWorld(true);
+		gs25dDiorama = false;
+	}
+	enter25dCamera();
+	const b = playBounds25d();
+	const center = b ? b.center.clone() : new THREE.Vector3(0, 1, -2);
+	const size = b ? b.size : new THREE.Vector3(4, 2, 0.4);
+	const axis = viewAxis25d(size);
+	const fov = THREE.MathUtils.degToRad(camera.fov || 18);
+	const aspect = Math.max(0.3, camera.aspect || 1);
+	const tan = Math.tan(fov / 2);
+	const halfW = Math.max(0.05, (axis === 'x' ? size.z : size.x) / 2);
+	const halfH = Math.max(0.05, (axis === 'y' ? size.z : size.y) / 2);
+	const dist = Math.max(halfH / tan, halfW / (tan * aspect)) * 1.14;
+	if (axis === 'y') {
+		camera.up.set(0, 0, -1);
+		camera.position.set(center.x, center.y + dist, center.z);
+	} else if (axis === 'x') {
+		camera.up.set(0, 1, 0);
+		camera.position.set(center.x + dist, center.y, center.z);
+	} else {
+		camera.up.set(0, 1, 0);
+		camera.position.set(center.x, center.y, center.z + dist);
+	}
+	camera.lookAt(center);
+	camera.near = Math.max(0.01, dist / 80);
+	camera.far = Math.max(camera.near + 1, dist + Math.max(size.x, size.y, size.z) * 6 + 20);
+	camera.updateProjectionMatrix();
+}
+
+// The live 2D canvas, extruded into a lit board and faced head-on. Same
+// pixels, same state, same taps (the plane is a canvas surface).
+let gs25dBoard = null;
+function ensure25dBoard() {
+	if (gs25dBoard) return gs25dBoard;
+	const surface = gsCreateCanvasSurface({
+		canvas: scene2dRuntime.canvas,
+		context: null,
+		widthMeters: 1.6,
+		name: 'gs-25d-board',
+		addToScene: false,
+	});
+	surface.persistent = true;
+	const previous = surface.mesh.material;
+	const face = new THREE.MeshStandardMaterial({
+		map: surface.texture,
+		emissiveMap: surface.texture,
+		emissive: new THREE.Color(0xffffff),
+		emissiveIntensity: 0.62,
+		roughness: 0.42,
+		metalness: 0,
+		side: THREE.FrontSide,
+		toneMapped: false,
+	});
+	surface.mesh.material = face;
+	previous.dispose();
+	const bevelMat = new THREE.MeshStandardMaterial({ color: 0xd7b56d, roughness: 0.38, metalness: 0.12 });
+	const bevel = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), bevelMat);
+	bevel.name = 'gs-25d-bevel';
+	const shadow = new THREE.Mesh(
+		new THREE.PlaneGeometry(1, 1),
+		new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false })
+	);
+	shadow.name = 'gs-25d-shadow';
+	const group = new THREE.Group();
+	group.name = 'gs-25d-board-root';
+	group.add(shadow);
+	group.add(bevel);
+	group.add(surface.mesh);
+	const amb = new THREE.AmbientLight(0xffffff, 0.55);
+	const key = new THREE.DirectionalLight(0xffffff, 1.35);
+	key.position.set(0.45, 1.1, 1.4);
+	group.add(amb);
+	group.add(key);
+	group.add(key.target);
+	scene.add(group);
+	systemObjectIds.add(group.uuid);
+	systemObjectIds.add(bevel.uuid);
+	systemObjectIds.add(shadow.uuid);
+	systemObjectIds.add(surface.mesh.uuid);
+	group.visible = false;
+	gs25dBoard = { group, bevel, shadow, surface, face };
+	return gs25dBoard;
+}
+
+function layout25dBoard() {
+	const board = ensure25dBoard();
+	const wPx = Math.max(1, scene2dRuntime.api.width);
+	const hPx = Math.max(1, scene2dRuntime.api.height);
+	const h = 1.8;
+	const w = h * (wPx / hPx);
+	const lip = Math.min(w, h) * 0.04;
+	const depth = lip;
+	board.surface.widthMeters = w;
+	board.surface._aspect = -1;
+	board.surface.update();
+	board.surface.mesh.position.set(0, 0, depth * 0.5 + 0.006);
+	board.bevel.scale.set(w + lip * 2, h + lip * 2, depth);
+	board.bevel.position.set(0, 0, 0);
+	board.shadow.scale.set(w + lip * 2.4, h + lip * 2.4, 1);
+	board.shadow.position.set(lip * 0.85, -lip * 0.7, -0.01);
+	board.group.visible = true;
+	board.surface.mesh.visible = true;
+	return { board, w: w + lip * 2.4, h: h + lip * 2.4 };
+}
+
+function frame25dBoard() {
+	const { w, h } = layout25dBoard();
+	const board = gs25dBoard;
+	if (gs25dDiorama) {
+		board.group.position.set(0, 0, 0);
+		board.group.quaternion.identity();
+		board.group.scale.set(1, 1, 1);
+		gs25dDiorama = false;
+	}
+	enter25dCamera();
+	const fov = THREE.MathUtils.degToRad(18);
+	camera.fov = 18;
+	const aspect = Math.max(0.3, camera.aspect || 1);
+	const tan = Math.tan(fov / 2);
+	const dist = Math.max((h / 2) / tan, (w / 2) / (tan * aspect)) * 1.1;
+	camera.up.set(0, 1, 0);
+	camera.position.set(0, 0, dist);
+	camera.lookAt(0, 0, 0);
+	camera.near = Math.max(0.01, dist / 80);
+	camera.far = dist + 30;
+	camera.updateProjectionMatrix();
+	board.surface.texture.needsUpdate = true;
+}
+
+function place25dBoardDiorama() {
+	layout25dBoard();
+	const group = gs25dBoard.group;
+	group.position.set(0, 0, 0);
+	group.quaternion.identity();
+	group.scale.set(1, 1, 1);
+	group.updateMatrixWorld(true);
+	const long = Math.max(gs25dBoard.bevel.scale.x, gs25dBoard.bevel.scale.y, 0.2);
+	const s = 1.4 / long;
+	group.scale.setScalar(s);
+	group.updateMatrixWorld(true);
+	camera.updateMatrixWorld();
+	const eye = camera.getWorldPosition(new THREE.Vector3());
+	const forward = new THREE.Vector3();
+	camera.getWorldDirection(forward);
+	forward.y = 0;
+	if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+	forward.normalize();
+	group.position.copy(eye).addScaledVector(forward, 1.8);
+	group.lookAt(eye.x, group.position.y, eye.z);
+	gs25dDiorama = true;
+}
+
+function place25dDiorama() {
+	adopt25dChildren();
+	if (!gs25dRig || !gs25dRig.children.length) return;
+	gs25dRig.position.set(0, 0, 0);
+	gs25dRig.quaternion.identity();
+	gs25dRig.scale.set(1, 1, 1);
+	gs25dRig.updateMatrixWorld(true);
+	const b = playBounds25d();
+	if (!b) return;
+	const long = Math.max(b.size.x, b.size.y, b.size.z, 0.2);
+	const s = 1.4 / long;
+	gs25dRig.scale.setScalar(s);
+	gs25dRig.updateMatrixWorld(true);
+	const center = playBounds25d().center.clone();
+	camera.updateMatrixWorld();
+	const eye = camera.getWorldPosition(new THREE.Vector3());
+	const forward = new THREE.Vector3();
+	camera.getWorldDirection(forward);
+	forward.y = 0;
+	if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+	forward.normalize();
+	const pos = eye.clone().addScaledVector(forward, 1.8);
+	gs25dRig.position.copy(pos).sub(center);
+	gs25dDiorama = true;
+}
+
+function update25dCamera() {
+	if (renderer.xr.isPresenting) {
+		if (gs25dApi && (gs25dApi.userBuilt || gs25dApi.active || scene2dLive)) gs25dApi.placeDiorama(camera);
+		else if (scene2dLive) {
+			if (!gs25dDiorama) place25dBoardDiorama();
+		} else if (!gs25dDiorama) place25dDiorama();
+		return;
+	}
+	// Generated scenes use gs['2.5d']. A 2D canvas that was switched here is
+	// extruded with the same helpers, so the look does not depend on the game.
+	if (scene2dLive && gs25dApi && !gs25dApi.userBuilt) {
+		gs25dApi.extrudeCanvas(scene2dRuntime.canvas, scene2dRuntime.api.width, scene2dRuntime.api.height);
+	}
+	if (gs25dApi && (gs25dApi.userBuilt || gs25dApi.hasPieces() || scene2dLive)) {
+		hide25dBoard();
+		enter25dCamera();
+		gs25dApi.frame(camera);
+		return;
+	}
+	if (scene2dLive) frame25dBoard();
+	else frame25dCamera();
+}
+
+function applyScene2dPresentation() {
+	if (!scene2dRuntime) return;
+	const board = sceneEnv.dim === '2.5d' && scene2dLive;
+	scene2dRuntime.api.setMode(board ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d');
+	if (!board) scene2dRuntime.api.setView(scene2dView);
+	hide25dBoard();
+	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window') {
+		const surface = ensureScene2dWindow();
+		const parent = getWorldContentParent();
+		if (surface.mesh.parent !== parent) parent.add(surface.mesh);
+		surface.mesh.visible = true;
+		placeScene2dPanel(surface);
+	} else if (scene2dSurface) {
+		scene2dSurface.mesh.visible = false;
+	}
+	renderSceneEnvUi();
+	renderSceneViewToggle();
+}
+
+function renderSceneViewToggle() {
+	const root = document.getElementById('gs-scene-view');
+	if (!root) return;
+	const shown = sceneEnv.dim === '2.5d' ? '2.5d'
+		: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
+		: sceneEnv.dim === '2d' ? '2d'
+		: '3d';
+	for (const b of root.querySelectorAll('button')) {
+		const id = b.dataset.sceneView;
+		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
+		b.disabled = false;
+	}
+	syncRerunButton();
+}
+
+function sceneIsBuilding() {
+	const el = document.getElementById('gs-scene-view-status');
+	if (!el || el.hidden) return false;
+	return /^Building\b/.test(el.textContent || '');
+}
+
+function syncRerunButton() {
+	const btn = document.getElementById('gs-rerun-btn');
+	if (!btn) return;
+	const disabled = _rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode();
+	btn.disabled = disabled;
+	btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+}
+
+let _rerunBusy = false;
+
+async function rerunCurrentScene() {
+	if (_rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode()) return;
+	const sc = activeScene;
+	const sceneCodes = (sc?.codeBlocks || []).map((block) => String(block));
+	const sessionCodes = executedCodeBlocks.map((block) => String(block));
+	if (!sceneCodes.length && !sessionCodes.length) return;
+	const href = location.href;
+	_rerunBusy = true;
+	syncRerunButton();
+	try {
+		if (sc && sc.loadedFrom === 'community') {
+			const review = await reviewCommunityCode(sceneCodes, sc.communityId || sc.id);
+			if (!review.safe) {
+				await showSecurityDialog({
+					title: 'Scene blocked',
+					intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
+					findings: review.findings,
+					report: true,
+				});
+				return;
+			}
+		}
+		_rerunHoldMode = true;
+		clearUserObjects();
+		if (sc) {
+			for (let i = 0; i < sceneCodes.length; i++) {
+				await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
+			}
+		}
+		for (let i = 0; i < sessionCodes.length; i++) {
+			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
+		}
+		applyScene2dPresentation();
+		if (sceneEnv.dim === '2.5d') update25dCamera();
+		notifyCodeEditorExternalChange();
+		const btn = document.getElementById('gs-rerun-btn');
+		if (btn) btn.dataset.runs = String(Number(btn.dataset.runs || 0) + 1);
+		updateStatus('Scene re-run', 'connected');
+	} catch (err) {
+		console.error('Re-run failed:', err);
+		updateStatus(`Re-run failed: ${err.message || err}`, 'error');
+	} finally {
+		_rerunHoldMode = false;
+		_rerunBusy = false;
+		syncRerunButton();
+		if (location.href !== href) console.warn('Re-run changed the page URL');
+	}
+}
+
+function sceneHasCode() {
+	return (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length > 0;
+}
+
+function enterEmptyMode(id) {
+	sceneModePreference = id === '2d' || id === '2.5d' || id === '3d' ? id : '3d';
+	try { localStorage.setItem('gs.sceneModePreference', sceneModePreference); } catch { /* storage blocked */ }
+	sceneEnv.dim = sceneModePreference === 'auto' ? '3d' : sceneModePreference;
+	if (sceneEnv.dim === '2d') scene2dView = 'flat';
+	if (sceneEnv.dim === '2.5d') gs25dApi?.presentEmpty();
+	else gs25dApi?.clearPlaceholders();
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+}
+
+function placeSceneViewStatus() {
+	const el = document.getElementById('gs-scene-view-status');
+	if (!el || el.hidden) return;
+	const chat = document.getElementById('desktop-chat');
+	const header = document.getElementById('desktop-chat-header');
+	const chatGone = !chat || chat.classList.contains('hidden') || chat.hidden;
+	let below = 0;
+	if (!chatGone && header) {
+		const rect = header.getBoundingClientRect();
+		if (rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight) below = rect.bottom + 8;
+	}
+	el.style.bottom = 'auto';
+	el.style.top = below > 0
+		? `max(${Math.round(below)}px, calc(env(safe-area-inset-top, 0px) + 8px))`
+		: 'calc(env(safe-area-inset-top, 0px) + 12px)';
+	if (chatGone) return;
+	const toast = el.getBoundingClientRect();
+	const panel = chat.getBoundingClientRect();
+	const overlaps = toast.width > 0 && toast.left < panel.right - 4 && toast.right > panel.left + 4
+		&& toast.top < panel.bottom - 4 && toast.bottom > panel.top + 4;
+	if (!overlaps) return;
+	const gap = 8;
+	if (panel.bottom > 0 && window.innerHeight - panel.bottom - gap - toast.height >= 8) {
+		const y = Math.round(panel.bottom + gap);
+		el.style.top = `max(${y}px, calc(env(safe-area-inset-top, 0px) + 8px))`;
+		return;
+	}
+	el.style.top = 'auto';
+	el.style.bottom = 'calc(env(safe-area-inset-bottom, 0px) + 12px)';
+}
+
+function setSceneViewStatus(text) {
+	const el = document.getElementById('gs-scene-view-status');
+	if (!el) return;
+	el.hidden = !text;
+	el.textContent = text || '';
+	placeSceneViewStatus();
+	syncRerunButton();
+}
+
+window.addEventListener('resize', placeSceneViewStatus);
+window.visualViewport?.addEventListener('resize', placeSceneViewStatus);
+window.visualViewport?.addEventListener('scroll', placeSceneViewStatus);
+const statusChat = document.getElementById('desktop-chat');
+if (statusChat && typeof MutationObserver === 'function') {
+	const watch = new MutationObserver(() => placeSceneViewStatus());
+	watch.observe(statusChat, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+	const statusHeader = document.getElementById('desktop-chat-header');
+	if (statusHeader) watch.observe(statusHeader, { attributes: true, attributeFilter: ['style'] });
+}
+
+function setSceneModePreference(next, { persist = true } = {}) {
+	sceneModePreference = normalizeSceneModePreference(next);
+	if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
+	if (persist) {
+		try { localStorage.setItem('gs.sceneModePreference', sceneModePreference); } catch { /* storage blocked */ }
+	}
+	applyScene2dPresentation();
+}
+
+function setScene2dView(next, { persist = true } = {}) {
+	scene2dView = normalizeScene2dView(next);
+	if (persist) {
+		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
+	}
+	applyScene2dPresentation();
+}
+
+function applyLoadedSceneMode(data) {
+	const mode = playbackSceneMode(data && data.sceneMode);
+	sceneEnv.dim = mode;
+	if (data && (data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '2.5d' || data.sceneModePreference === '3d')) {
+		sceneModePreference = data.sceneModePreference;
+	} else {
+		sceneModePreference = mode;
+	}
+	if (data && (data.scene2dView === 'flat' || data.scene2dView === 'window')) scene2dView = data.scene2dView;
+	try {
+		localStorage.setItem('gs.sceneModePreference', sceneModePreference);
+		localStorage.setItem('gs.scene2dView', scene2dView);
+	} catch { /* storage blocked */ }
+	applyScene2dPresentation();
+}
+
+function applyPromptSceneMode(prompt) {
+	const decision = decideSceneMode({ prompt, preference: sceneModePreference });
+	sceneEnv.dim = decision.mode;
+	applyScene2dPresentation();
+	return decision;
+}
+
+// A block that touches gs['2d'] is a 2D scene even when the prompt decision
+// stayed on 3D (tic tac toe, or code that arrived from an external agent).
+// Coming from 3D opens the flat page. An already-windowed 2D scene stays put.
+function ensureScene25dFromCode() {
+	scene25dLive = true;
+	if (!gs25dApi) return;
+	if (_rerunHoldMode) return;
+	if (sceneEnv.dim === '2.5d' || sceneEnv.dim === '2d') return;
+	sceneEnv.dim = '2.5d';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+}
+
+function ensureScene2dFromCode() {
+	scene2dLive = true;
+	if (!scene2dRuntime) return;
+	if (_rerunHoldMode) return;
+	// Already showing this canvas (flat, in the 3D panel, or on the 2.5D
+	// board). An onUpdate that reads gs['2d'] must not snap the view back.
+	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') return;
+	sceneEnv.dim = '2d';
+	scene2dView = 'flat';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+}
+
+scene2dRuntime = createScene2dRuntime(document);
+gs25dApi = createScene25d(THREE, scene, (obj) => systemObjectIds.add(obj.uuid));
+gs25dApi.setPlayPointer((px, py, type) => {
+	const canvas = scene2dRuntime.canvas;
+	const rect = canvas.getBoundingClientRect();
+	const w = Math.max(1, scene2dRuntime.api.width);
+	const h = Math.max(1, scene2dRuntime.api.height);
+	const clientX = rect.width > 0 ? rect.left + (px / w) * rect.width : px;
+	const clientY = rect.height > 0 ? rect.top + (py / h) * rect.height : py;
+	const buttons = type === 'up' ? 0 : 1;
+	const init = { bubbles: true, cancelable: true, composed: true, view: window, clientX, clientY, button: 0, buttons };
+	const fire = (ev) => {
+		Object.defineProperty(ev, 'offsetX', { value: px });
+		Object.defineProperty(ev, 'offsetY', { value: py });
+		canvas.dispatchEvent(ev);
+	};
+	fire(new PointerEvent(type === 'up' ? 'pointerup' : 'pointerdown', { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+	if (type === 'up') fire(new MouseEvent('click', init));
+});
+scene2dApi = scene2dRuntime.api;
+window.gs2d = scene2dApi;
+scene2dRuntime.setOnFrame(() => { if (scene2dSurface) scene2dSurface.texture.needsUpdate = true; });
+function playingSceneMode() {
+	return sceneEnv.dim === '2.5d' ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d';
+}
+
+function cacheCurrentVersion() {
+	const blocks = {
+		sceneBlocks: [...(activeScene?.codeBlocks || [])].map(String),
+		sessionBlocks: executedCodeBlocks.map(String),
+	};
+	if (!blocks.sceneBlocks.length && !blocks.sessionBlocks.length) return;
+	sceneVersionCache[playingSceneMode()] = { ...blocks, view: scene2dView };
+}
+
+async function replaySceneBlocks(sceneBlocks, sessionBlocks) {
+	if (activeScene) activeScene.codeBlocks = sceneBlocks.slice();
+	executedCodeBlocks = sessionBlocks.slice();
+	clearUserObjects();
+	const sc = activeScene;
+	for (let i = 0; i < (sc?.codeBlocks || []).length; i++) {
+		await executeVrCode(sc.codeBlocks[i], sceneBlockKey(sc, i));
+	}
+	for (let i = 0; i < executedCodeBlocks.length; i++) {
+		await executeVrCode(executedCodeBlocks[i], sessionBlockKey(i));
+	}
+	try { syncCodeEditorFromState({ force: true }); } catch { /* editor not ready */ }
+}
+
+async function restoreSceneVersion(mode) {
+	const snap = sceneVersionCache[mode];
+	if (!snap) return false;
+	sceneRebuildToken += 1;
+	sceneRebuildArmed = 0;
+	sceneEnv.dim = mode;
+	if (mode === '2d') scene2dView = snap.view === 'window' ? 'window' : 'flat';
+	applyScene2dPresentation();
+	await replaySceneBlocks(snap.sceneBlocks, snap.sessionBlocks);
+	setSceneViewStatus('');
+	updateStatus(mode === '2.5d' ? 'Restored 2.5D' : mode === '2d' ? 'Restored 2D' : 'Restored 3D', 'connected');
+	renderSceneViewToggle();
+	return true;
+}
+
+function rebuildPrompt(target) {
+	if (target === '2.5d') {
+		return 'Rebuild the current game as 2.5D. The response must be a 2.5D scene: put the playable code in a vr-exec block that uses gs[\'2.5d\'] (setSize, layer, raisedBox, raisedButton, raisedPanel, raisedText, token). Keep the same rules, layout and state. Do not reply with prose only. Do not pass a tiny depth and do not move the camera.';
+	}
+	return 'Rebuild the current game as 2D. The response must be a 2D scene: put the playable code in a vr-exec block that uses gs[\'2d\'] (canvas, ctx, width, height, onResize, onUpdate). Keep the same rules and state. Lay out from gs[\'2d\'].width and height. Do not reply with prose only and do not build a THREE scene.';
+}
+
+async function chooseScenePresentation(id) {
+	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat'); return; }
+	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window'); return; }
+	// A live 2D canvas stays that game. 2.5D is the same picture on a board,
+	// not a newly generated scene, so the cells and the state do not change.
+	if (scene2dLive && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
+		if (id === '2.5d') {
+			sceneEnv.dim = '2.5d';
+			applyScene2dPresentation();
+			return;
+		}
+		if (id === '2d' && sceneEnv.dim === '2.5d') {
+			sceneEnv.dim = '2d';
+			scene2dView = 'flat';
+			applyScene2dPresentation();
+			return;
+		}
+		if (id === '3d' && sceneEnv.dim === '2.5d') {
+			sceneEnv.dim = '2d';
+			scene2dView = 'window';
+			applyScene2dPresentation();
+			return;
+		}
+	}
+	if (id === '2.5d' && sceneEnv.dim === '2.5d') {
+		applyScene2dPresentation();
+		return;
+	}
+	if (id === '3d' && sceneEnv.dim === '2.5d' && sceneVersionCache['3d']) {
+		cacheCurrentVersion();
+		sceneModePreference = '3d';
+		try { localStorage.setItem('gs.sceneModePreference', '3d'); } catch { /* storage blocked */ }
+		await restoreSceneVersion('3d');
+		return;
+	}
+	if ((id === '2d' || id === '2.5d') && sceneVersionCache[id] && sceneEnv.dim !== id) {
+		cacheCurrentVersion();
+		sceneModePreference = id;
+		try { localStorage.setItem('gs.sceneModePreference', id); } catch { /* storage blocked */ }
+		await restoreSceneVersion(id);
+		return;
+	}
+	if (!sceneHasCode()) {
+		enterEmptyMode(id);
+		return;
+	}
+	if (id === '3d' && sceneEnv.dim === '3d') return;
+	if (id === '3d') {
+		sceneModePreference = '3d';
+		try { localStorage.setItem('gs.sceneModePreference', '3d'); } catch { /* storage blocked */ }
+		sceneEnv.dim = '3d';
+		gs25dApi?.clearPlaceholders();
+		applyScene2dPresentation();
+		return;
+	}
+	sceneModePreference = id;
+	try { localStorage.setItem('gs.sceneModePreference', id); } catch { /* storage blocked */ }
+	cacheCurrentVersion();
+	const token = ++sceneRebuildToken;
+	sceneRebuildArmed = token;
+	const label = id === '2.5d' ? 'Building 2.5D…' : 'Building 2D…';
+	setSceneViewStatus(label);
+	updateStatus(label, '');
+	renderSceneViewToggle();
+	try {
+		await sendMessage(rebuildPrompt(id));
+	} catch (err) {
+		if (token === sceneRebuildToken) {
+			sceneRebuildArmed = 0;
+			setSceneViewStatus('');
+			updateStatus(err?.message || 'Could not rebuild', 'error');
+		}
+	}
+}
+
+window.gsSceneMode = {
+	decide: decideSceneMode,
+	preference: () => sceneModePreference,
+	playing: () => sceneEnv.dim,
+	view: () => scene2dView,
+	setPreference: (v) => setSceneModePreference(v),
+	setView: (v) => setScene2dView(v),
+	setStatus: (text) => setSceneViewStatus(text),
+	applyRecord: (data) => applyLoadedSceneMode(data),
+	choose: (id) => chooseScenePresentation(id),
+	// Lets a test (or a later switch) restore a version without the model.
+	preloadVersion(mode, blocks) {
+		sceneVersionCache[mode] = {
+			sceneBlocks: [],
+			sessionBlocks: [...blocks].map(String),
+			view: 'flat',
+		};
+		renderSceneViewToggle();
+	},
+};
+applyScene2dPresentation();
+if (!sceneHasCode() && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
+	if (sceneEnv.dim === '2.5d') gs25dApi?.presentEmpty();
+}
 
 // Canvas surfaces: a <canvas> shown on a plane in the 3D scene so 2D (p5 /
 // canvas) and raw-WebGL content is visible on desktop, phone and in a
@@ -7908,14 +9156,19 @@ const _tmpSurfNormal = new THREE.Vector3();
 // Desktop mouse / phone touch on a surface in the 3D view. Capture phase on
 // the WebGL canvas so a press that lands on a sketch doesn't also orbit.
 const _surfaceNdc = new THREE.Vector2();
-let _desktopSurfaceDrag = null; // { surface, pointerId }
+let _desktopSurfaceDrag = null; // { kind: '25d'|'surface', surface?, pointerId }
 function desktopSurfaceHit(e) {
 	if (renderer.xr.isPresenting || mobileXRMode) return null;
 	const r = renderer.domElement.getBoundingClientRect();
 	if (!r.width || !r.height) return null;
 	_surfaceNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+	if (gs25dApi && gs25dApi.active) {
+		const pieceHit = gs25dApi.pick(camera, _surfaceNdc);
+		if (pieceHit) return { kind: '25d', pieceHit };
+	}
 	_surfaceRaycaster.setFromCamera(_surfaceNdc, camera);
-	return intersectCanvasSurfaces(_surfaceRaycaster);
+	const hit = intersectCanvasSurfaces(_surfaceRaycaster);
+	return hit ? { kind: 'surface', hit } : null;
 }
 renderer.domElement.addEventListener('pointerdown', (e) => {
 	if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -7923,22 +9176,29 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 	if (!hit) return;
 	e.stopImmediatePropagation();
 	e.preventDefault();
-	_desktopSurfaceDrag = { surface: hit.surface, pointerId: e.pointerId };
+	if (hit.kind === '25d') {
+		_desktopSurfaceDrag = { kind: '25d', pointerId: e.pointerId };
+		try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+		gs25dApi.pointer(hit.pieceHit, 'down');
+		return;
+	}
+	_desktopSurfaceDrag = { kind: 'surface', surface: hit.hit.surface, pointerId: e.pointerId };
 	try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-	dispatchSurfacePointer(hit.surface, hit.uv, 'move', { pressed: false });
-	dispatchSurfacePointer(hit.surface, hit.uv, 'down', { pressed: true });
+	dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'move', { pressed: false });
+	dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'down', { pressed: true });
 }, true);
 renderer.domElement.addEventListener('pointermove', (e) => {
 	if (_desktopSurfaceDrag) {
 		if (e.pointerId !== _desktopSurfaceDrag.pointerId) return;
 		e.stopImmediatePropagation();
+		if (_desktopSurfaceDrag.kind === '25d') return;
 		const hit = desktopSurfaceHit(e);
-		if (hit && hit.surface === _desktopSurfaceDrag.surface) dispatchSurfacePointer(hit.surface, hit.uv, 'move', { pressed: true });
+		if (hit && hit.kind === 'surface' && hit.hit.surface === _desktopSurfaceDrag.surface) dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'move', { pressed: true });
 		return;
 	}
 	if (!gsSurfaces.size || e.buttons) return;
 	const hit = desktopSurfaceHit(e);
-	if (hit) dispatchSurfacePointer(hit.surface, hit.uv, 'move', { pressed: false });
+	if (hit && hit.kind === 'surface') dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'move', { pressed: false });
 }, true);
 const endDesktopSurfaceDrag = (e) => {
 	if (!_desktopSurfaceDrag || e.pointerId !== _desktopSurfaceDrag.pointerId) return;
@@ -7946,7 +9206,11 @@ const endDesktopSurfaceDrag = (e) => {
 	const drag = _desktopSurfaceDrag;
 	_desktopSurfaceDrag = null;
 	const hit = desktopSurfaceHit(e);
-	const uv = hit && hit.surface === drag.surface ? hit.uv : null;
+	if (drag.kind === '25d') {
+		gs25dApi.pointer(hit && hit.kind === '25d' ? hit.pieceHit : null, e.type === 'pointercancel' ? 'cancel' : 'up');
+		return;
+	}
+	const uv = hit && hit.kind === 'surface' && hit.hit.surface === drag.surface ? hit.hit.uv : null;
 	if (uv) dispatchSurfacePointer(drag.surface, uv, e.type === 'pointercancel' ? 'cancel' : 'up');
 	else dispatchSurfacePointer(drag.surface, { x: 0.5, y: 0.5 }, 'cancel');
 };
@@ -7977,6 +9241,7 @@ window.gsSessionCode = {
 	async add(code) {
 		await executeVrCode(code, sessionBlockKey(executedCodeBlocks.length));
 		executedCodeBlocks.push(code);
+		renderSceneViewToggle();
 		notifyCodeEditorExternalChange();
 		renderDomSceneList();
 	},
@@ -8027,6 +9292,17 @@ window.gsSessionCode = {
 
 function buildGsSettingsNote() {
 	const lines = ['[GS editor settings: chosen by the user in the editor. Follow them unless this message asks for something else. Do not mention this note.]'];
+	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
+	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
+	if (sceneEnv.dim === '2.5d') {
+		lines.push('This scene is 2.5D. Build it only with gs[\'2.5d\']: setSize(w, h), then layer for scenery at different distances, and raisedBox, raisedButton, raisedPanel, raisedText and token for everything else. Do not pass a tiny depth and do not move the camera. Thickness, oblique walls, light, shadows and taps come from the helper, which insets each piece by the shear so a wall never covers a neighbor\'s face or label. Tile cells edge to edge. On resize call setSize again so the whole sheared play area fits, including portrait.');
+	}
+	if (sceneEnv.dim === '2d') {
+		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
+		lines.push(scene2dView === 'window'
+			? 'The same 2D canvas is also shown on a plane in the 3D world. Keep using gs[\'2d\']; do not create a second canvas.'
+			: 'The 2D scene is the full page. Do not build a THREE scene unless the user asks for 3D.');
+	}
 	const lib = currentSceneLib();
 	if (lib === 'three') {
 		lines.push('Environment: 3D, THREE.js (default). Build with THREE as usual.');
@@ -8614,7 +9890,10 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		omittedBlocks: fitted.omittedBlocks,
 		objects,
 		codeBlocks: fitted.codeBlocks,
+		sceneMode: playbackSceneMode(sceneEnv.dim),
+		scene2dView: normalizeScene2dView(scene2dView),
 		...(theme ? { theme } : {}),
+		modelGen: { ...readModelGenSettings(), providers: window.gsModelGenCatalog || [] },
 		chatTail
 	};
 }
@@ -8637,6 +9916,7 @@ agentLink = createAgentLink({
 		}
 	},
 	onParticipantMessage: (text, name) => {
+		try { applyPromptSceneMode(typeof text === 'string' ? text : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 		const line = `${name || 'External agent'}: ${text}`;
 		messages.push({ role: 'user', content: line });
 		displayMessages.push({ role: 'user', content: line });
@@ -8674,6 +9954,7 @@ agentLink = createAgentLink({
 	},
 	getSceneState: (opts) => collectAgentSceneState(opts || {})
 });
+initModelGenPanel({ onChange: () => agentLink?.noteSceneChanged?.() });
 agentLink.resume();
 
 initModelSelect();
@@ -9975,6 +11256,8 @@ function initGsVersionPicker() {
 	prefix.textContent = 'GS ';
 	btn.append(prefix, `v${GS_VERSION}`);
 	btn.setAttribute('aria-label', `GS version ${GS_VERSION}. Choose version.`);
+	const buildLine = document.getElementById('gs-version-build');
+	if (buildLine) buildLine.textContent = formatGsVersion();
 
 	let versions = mergeVersionList(null);
 	let loading = false;
@@ -10028,7 +11311,9 @@ function initGsVersionPicker() {
 			label.textContent = entry.label || `GS ${entry.id}`;
 			const meta = document.createElement('span');
 			meta.className = 'gs-version-meta';
-			meta.textContent = [entry.date, current ? 'Current' : (entry.url ? 'Open' : entry.id)].filter(Boolean).join(' · ');
+			meta.textContent = current
+				? `${formatGsVersion()} · Current`
+				: [entry.date, entry.url ? 'Open' : entry.id].filter(Boolean).join(' · ');
 			row.appendChild(label);
 			row.appendChild(meta);
 			item.appendChild(row);
@@ -10318,6 +11603,17 @@ renderer.xr.addEventListener('sessionstart', () => {
 	applyEnvironmentMode();
 	renderDomEnv();
 	renderXrModeToggle();
+	// Flat 2D has no headset page. Entering VR shows the same canvas on a
+	// panel at eye level; the game state stays.
+	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window');
+	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	if (sceneEnv.dim === '2.5d') {
+		if (scene2dLive) place25dBoardDiorama();
+		else place25dDiorama();
+	}
+	requestAnimationFrame(() => {
+		if (sceneEnv.dim === '2d' && scene2dView === 'window' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	});
 	// An open camera preview switches to the headset (passthrough) camera.
 	photoCapture?.restartForMode();
 });
@@ -10988,6 +12284,7 @@ renderer.setAnimationLoop((time) => {
 		window.gsPerf._end(_gsPerfT0);
 		return;
 	}
+	if (sceneEnv.dim === '2.5d' && renderer.xr.isPresenting) update25dCamera();
 
 	// Voice-activity detection for always-on mic. Driven here (not via
 	// window.requestAnimationFrame, which is paused during immersive sessions) so
@@ -11165,8 +12462,12 @@ renderer.setAnimationLoop((time) => {
 		// Hide reticles outside XR
 		for (const r of reticles) if (r) r.visible = false;
 		if (gsXrInput.presenting) { gsXrInput.presenting = false; gsXrInput._resetHands(); }
-		// Desktop / phone camera: the active stock three.js control.
-		cameraControls.update(dt);
+		// Desktop / phone camera. 2.5D does not orbit; its flat camera is
+		// applied after scene code so a block cannot yank it into 3D.
+		if (sceneEnv.dim !== '2.5d') {
+			leave25dCamera();
+			cameraControls.update(dt);
+		}
 	}
 
 	// Game controllers (Gamepad API): poll once per frame before scene code
@@ -11185,7 +12486,7 @@ renderer.setAnimationLoop((time) => {
 	}
 	// A custom camera mode (scene code) steers the windowed camera after the
 	// scene moved its player this frame, so a follow camera doesn't lag.
-	if (!renderer.xr.isPresenting && !mobileXRMode) customCameraModes.update(dt);
+	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d') customCameraModes.update(dt);
 
 	// Rotated origin: pull anything scene code added to `scene` this frame into
 	// the origin root, and repaint the Environment gizmo if the view turned.
@@ -11202,6 +12503,8 @@ renderer.setAnimationLoop((time) => {
 	sceneFit.tick(time, sceneFitViewer());
 	sceneFit.fogFarFor(sceneFitViewer());
 	syncRenderDistance();
+	// After syncRenderDistance, which rewrites the projection from near/far.
+	if (!renderer.xr.isPresenting && sceneEnv.dim === '2.5d') update25dCamera();
 
 	// An HDRI with "Use as background" on stays the background (see keepHdriBackground).
 	keepHdriBackground();
