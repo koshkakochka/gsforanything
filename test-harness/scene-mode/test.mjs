@@ -36,6 +36,13 @@ try {
 	await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
 	await page.waitForFunction(() => window.gsSceneMode && window.gs2d && window.gsSessionCode, { timeout: 20000 });
 	ok('mode toggle defaults to Auto', await page.evaluate(() => window.gsSceneMode.preference() === 'auto' && window.gsSceneMode.playing() === '3d'));
+	ok('top bar shows 3D and disables 2D until there is a 2D scene', await page.evaluate(() => {
+		const bar = document.getElementById('gs-scene-view');
+		const two = bar.querySelector('[data-scene-view="2d"]');
+		const three = bar.querySelector('[data-scene-view="3d"]');
+		const r = bar.getBoundingClientRect();
+		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && two.disabled && three.getAttribute('aria-checked') === 'true';
+	}));
 
 	await page.evaluate(() => window.gsSceneMode.setPreference('2d'));
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
@@ -74,6 +81,31 @@ try {
 	ok('windowed 2D keeps the canvas and shows the plane', windowed.red && windowed.visible && !windowed.flat && windowed.n > n1 && Math.abs(windowed.aspect - windowed.logical) < 0.02, JSON.stringify(windowed));
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
 	ok('back to flat without resetting the counter', await page.evaluate((start) => window.gs2d.state.n > start && document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'), windowed.n));
+	const beforeToggle = await page.evaluate(() => window.gs2d.state.n);
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="3d"]').click());
+	const toggled = await page.evaluate(() => ({
+		n: window.gs2d.state.n,
+		view: window.gsSceneMode.view(),
+		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
+	}));
+	ok('top bar 3D shows the panel without resetting', toggled.view === 'window' && toggled.checked === '3d' && toggled.n >= beforeToggle, JSON.stringify(toggled));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
+	ok('top bar 2D restores the flat page', await page.evaluate((start) => window.gsSceneMode.view() === 'flat' && window.gs2d.state.n >= start && document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView === '2d', toggled.n));
+	ok('top bar has 2D, 2.5D and 3D', await page.evaluate(() => [...document.querySelectorAll('#gs-scene-view button')].map((b) => b.dataset.sceneView).join(',') === '2d,2.5d,3d'));
+	const chats = [];
+	page.on('request', (req) => { if (req.url().includes('/api/chat')) chats.push(req.url()); });
+	await page.evaluate(() => window.gsSceneMode.preloadVersion('2.5d', [`
+		const box = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshStandardMaterial({ color: 0x44aaff }));
+		box.name = 'iso-box';
+		box.position.set(0, 0.4, -2);
+		scene.add(box);
+	`]));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2.5d"]').click());
+	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && !!scene.getObjectByName('iso-box'), { timeout: 4000 });
+	ok('2.5D uses the cached scene and does not ask the model', chats.length === 0 && await page.evaluate(() => document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView === '2.5d'));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
+	await page.waitForFunction(() => window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'flat' && window.gs2d.state.n > 0, { timeout: 4000 });
+	ok('switching back to 2D restores the cached canvas scene', true);
 
 	await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
 	await page.keyboard.down('ArrowRight');

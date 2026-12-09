@@ -9,6 +9,7 @@
 //    stay on the existing Three.js path.
 
 const EXPLICIT = [
+	{ mode: '2.5d', re: /\b2\.5[-\s]?d\b|\bisometric\b|side[-\s]?scroll(?:er|ing)? with 3[-\s]?d|top[-\s]?down (?:with )?3[-\s]?d/gi },
 	{ mode: '2d', re: /\b(?:2d|2-d|two[-\s]?dimensional)\b/gi },
 	{ mode: '3d', re: /\b(?:3d|3-d|three[-\s]?dimensional)\b/gi },
 ];
@@ -24,6 +25,11 @@ const LEAN_2D = [
 	[/\bpixel\b|\bsprite\b|board game/, 1],
 ];
 
+const LEAN_25D = [
+	[/isometric|\bdiorama\b|2\.5[-\s]?d/, 4],
+	[/side[-\s]?scroll(?:er|ing)? with 3[-\s]?d|top[-\s]?down 3[-\s]?d|3[-\s]?d platformer|platformer with 3[-\s]?d/, 4],
+];
+
 const LEAN_3D = [
 	[/\bvr\b|\bwebxr\b|\bheadset\b|\bquest\b/, 3],
 	[/walk[- ]?through|first[- ]person|\bfps\b/, 3],
@@ -32,19 +38,18 @@ const LEAN_3D = [
 
 export function explicitSceneMode(prompt) {
 	const text = String(prompt || '');
-	let found = null;
-	let at = -1;
+	const hits = [];
 	for (const { mode, re } of EXPLICIT) {
 		re.lastIndex = 0;
 		let match;
-		while ((match = re.exec(text))) {
-			if (match.index >= at) {
-				at = match.index;
-				found = mode;
-			}
-		}
+		while ((match = re.exec(text))) hits.push({ mode, index: match.index, end: match.index + match[0].length });
 	}
-	return found;
+	// "side-scroller with 3D" is one 2.5D phrase, not a later explicit 3D.
+	const half = hits.filter((h) => h.mode === '2.5d');
+	const visible = hits.filter((h) => h.mode === '2.5d' || !half.some((c) => h.index >= c.index && h.index < c.end));
+	if (!visible.length) return null;
+	visible.sort((a, b) => a.index - b.index);
+	return visible[visible.length - 1].mode;
 }
 
 function score(text, table) {
@@ -57,11 +62,17 @@ function score(text, table) {
 
 export function classifySceneMode(prompt) {
 	const text = String(prompt || '').toLowerCase();
+	return pickMode(text).mode;
+}
+
+function pickMode(text) {
 	const two = score(text, LEAN_2D);
+	const half = score(text, LEAN_25D);
 	const three = score(text, LEAN_3D);
-	if (two > three && two > 0) return '2d';
-	if (three > two && three > 0) return '3d';
-	return '3d';
+	if (half > two && half > three && half > 0) return { mode: '2.5d', source: 'classifier' };
+	if (two > three && two > half && two > 0) return { mode: '2d', source: 'classifier' };
+	if (three > two && three > half && three > 0) return { mode: '3d', source: 'classifier' };
+	return { mode: '3d', source: 'default' };
 }
 
 /**
@@ -71,21 +82,17 @@ export function classifySceneMode(prompt) {
 export function decideSceneMode({ prompt = '', preference = 'auto' } = {}) {
 	const explicit = explicitSceneMode(prompt);
 	if (explicit) return { mode: explicit, source: 'prompt' };
-	if (preference === '2d' || preference === '3d') return { mode: preference, source: 'toggle' };
-	const two = score(String(prompt || '').toLowerCase(), LEAN_2D);
-	const three = score(String(prompt || '').toLowerCase(), LEAN_3D);
-	if (two > three && two > 0) return { mode: '2d', source: 'classifier' };
-	if (three > two && three > 0) return { mode: '3d', source: 'classifier' };
-	return { mode: '3d', source: 'default' };
+	if (preference === '2d' || preference === '2.5d' || preference === '3d') return { mode: preference, source: 'toggle' };
+	return pickMode(String(prompt || '').toLowerCase());
 }
 
 /** Stored scene field → what to play. Missing or junk is 3D. */
 export function playbackSceneMode(value) {
-	return value === '2d' ? '2d' : '3d';
+	return value === '2d' || value === '2.5d' ? value : '3d';
 }
 
 export function normalizeSceneModePreference(value) {
-	return value === '2d' || value === '3d' || value === 'auto' ? value : 'auto';
+	return value === '2d' || value === '2.5d' || value === '3d' || value === 'auto' ? value : 'auto';
 }
 
 export function normalizeScene2dView(value) {

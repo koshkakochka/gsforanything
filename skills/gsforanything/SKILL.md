@@ -110,7 +110,9 @@ scene.add(box);
 
 `gs_scene` includes `sceneMode` (`2d` or `3d`) when the window has published it. Missing means 3D: keep writing THREE.js into `scene`.
 
-An explicit "2D" or "3D" in what they say wins over the Environment toggle (Auto / 2D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, tic tac toe, or UI tool, and 3D for a VR world or walkthrough. Anything else stays 3D. A vr-exec block that reads `gs['2d']` is shown on the full page even if the prompt decision was 3D.
+An explicit "2D", "2.5D" or "3D" wins over the Environment toggle (Auto / 2D / 2.5D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, tic tac toe, or UI tool; 2.5D for isometric or a side-scroller with 3D graphics; and 3D for a VR world or walkthrough. Anything else stays 3D. A vr-exec block that reads `gs['2d']` is shown on the full page even if the prompt decision was 3D.
+
+2.5D keeps the rules on one plane (side view or top-down): 2D positions, input and collision. Render that plane with THREE.js meshes, lights and shadows, and a camera that follows it (orthographic or a slight angle). Update `camera.aspect` and `renderer.setSize` on resize. Mouse, touch and VR controllers must all be able to play.
 
 In 2D, use `gs['2d']` inside `vr-exec`. It is a full-page canvas (no WebXR camera):
 

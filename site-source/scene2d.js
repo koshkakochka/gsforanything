@@ -86,7 +86,9 @@ export function createScene2dRuntime(doc = document) {
 		logicalW = logW;
 		logicalH = logH;
 		fittedDpr = dpr;
-		return sizeChanged;
+		// A devicePixelRatio change clears the bitmap without changing the
+		// CSS size. Tell the scene so it can redraw.
+		return sizeChanged || bufferChanged;
 	}
 
 	function fillCanvasBox() {
@@ -114,12 +116,20 @@ export function createScene2dRuntime(doc = document) {
 	function fit() {
 		const dpr = cappedDpr(doc.defaultView);
 		if (view === 'window') {
-			const logW = fixed ? fixed.w : WINDOW_W;
-			const logH = fixed ? fixed.h : WINDOW_H;
-			if (root.style.width !== logW + 'px') root.style.width = logW + 'px';
-			if (root.style.height !== logH + 'px') root.style.height = logH + 'px';
+			// Keep the bitmap and the logical size. The offscreen box matches
+			// those CSS pixels so a raycast maps onto the same coordinates.
+			// A fixed setResolution still owns the size; otherwise the page
+			// size from flat mode stays, including a portrait phone.
+			if (fixed) {
+				if (root.style.width !== fixed.w + 'px') root.style.width = fixed.w + 'px';
+				if (root.style.height !== fixed.h + 'px') root.style.height = fixed.h + 'px';
+				fillCanvasBox();
+				if (applyBuffer(fixed.w, fixed.h, dpr)) notifyResize();
+				return;
+			}
+			if (root.style.width !== logicalW + 'px') root.style.width = logicalW + 'px';
+			if (root.style.height !== logicalH + 'px') root.style.height = logicalH + 'px';
 			fillCanvasBox();
-			if (applyBuffer(logW, logH, dpr)) notifyResize();
 			return;
 		}
 		root.style.width = '';

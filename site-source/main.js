@@ -980,6 +980,36 @@ for (const [id, text, title] of [['ar', 'AR', 'Augmented reality: your room (pas
 	xrModeToggle.appendChild(b);
 }
 xrEntryButton.parentNode.insertBefore(xrModeToggle, xrEntryButton);
+// 2D | 3D sits in the same top bar, immediately before AR | VR. It stays
+// visible when this device has no WebXR (the AR/VR control hides then).
+// Minimizing the window hides the whole bar, same as Enter VR.
+const sceneViewToggle = document.createElement('div');
+sceneViewToggle.id = 'gs-scene-view';
+sceneViewToggle.setAttribute('role', 'radiogroup');
+sceneViewToggle.setAttribute('aria-label', '2D, 2.5D or 3D view');
+for (const [id, text, title] of [
+	['2d', '2D', 'Full-page 2D canvas'],
+	['2.5d', '2.5D', '2D gameplay rendered with 3D meshes'],
+	['3d', '3D', '3D world, or the 2D canvas on a panel'],
+]) {
+	const b = document.createElement('button');
+	b.type = 'button';
+	b.dataset.sceneView = id;
+	b.setAttribute('role', 'radio');
+	b.textContent = text;
+	b.title = title;
+	b.addEventListener('click', (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		chooseScenePresentation(id);
+	});
+	sceneViewToggle.appendChild(b);
+}
+const sceneViewStatus = document.createElement('span');
+sceneViewStatus.id = 'gs-scene-view-status';
+sceneViewStatus.hidden = true;
+xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
+sceneViewToggle.after(sceneViewStatus);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -5136,6 +5166,11 @@ let scene2dRuntime = null;
 let scene2dSurface = null;
 let sceneModePreference = 'auto';
 let scene2dView = 'flat';
+// Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
+// top-bar toggle can switch back without asking the model again.
+const sceneVersionCache = Object.create(null);
+let sceneRebuildToken = 0;
+let sceneRebuildArmed = 0;
 
 function newBlockRuntime(key, code) {
 	return {
@@ -6212,6 +6247,9 @@ function textForAgent(userMessage, userContent, attachments) {
 // by a paired external agent (the poll loop delivers those replies).
 async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	if (turnEpoch !== sceneEpoch) return;
+	const rebuildToken = sceneRebuildArmed;
+	const rebuildCancelled = rebuildToken && rebuildToken !== sceneRebuildToken;
+	sceneRebuildArmed = 0;
 	const { displayText, codeBlocks } = parseVrExecBlocks(rawText);
 	const shownBlocks = codeBlocks.slice();
 
@@ -6223,6 +6261,19 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 		codeBlockCount: codeBlocks.length, executedBlocks: shownBlocks
 	});
 
+	if (rebuildCancelled) {
+		setSceneViewStatus('');
+		updateStatus('Switched back', 'connected');
+		renderDomChat();
+		return;
+	}
+	if (rebuildToken && codeBlocks.length > 0) {
+		clearUserObjects();
+		executedCodeBlocks = [];
+		if (activeScene) activeScene.codeBlocks = [];
+		sceneEnv.dim = playbackSceneMode(sceneEnv.dim);
+	}
+	if (rebuildToken) setSceneViewStatus('');
 	if (codeBlocks.length > 0) {
 		let execCount = 0;
 		let fixCount = 0;
@@ -7756,7 +7807,7 @@ function renderSceneEnvUi() {
 	});
 	const note = document.getElementById('dchat-dim-note');
 	if (note) {
-		const playing = sceneEnv.dim === '2d' ? '2D' : '3D';
+		const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
 		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[lib] || ''}`;
 		note.textContent = sceneModePreference === 'auto'
 			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D, and a VR world or walkthrough is 3D.`
@@ -7832,28 +7883,50 @@ try {
 	const savedView = localStorage.getItem('gs.scene2dView');
 	if (savedView === 'flat' || savedView === 'window') scene2dView = savedView;
 } catch { /* storage blocked */ }
-if (sceneModePreference === '2d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
+if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 else sceneEnv.dim = '3d';
 
 function ensureScene2dWindow() {
 	if (scene2dSurface && scene2dSurface.mesh && scene2dSurface.mesh.geometry) return scene2dSurface;
+	// Live texture of the same 2D canvas (CanvasTexture, refreshed every
+	// frame). drawElementImage is not required: we already own the canvas.
 	scene2dSurface = gsCreateCanvasSurface({
 		canvas: scene2dRuntime.canvas,
 		context: null,
-		widthMeters: 1.8,
+		widthMeters: 1.6,
 		name: 'gs-2d-window',
 		addToScene: false,
 	});
-	const dir = new THREE.Vector3();
-	camera.updateMatrixWorld();
-	camera.getWorldDirection(dir);
-	const pos = camera.getWorldPosition(new THREE.Vector3()).addScaledVector(dir, 2.4);
-	scene2dSurface.mesh.position.copy(pos);
-	scene2dSurface.mesh.lookAt(camera.getWorldPosition(new THREE.Vector3()));
 	scene2dSurface.persistent = true;
 	scene2dSurface.mesh.visible = false;
 	systemObjectIds.add(scene2dSurface.mesh.uuid);
 	return scene2dSurface;
+}
+
+// Upright panel about 1.8 m in front of the eyes, long side about 1.5 m,
+// aspect taken from the canvas so a portrait page is not stretched.
+function placeScene2dPanel(surface) {
+	if (!surface || !surface.mesh) return;
+	const mesh = surface.mesh;
+	camera.updateMatrixWorld();
+	const eye = camera.getWorldPosition(new THREE.Vector3());
+	const forward = new THREE.Vector3();
+	camera.getWorldDirection(forward);
+	forward.y = 0;
+	if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+	forward.normalize();
+	const pos = eye.clone().addScaledVector(forward, 1.8);
+	const parent = mesh.parent || getWorldContentParent();
+	parent.updateWorldMatrix(true, false);
+	parent.worldToLocal(pos);
+	mesh.position.copy(pos);
+	mesh.up.set(0, 1, 0);
+	mesh.lookAt(eye);
+	const c = scene2dRuntime.canvas;
+	const aspect = c.height / Math.max(1, c.width);
+	surface.widthMeters = aspect >= 1 ? 1.5 / aspect : 1.5;
+	surface._aspect = -1;
+	surface.update();
 }
 
 function applyScene2dPresentation() {
@@ -7865,15 +7938,41 @@ function applyScene2dPresentation() {
 		const parent = getWorldContentParent();
 		if (surface.mesh.parent !== parent) parent.add(surface.mesh);
 		surface.mesh.visible = true;
+		placeScene2dPanel(surface);
 	} else if (scene2dSurface) {
 		scene2dSurface.mesh.visible = false;
 	}
 	renderSceneEnvUi();
+	renderSceneViewToggle();
+}
+
+function renderSceneViewToggle() {
+	const root = document.getElementById('gs-scene-view');
+	if (!root) return;
+	const shown = sceneEnv.dim === '2.5d' ? '2.5d'
+		: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
+		: sceneEnv.dim === '2d' ? '2d'
+		: '3d';
+	const hasCode = (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length > 0;
+	for (const b of root.querySelectorAll('button')) {
+		const id = b.dataset.sceneView;
+		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
+		const no2d = id === '2d' && sceneEnv.dim !== '2d' && !sceneVersionCache['2d'];
+		const noHalf = id === '2.5d' && sceneEnv.dim !== '2.5d' && !sceneVersionCache['2.5d'] && !hasCode;
+		b.disabled = no2d || noHalf;
+	}
+}
+
+function setSceneViewStatus(text) {
+	const el = document.getElementById('gs-scene-view-status');
+	if (!el) return;
+	el.hidden = !text;
+	el.textContent = text || '';
 }
 
 function setSceneModePreference(next, { persist = true } = {}) {
 	sceneModePreference = normalizeSceneModePreference(next);
-	if (sceneModePreference === '2d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
+	if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 	if (persist) {
 		try { localStorage.setItem('gs.sceneModePreference', sceneModePreference); } catch { /* storage blocked */ }
 	}
@@ -7891,7 +7990,7 @@ function setScene2dView(next, { persist = true } = {}) {
 function applyLoadedSceneMode(data) {
 	const mode = playbackSceneMode(data && data.sceneMode);
 	sceneEnv.dim = mode;
-	if (data && (data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '3d')) {
+	if (data && (data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '2.5d' || data.sceneModePreference === '3d')) {
 		sceneModePreference = data.sceneModePreference;
 	} else {
 		sceneModePreference = mode;
@@ -7927,6 +8026,96 @@ scene2dRuntime = createScene2dRuntime(document);
 scene2dApi = scene2dRuntime.api;
 window.gs2d = scene2dApi;
 scene2dRuntime.setOnFrame(() => { if (scene2dSurface) scene2dSurface.texture.needsUpdate = true; });
+function playingSceneMode() {
+	return sceneEnv.dim === '2.5d' ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d';
+}
+
+function cacheCurrentVersion() {
+	const blocks = {
+		sceneBlocks: [...(activeScene?.codeBlocks || [])].map(String),
+		sessionBlocks: executedCodeBlocks.map(String),
+	};
+	if (!blocks.sceneBlocks.length && !blocks.sessionBlocks.length) return;
+	sceneVersionCache[playingSceneMode()] = { ...blocks, view: scene2dView };
+}
+
+async function replaySceneBlocks(sceneBlocks, sessionBlocks) {
+	if (activeScene) activeScene.codeBlocks = sceneBlocks.slice();
+	executedCodeBlocks = sessionBlocks.slice();
+	clearUserObjects();
+	const sc = activeScene;
+	for (let i = 0; i < (sc?.codeBlocks || []).length; i++) {
+		await executeVrCode(sc.codeBlocks[i], sceneBlockKey(sc, i));
+	}
+	for (let i = 0; i < executedCodeBlocks.length; i++) {
+		await executeVrCode(executedCodeBlocks[i], sessionBlockKey(i));
+	}
+	try { syncCodeEditorFromState({ force: true }); } catch { /* editor not ready */ }
+}
+
+async function restoreSceneVersion(mode) {
+	const snap = sceneVersionCache[mode];
+	if (!snap) return false;
+	sceneRebuildToken += 1;
+	sceneRebuildArmed = 0;
+	sceneEnv.dim = mode;
+	if (mode === '2d') scene2dView = snap.view === 'window' ? 'window' : 'flat';
+	applyScene2dPresentation();
+	await replaySceneBlocks(snap.sceneBlocks, snap.sessionBlocks);
+	setSceneViewStatus('');
+	updateStatus(mode === '2.5d' ? 'Restored 2.5D' : mode === '2d' ? 'Restored 2D' : 'Restored 3D', 'connected');
+	renderSceneViewToggle();
+	return true;
+}
+
+function rebuildPrompt(target) {
+	if (target === '2.5d') {
+		return 'Rebuild the current game as 2.5D. Keep the same rules and carry the existing state over where you can. Gameplay stays on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows. Use a camera that follows the play area, orthographic or a slight angle, and set camera.aspect and renderer.setSize on resize. It must be playable with a mouse, with touch, and with VR controllers.';
+	}
+	return 'Rebuild the current game as 2D. Keep the same rules and carry the existing state over where you can. Draw with gs[\'2d\'] on the full page. Lay out from gs[\'2d\'].width and height in CSS pixels, recompute in onResize, and stack the UI vertically on a portrait phone.';
+}
+
+async function chooseScenePresentation(id) {
+	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat'); return; }
+	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window'); return; }
+	if (id === '2.5d' && sceneEnv.dim === '2.5d') {
+		applyScene2dPresentation();
+		return;
+	}
+	if (id === '3d' && sceneEnv.dim === '3d') return;
+	if (id === '3d' && sceneEnv.dim === '2.5d') {
+		if (sceneVersionCache['3d']) {
+			cacheCurrentVersion();
+			await restoreSceneVersion('3d');
+		}
+		return;
+	}
+	if ((id === '2d' || id === '2.5d') && sceneVersionCache[id]) {
+		cacheCurrentVersion();
+		await restoreSceneVersion(id);
+		return;
+	}
+	if (id === '2d' && sceneEnv.dim === '3d') return;
+	const live = (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length;
+	if (!live) return;
+	cacheCurrentVersion();
+	const token = ++sceneRebuildToken;
+	sceneRebuildArmed = token;
+	const label = id === '2.5d' ? 'Building 2.5D…' : 'Building 2D…';
+	setSceneViewStatus(label);
+	updateStatus(label, '');
+	renderSceneViewToggle();
+	try {
+		await sendMessage(rebuildPrompt(id));
+	} catch (err) {
+		if (token === sceneRebuildToken) {
+			sceneRebuildArmed = 0;
+			setSceneViewStatus('');
+			updateStatus(err?.message || 'Could not rebuild', 'error');
+		}
+	}
+}
+
 window.gsSceneMode = {
 	decide: decideSceneMode,
 	preference: () => sceneModePreference,
@@ -7935,6 +8124,16 @@ window.gsSceneMode = {
 	setPreference: (v) => setSceneModePreference(v),
 	setView: (v) => setScene2dView(v),
 	applyRecord: (data) => applyLoadedSceneMode(data),
+	choose: (id) => chooseScenePresentation(id),
+	// Lets a test (or a later switch) restore a version without the model.
+	preloadVersion(mode, blocks) {
+		sceneVersionCache[mode] = {
+			sceneBlocks: [],
+			sessionBlocks: [...blocks].map(String),
+			view: 'flat',
+		};
+		renderSceneViewToggle();
+	},
 };
 applyScene2dPresentation();
 
@@ -8283,8 +8482,11 @@ window.gsSessionCode = {
 
 function buildGsSettingsNote() {
 	const lines = ['[GS editor settings: chosen by the user in the editor. Follow them unless this message asks for something else. Do not mention this note.]'];
-	const playing = sceneEnv.dim === '2d' ? '2D' : '3D';
-	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. If the user explicitly says 2D or 3D, follow that. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D and a VR world or walkthrough is 3D. Missing mode means 3D. Code that uses gs['2d'] is shown on the full page.`);
+	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
+	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
+	if (sceneEnv.dim === '2.5d') {
+		lines.push('This scene is 2.5D. Keep gameplay on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows, and a camera that follows the play area (orthographic or a slight angle). On resize set camera.aspect and renderer.setSize(w, h, false). It must work with a mouse, touch, and VR controllers.');
+	}
 	if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
 		lines.push(scene2dView === 'window'
@@ -10587,6 +10789,13 @@ renderer.xr.addEventListener('sessionstart', () => {
 	applyEnvironmentMode();
 	renderDomEnv();
 	renderXrModeToggle();
+	// Flat 2D has no headset page. Entering VR shows the same canvas on a
+	// panel at eye level; the game state stays.
+	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window');
+	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	requestAnimationFrame(() => {
+		if (sceneEnv.dim === '2d' && scene2dView === 'window' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	});
 	// An open camera preview switches to the headset (passthrough) camera.
 	photoCapture?.restartForMode();
 });

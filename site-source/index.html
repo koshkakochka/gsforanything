@@ -3324,6 +3324,35 @@
 			#gs-xr-mode { height: 44px; }
 			#gs-xr-mode button { height: 38px; min-width: 44px; font-size: 12px; }
 		}
+		/* 2D / 3D view, same chrome as AR / VR, always in the top bar. */
+		#gs-scene-view {
+			display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+			box-sizing: border-box; height: 32px;
+			border-radius: 10px; background: rgba(255, 255, 255, 0.06);
+			border: 1px solid rgba(255, 255, 255, 0.14); flex-shrink: 0;
+		}
+		body.gs-xr-presenting #gs-dock #gs-scene-view { height: 36px; }
+		body.gs-xr-presenting #gs-dock #gs-scene-view button { height: 30px; min-width: 44px; font-size: 13px; }
+		#gs-scene-view button {
+			height: 26px; min-width: 34px; padding: 0 8px; border: none; border-radius: 8px;
+			background: transparent; color: rgba(255, 255, 255, 0.82); cursor: pointer;
+			font: 700 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; letter-spacing: 0.03em;
+			touch-action: manipulation;
+		}
+		#gs-scene-view button[aria-checked="true"] { background: #4f46e5; color: #fff; }
+		#gs-scene-view button:disabled { opacity: 0.38; cursor: not-allowed; }
+		#gs-scene-view button:hover:not(:disabled):not([aria-checked="true"]) { background: rgba(255, 255, 255, 0.12); }
+		#gs-scene-view button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
+		#gs-scene-view-status {
+			flex: 0 1 auto; max-width: 150px;
+			font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+			color: #fde68a;
+		}
+		#gs-scene-view-status[hidden] { display: none !important; }
+		@media (pointer: coarse) {
+			#gs-scene-view { height: 44px; }
+			#gs-scene-view button { height: 38px; min-width: 44px; font-size: 12px; }
+		}
 		/* The toggle takes ~70px of the top bar: go compact (no icons, smaller
 		   text) earlier, and only take a row of its own at the narrowest. */
 		@container gs-chat-header (max-width: 440px) {
@@ -3576,6 +3605,7 @@
 					<div id="dchat-dim-mode" class="dchat-seg" role="radiogroup" aria-label="Scene mode">
 						<button type="button" class="dchat-btn secondary" data-dim="auto" role="radio">Auto</button>
 						<button type="button" class="dchat-btn secondary" data-dim="2d" role="radio">2D</button>
+						<button type="button" class="dchat-btn secondary" data-dim="2.5d" role="radio">2.5D</button>
 						<button type="button" class="dchat-btn secondary" data-dim="3d" role="radio">3D</button>
 					</div>
 					<div id="dchat-2d-view" class="dchat-seg" role="radiogroup" aria-label="2D view" hidden>
