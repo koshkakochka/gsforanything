@@ -19,25 +19,33 @@ function hasProviderKey(env) {
 	return !!(env && (env.OPENAI_API_KEY || env.CLAUDE_API_KEY || env.XAI_API_KEY || env.AI));
 }
 
+function verdictText(out) {
+	if (!out) return "";
+	if (typeof out === "string") return out;
+	return out.response || out.result?.response || "";
+}
+
 async function askModel(env, code, callLLM) {
 	if (env.AI && typeof env.AI.run === "function") {
-		const out = await env.AI.run(SERVER_SCAN_MODEL, {
-			messages: [
-				{ role: "system", content: SECURITY_REVIEW_PROMPT },
-				{ role: "user", content: code },
-			],
-			max_tokens: 700,
-		});
-		const text = typeof out === "string" ? out : (out?.response || "");
-		if (text) return text;
-		throw new Error("Workers AI returned an empty review");
+		try {
+			const out = await env.AI.run(SERVER_SCAN_MODEL, {
+				messages: [
+					{ role: "system", content: SECURITY_REVIEW_PROMPT },
+					{ role: "user", content: code },
+				],
+				max_tokens: 700,
+			});
+			const text = verdictText(out);
+			if (text && parseSecurityVerdict(text)) return { text, model: SERVER_SCAN_MODEL };
+		} catch { /* fall through to a provider key */ }
 	}
 	if (typeof callLLM === "function" && (env.OPENAI_API_KEY || env.CLAUDE_API_KEY || env.XAI_API_KEY)) {
-		const data = await callLLM(env, SECURITY_REVIEW_PROMPT, [{ role: "user", content: code }], 800, env.LLM_BACKEND || "openai-sol");
+		const backend = env.LLM_BACKEND || "openai-sol";
+		const data = await callLLM(env, SECURITY_REVIEW_PROMPT, [{ role: "user", content: code }], 800, backend);
 		if (data?.error) throw new Error(data.data?.error?.message || "The review model failed");
 		const text = data?.data?.content?.[0]?.text || "";
 		if (!text) throw new Error("The review model returned nothing");
-		return text;
+		return { text, model: backend };
 	}
 	return null;
 }
@@ -52,18 +60,19 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM) {
 	}
 	const configured = !!(env?.AI || (typeof callLLM === "function" && hasProviderKey(env)));
 	if (!configured) return null;
-	let text;
+	let asked;
 	try {
-		text = await askModel(env, sceneSource(codeBlocks).slice(0, 14000), callLLM);
+		asked = await askModel(env, sceneSource(codeBlocks).slice(0, 14000), callLLM);
 	} catch {
 		return { status: 503, body: { error: "Could not verify this scene. Try again.", code: "verify_failed" } };
 	}
-	if (text == null) return null;
+	if (asked == null) return null;
+	const text = asked.text;
 	const verdict = parseSecurityVerdict(text);
 	if (!verdict) return { status: 503, body: { error: "Could not verify this scene. Try again.", code: "verify_failed" } };
 	const grounded = groundedFindings(verdict.findings, codeBlocks);
 	if (!verdict.safe && grounded.length) {
-		return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: env.AI ? SERVER_SCAN_MODEL : (env.LLM_BACKEND || "provider") } };
+		return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: asked.model } };
 	}
-	return null;
+	return { pass: true, model: asked.model };
 }

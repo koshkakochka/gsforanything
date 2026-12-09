@@ -11,7 +11,7 @@ import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
-import { reviewCommunityUpload, uploadClientIp, SERVER_SCAN_MODEL } from "./sceneReview.js";
+import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -627,7 +627,8 @@ async function handleApi(request, env) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
     const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), callLLM);
-    if (review) return json({ ...review.body, model: review.body.model || SERVER_SCAN_MODEL }, review.status);
+    if (review && !review.pass) return json(review.body, review.status);
+    const securityModel = review?.model || "pre-scan";
     const id = newSceneId();
     const name = sanitizeSceneName(sceneData.name);
     const now = new Date().toISOString();
@@ -676,6 +677,7 @@ async function handleApi(request, env) {
       allowExport,
       // Returned once; the uploader's browser keeps it to prove ownership.
       ownerKey,
+      securityModel,
       ...sceneUrls(request, id),
     });
   }
@@ -734,7 +736,7 @@ async function handleApi(request, env) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
     const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), callLLM);
-    if (review) return json({ ...review.body, model: review.body.model || SERVER_SCAN_MODEL }, review.status);
+    if (review && !review.pass) return json(review.body, review.status);
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
     const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
