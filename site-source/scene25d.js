@@ -132,6 +132,30 @@ export function createScene25d(THREE, scene, markSystem) {
 		return Math.min(short * 0.55, Math.max(short * 0.24, sceneSlice * 0.7));
 	}
 
+	let shadowTex = null;
+	function contactShadow(wM, hM) {
+		if (!shadowTex) {
+			const canvas = document.createElement('canvas');
+			canvas.width = 64;
+			canvas.height = 64;
+			const ctx = canvas.getContext('2d');
+			const gdt = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+			gdt.addColorStop(0, 'rgba(0,0,0,0.5)');
+			gdt.addColorStop(1, 'rgba(0,0,0,0)');
+			ctx.fillStyle = gdt;
+			ctx.fillRect(0, 0, 64, 64);
+			shadowTex = new THREE.CanvasTexture(canvas);
+		}
+		const mesh = new THREE.Mesh(
+			new THREE.PlaneGeometry(wM * 0.92, Math.max(hM * 0.28, wM * 0.12)),
+			new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+		);
+		mesh.position.set(0, -hM * 0.46, -0.006);
+		mesh.renderOrder = 1;
+		mesh.raycast = () => {};
+		return mesh;
+	}
+
 	function buildPiece(opts) {
 		const color = parseColor(opts.color, opts.kind === 'button' ? 0x3d5afe : 0xf2c14e);
 		const wPx = Math.max(4, opts.w || opts.r * 2 || 40);
@@ -145,13 +169,7 @@ export function createScene25d(THREE, scene, markSystem) {
 		const hM = hPx * scale;
 		const g = new THREE.Group();
 		g.name = 'gs-25d-piece';
-		const drop = Math.max(depthM * 0.42, scale * Math.min(sizeW, sizeH) * 0.02);
-		const shadow = new THREE.Mesh(
-			new THREE.PlaneGeometry(wM * 1.4, hM * 1.28),
-			new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: opts.kind === 'layer' ? 0.16 : 0.45, depthWrite: false })
-		);
-		shadow.position.set(-drop, -drop * 0.82, -0.012);
-		shadow.renderOrder = 1;
+		const shadow = opts.kind === 'layer' ? null : contactShadow(wM, hM);
 
 		let body;
 		let top;
@@ -173,8 +191,9 @@ export function createScene25d(THREE, scene, markSystem) {
 				new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.05 })
 			);
 			if (opts.label) {
-				top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.7, hM * 0.32), makeTopMaterial(labelTexture(wPx, hPx * 0.4, color, opts.label)));
-				top.position.z = radius + 0.002;
+				top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.62, Math.min(hM * 0.28, wM * 0.42)), makeTopMaterial(labelTexture(wPx, hPx * 0.4, color, opts.label)));
+				// Cancel the oblique shift so the label stays on the face, not above it.
+				top.position.set(-SX * radius, -SY * radius, radius + 0.003);
 			}
 		} else if (opts.kind === 'layer') {
 			body = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, depthM), bodyMaterials(color));
@@ -192,23 +211,38 @@ export function createScene25d(THREE, scene, markSystem) {
 				setPlaneUv(top.geometry, r.x / sizeW, 1 - (r.y + r.h) / sizeH, (r.x + r.w) / sizeW, 1 - r.y / sizeH);
 			}
 		}
-		g.add(shadow, body);
+		if (shadow) g.add(shadow);
+		g.add(body);
 		if (top) g.add(top);
 		g.userData.pieceId = opts.id;
 		group.add(g);
 		return {
 			id: opts.id, kind: opts.kind, group: g, body, top, shadow,
 			x: opts.x, y: opts.y, w: wPx, h: hPx, depthPx, depthM, elevate: opts.elevate || 0,
+			capsule: tall, geomW: wM, geomH: hM,
 			onTap: opts.onTap, fromCanvas: !!opts.fromCanvas, color: opts.color, label: opts.label,
 		};
 	}
 
+	function clampLayer(opts) {
+		const x = Math.max(0, Math.min(sizeW - 4, opts.x || 0));
+		const y = Math.max(0, Math.min(sizeH - 4, opts.y || 0));
+		const w = Math.max(4, Math.min(sizeW - x, opts.w || sizeW));
+		const h = Math.max(4, Math.min(sizeH - y, opts.h || sizeH));
+		return { ...opts, x, y, w, h };
+	}
+
 	function place(piece, opts) {
 		const scale = ppm();
-		const cx = (opts.x || 0) + (opts.w || piece.w) / 2;
-		const cy = (opts.y || 0) + (opts.h || piece.h) / 2;
+		const box = piece.kind === 'layer' ? clampLayer(opts) : opts;
+		const cx = (box.x || 0) + (box.w || piece.w) / 2;
+		const cy = (box.y || 0) + (box.h || piece.h) / 2;
 		const back = (opts.distance || 0) * Math.min(sizeW, sizeH);
-		piece.group.position.set((cx - sizeW / 2) * scale, (sizeH / 2 - cy) * scale, ((opts.elevate || 0) - back) * scale);
+		// A layer sits behind the play plane. Shift it by the shear so, after
+		// the oblique projection, it stays inside the play-area rectangle.
+		const shiftX = piece.kind === 'layer' ? SX * back * scale : 0;
+		const shiftY = piece.kind === 'layer' ? SY * back * scale : 0;
+		piece.group.position.set((cx - sizeW / 2) * scale + shiftX, (sizeH / 2 - cy) * scale + shiftY, ((opts.elevate || 0) - back) * scale);
 		piece.x = opts.x || 0;
 		piece.y = opts.y || 0;
 		piece.spec = { ...opts, kind: piece.kind, id: piece.id, w: opts.w || piece.w, h: opts.h || piece.h };
@@ -219,6 +253,7 @@ export function createScene25d(THREE, scene, markSystem) {
 
 	function upsert(kind, opts) {
 		if (!opts.fromCanvas) userBuilt = true;
+		if (kind === 'layer') opts = clampLayer(opts);
 		const id = opts.id != null ? String(opts.id) : kind + ':' + pieces.size;
 		let piece = pieces.get(id);
 		const w = opts.w || (opts.r ? opts.r * 2 : 40);
@@ -360,6 +395,18 @@ export function createScene25d(THREE, scene, markSystem) {
 		return String(h) + ':' + sizeW + 'x' + sizeH;
 	}
 
+	function fitFullBleedLayers(left, right, bottom, top) {
+		const scale = ppm();
+		for (const piece of pieces.values()) {
+			if (piece.kind !== 'layer') continue;
+			if (piece.w < sizeW * 0.92 || piece.h < sizeH * 0.92) continue;
+			const back = (piece.spec?.distance || 0) * Math.min(sizeW, sizeH) * scale;
+			piece.body.scale.set((right - left) / piece.geomW, (top - bottom) / piece.geomH, 1);
+			if (piece.top) piece.top.scale.set((right - left) / piece.geomW, (top - bottom) / piece.geomH, 1);
+			piece.group.position.set((left + right) / 2 + SX * back, (bottom + top) / 2 + SY * back, -back);
+		}
+	}
+
 	const api = {
 		get active() { return group.visible && pieces.size > 0; },
 		get userBuilt() { return userBuilt; },
@@ -431,40 +478,53 @@ export function createScene25d(THREE, scene, markSystem) {
 				group.scale.set(1, 1, 1);
 				group.userData.diorama = false;
 			}
-			let maxX = 0.15;
-			let maxY = 0.15;
+			const scale = ppm();
+			let minX = -sizeW / 2 * scale;
+			let maxX = sizeW / 2 * scale;
+			let minY = -sizeH / 2 * scale;
+			let maxY = sizeH / 2 * scale;
 			let maxZ = 0.05;
 			for (const piece of pieces.values()) {
-				const hw = piece.w * ppm() / 2;
-				const hh = piece.h * ppm() / 2;
+				if (piece.kind === 'layer') continue;
+				const hw = piece.w * scale / 2;
+				const hh = piece.h * scale / 2;
 				const c = piece.group.position;
-				const z0 = c.z;
-				const z1 = c.z + piece.depthM * piece.group.scale.z;
-				for (const z of [z0, z1]) {
+				const front = piece.capsule ? c.z + piece.depthM / 2 : c.z + piece.depthM * piece.group.scale.z;
+				const back = piece.capsule ? c.z - piece.depthM / 2 : c.z;
+				for (const z of [back, front]) {
 					for (const x of [c.x - hw, c.x + hw]) {
 						for (const y of [c.y - hh, c.y + hh]) {
-							maxX = Math.max(maxX, Math.abs(x + z * SX));
-							maxY = Math.max(maxY, Math.abs(y + z * SY));
+							const sx = x + z * SX;
+							const sy = y + z * SY;
+							minX = Math.min(minX, sx);
+							maxX = Math.max(maxX, sx);
+							minY = Math.min(minY, sy);
+							maxY = Math.max(maxY, sy);
 							maxZ = Math.max(maxZ, z);
 						}
 					}
 				}
-				maxX = Math.max(maxX, Math.abs(c.x - hw - piece.depthM * 0.4 + z0 * SX));
-				maxY = Math.max(maxY, Math.abs(c.y - hh - piece.depthM * 0.35 + z0 * SY));
 			}
 			const aspect = Math.max(0.3, camera.aspect || 1);
-			let halfW = maxX * 1.28;
-			let halfH = maxY * 1.28;
-			if (halfW / halfH < aspect) halfW = halfH * aspect;
-			else halfH = halfW / aspect;
+			let width = (maxX - minX) * 1.08;
+			let height = (maxY - minY) * 1.08;
+			let cx = (minX + maxX) / 2;
+			let cy = (minY + maxY) / 2;
+			if (width / height < aspect) width = height * aspect;
+			else height = width / aspect;
+			const halfW = width / 2;
+			const halfH = height / 2;
+			fitFullBleedLayers(cx - halfW, cx + halfW, cy - halfH, cy + halfH);
 			camera.up.set(0, 1, 0);
 			camera.position.set(0, 0, Math.max(4, maxZ + 3));
 			camera.lookAt(0, 0, 0);
 			camera.near = 0.05;
-			camera.far = camera.position.z + maxZ + 12;
+			let farBack = 0;
+			for (const piece of pieces.values()) farBack = Math.max(farBack, -piece.group.position.z);
+			camera.far = camera.position.z + farBack + maxZ + 3;
 			camera.updateMatrixWorld(true);
 			const zRef = -camera.position.z;
-			const proj = new THREE.Matrix4().makeOrthographic(-halfW, halfW, halfH, -halfH, camera.near, camera.far);
+			const proj = new THREE.Matrix4().makeOrthographic(cx - halfW, cx + halfW, cy + halfH, cy - halfH, camera.near, camera.far);
 			const shear = new THREE.Matrix4().set(
 				1, 0, SX, -SX * zRef,
 				0, 1, SY, -SY * zRef,

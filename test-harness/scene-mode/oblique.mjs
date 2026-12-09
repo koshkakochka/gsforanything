@@ -32,9 +32,9 @@ const scenes = {
 		const d = gs['2.5d'];
 		d.setSize(640, 360);
 		window.gs25dHit = '';
-		d.layer({ id: 'sky', x: 0, y: 0, w: 640, h: 360, color: '#8ecae6', distance: 0.62 });
-		d.layer({ id: 'hills', x: -30, y: 140, w: 700, h: 230, color: '#95d5b2', distance: 0.34 });
-		d.layer({ id: 'ridge', x: 0, y: 200, w: 640, h: 170, color: '#40916c', distance: 0.16 });
+		d.layer({ id: 'sky', x: 0, y: 0, w: 640, h: 360, color: '#8ecae6', distance: 0.55 });
+		d.layer({ id: 'hills', x: 0, y: 150, w: 640, h: 210, color: '#95d5b2', distance: 0.32 });
+		d.layer({ id: 'ridge', x: 40, y: 200, w: 560, h: 160, color: '#40916c', distance: 0.14 });
 		const ground = d.raisedBox({ id: 'ground', x: 0, y: 280, w: 640, h: 80, color: '#2a9d8f', label: '' });
 		d.raisedBox({ id: 'plat', x: 180, y: 180, w: 140, h: 28, color: '#e9c46a', elevate: ground.depth * 0.35 });
 		d.raisedBox({ id: 'plat2', x: 400, y: 120, w: 120, h: 28, color: '#e9c46a', elevate: ground.depth * 0.35 });
