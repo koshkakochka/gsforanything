@@ -116,14 +116,18 @@ async function cmdPair(args) {
 async function cmdGenerateModel(args) {
 	const cfg = requireSession();
 	const prompt = args.prompt || args.text;
-	if (!prompt || prompt === true) fail("Usage: gs-agent.mjs generate-model --prompt \"a chest\" [--provider tripo] [--model P1-20260311] [--image URL] [--position 0,0.3,-2] [--scale 1]");
+	if (!prompt || prompt === true) fail("Usage: gs-agent.mjs generate-model --prompt \"a chest\" [--provider tripo] [--model P1-20260311] [--image URL] [--target-size 0.9] [--axis height] [--position 0,0,-2] [--scale 1]");
 	const body = { prompt: String(prompt) };
 	if (args.provider && args.provider !== true) body.provider = String(args.provider);
 	if (args.model && args.model !== true) body.model = String(args.model);
 	if (args.image && args.image !== true) body.image = String(args.image);
+	const rawSize = args["target-size"] && args["target-size"] !== true ? args["target-size"] : args.targetSize;
+	const targetSize = rawSize && rawSize !== true ? Number(rawSize) : null;
+	const axis = args.axis && args.axis !== true ? String(args.axis) : (targetSize ? "max" : null);
+	if (targetSize && Number.isFinite(targetSize)) body.opts = { ...(body.opts || {}), targetMeters: targetSize, sizeAxis: axis || "max", autoSize: true };
 	const data = await api("POST", `/api/agent/sessions/${cfg.sessionId}/model-gen`, { token: cfg.agentToken, baseUrl: cfg.baseUrl, body });
 	const position = typeof args.position === "string" ? args.position.split(",").map((n) => Number(n.trim())) : null;
-	return { ...data, position: position && position.length === 3 && position.every((n) => Number.isFinite(n)) ? position : null, scale: args.scale && args.scale !== true ? Number(args.scale) : null };
+	return { ...data, position: position && position.length === 3 && position.every((n) => Number.isFinite(n)) ? position : null, scale: args.scale && args.scale !== true ? Number(args.scale) : null, targetSize: targetSize && Number.isFinite(targetSize) ? targetSize : null, axis };
 }
 
 async function cmdModelStatus(args) {
@@ -313,7 +317,7 @@ const TOOLS = [
 	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" }, channel: { type: "string", description: "scene or theme" } }, required: ["text"] } },
 	{ name: "gs_mirror", description: "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { userText: { type: "string" }, replyText: { type: "string" }, channel: { type: "string", description: "scene or theme" } } } },
 	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list).", inputSchema: { type: "object", properties: {} } },
-	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position and scale are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" } }, required: ["prompt"] } },
+	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). Pass targetSize in meters and axis (height, width, depth, or max): a person is about 1.7 tall, a chair about 0.9 tall, a car about 4.5 on its longest side. The vr-exec core.assets.generate3D call scales the GLB to that size, grounds its base, and returns dimensions. When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position, scale, targetSize, and axis are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" }, targetSize: { type: "number", description: "Meters along axis" }, axis: { type: "string", description: "height, width, depth, or max" } }, required: ["prompt"] } },
 	{ name: "gs_model_status", description: "Read a 3D generation task started with gs_generate_model. status is queued, running, success, failed, or cancelled. On success, glbUrl is a GS URL that can be loaded in the scene.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
@@ -437,7 +441,7 @@ async function main() {
   send --text "..." [--role user] [--channel scene|theme]
   mirror [--user-text "..."] [--reply-text "..."] [--channel scene|theme]
   scene
-  generate-model --prompt "..." [--provider tripo] [--model P1-20260311] [--image URL] [--position 0,0.3,-2] [--scale 1]
+  generate-model --prompt "..." [--provider tripo] [--model P1-20260311] [--image URL] [--target-size 0.9] [--axis height] [--position 0,0,-2] [--scale 1]
   model-status <taskId>
   stream
   disconnect

@@ -74,6 +74,22 @@ async function uploadDataUrl(fetchImpl, env, dataUrl) {
 	return parsed.data.file_token;
 }
 
+function sizeWord(axis) {
+	if (axis === 'height' || axis === 'y') return 'tall';
+	if (axis === 'width' || axis === 'x') return 'wide';
+	if (axis === 'depth' || axis === 'z' || axis === 'length') return 'deep';
+	return 'on the longest side';
+}
+
+function withIntendedSize(prompt, opts) {
+	const meters = Number(opts.targetMeters);
+	if (!(meters > 0) || !prompt || /intended size:/i.test(prompt)) return prompt;
+	const phrase = ` Intended size: ${Math.round(meters * 1000) / 1000} meters ${sizeWord(opts.sizeAxis)}.`;
+	const room = 1024 - phrase.length;
+	const base = prompt.length > room ? prompt.slice(0, Math.max(0, room)).trimEnd() : prompt;
+	return base + phrase;
+}
+
 function mapStatus(status) {
 	if (status === 'success') return 'success';
 	if (status === 'queued') return 'queued';
@@ -106,13 +122,18 @@ export const tripoProvider = {
 		const cap = chosen === 'P1-20260311' ? [50, 20000] : chosen === 'P2-20260801' ? [48, body.quad ? 25000 : 50000] : [20000, 1500000];
 		body.face_limit = Math.min(cap[1], Math.max(cap[0], limit));
 		if (opts.negativePrompt) body.negative_prompt = String(opts.negativePrompt).slice(0, 255);
+		// Tripo has no numeric size field. auto_size asks for real-world meters,
+		// and the prompt carries the intended size so the mesh starts near it.
+		// GS still rescales the GLB locally; this is only a hint.
+		const meters = Number(opts.targetMeters);
+		if (meters > 0) body.auto_size = opts.autoSize !== false;
 		let path;
 		if (image) {
 			path = '/generation/image-to-model';
 			body.input = /^https?:\/\//i.test(image) ? image : await uploadDataUrl(fetch, env, image);
 		} else {
 			path = '/generation/text-to-model';
-			body.prompt = prompt;
+			body.prompt = withIntendedSize(prompt, opts);
 		}
 		const data = await tripoJson(fetch, env, path, body);
 		if (!data.task_id) throw new Error('Tripo did not return a task id.');

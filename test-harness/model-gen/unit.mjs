@@ -89,6 +89,15 @@ test('create sends the requested model and the default when omitted', async () =
 	assert.equal(def.task.model, 'v3.1-20260211');
 });
 
+test('a target size is sent as a Tripo prompt hint and auto_size', async () => {
+	const mock = mockTripo();
+	const gen = api(mock);
+	await gen.createTask({ prompt: 'a wooden chair', provider: 'tripo', opts: { targetMeters: 0.9, sizeAxis: 'height' } });
+	assert.match(mock.calls[0].body.prompt, /Intended size: 0\.9 meters tall/);
+	assert.equal(mock.calls[0].body.auto_size, true);
+	assert.equal(mock.calls[0].body.targetMeters, undefined);
+});
+
 test('unknown model is rejected before Tripo is called', async () => {
 	const mock = mockTripo();
 	const gen = api(mock);

@@ -147,22 +147,33 @@ When they ask for a HUD, panel, buttons, toast, or RPG dialogue, use `core.ui` i
 
 When the person wants a unique mesh (a chest, a creature, a weapon), use `core.assets.generate3D` inside `vr-exec`. Pass `model` only if they name one. The editor's 3D asset generator toggle and model dropdown decide the provider. If that toggle is off, or the server has no key, the call returns a primitive (`fallback: true`); build the prop from Three.js primitives instead of calling it again.
 
+The scene is 1 unit = 1 meter in 3D, 2.5D, and VR. Pass `targetSize` (meters) and `axis` (`'height'`, `'width'`, `'depth'`, or `'max'`): a person is about 1.7 m tall, a chair about 0.9 m tall, a car about 4.5 m on its longest side. The helper scales the GLB to that size, sits its base on `position` (y 0 is the floor), and returns `{ mesh, dimensions: { width, height, depth }, scale }`. The same dimensions are on `mesh.userData.dimensions`. Space the next object with `dimensions.width` and `dimensions.depth`. Omit `targetSize` to guess from the name, or 1 m.
+
 ```vr-exec
-const chest = await core.assets.generate3D({
-  prompt: 'A low-poly wooden treasure chest with iron bands',
-  name: 'chest',
-  position: [0, 0.3, -2]
+const person = await core.assets.generate3D({
+  prompt: 'A standing person in a simple coat',
+  name: 'person',
+  targetSize: 1.7,
+  axis: 'height',
+  position: [0, 0, -2]
+});
+const chair = await core.assets.generate3D({
+  prompt: 'A wooden chair',
+  name: 'chair',
+  targetSize: 0.9,
+  axis: 'height',
+  position: [person.dimensions.width + 0.4, 0, -2]
 });
 ```
 
 `gs_scene` includes `modelGen` (toggle, selected provider, selected model, and the model list the window published). `GET /api/agent` lists every generator's models. To start a job without writing vr-exec first:
 
 ```bash
-node gs-agent.mjs generate-model --prompt "a wooden chest" --model P1-20260311 --position 0,0.3,-2
+node gs-agent.mjs generate-model --prompt "a wooden chair" --model P1-20260311 --target-size 0.9 --axis height --position 0,0,-2
 node gs-agent.mjs model-status mg_abc
 ```
 
-MCP tools: `gs_generate_model` (`prompt`, optional `provider`, `model`, `image`, `position`, `scale`) and `gs_model_status` (`id`). When `fallback` is true, do not call the generator again; build the prop from primitives. The same prompt, provider, and model are cached, so a later `core.assets.generate3D` reuses the GLB.
+MCP tools: `gs_generate_model` (`prompt`, optional `provider`, `model`, `image`, `position`, `scale`, `targetSize`, `axis`) and `gs_model_status` (`id`). `targetSize` (meters) and `axis` (`height`, `width`, `depth`, or `max`) are the real-world size. The vr-exec `core.assets.generate3D` call scales the GLB and returns `dimensions`. When `fallback` is true, do not call the generator again; build the prop from primitives. The same prompt, provider, and model are cached, so a later `core.assets.generate3D` reuses the GLB and still scales it to `targetSize`.
 
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 
