@@ -16,7 +16,7 @@ import * as GSMerge from './communityMerge.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
-import { SECURITY_REVIEW_PROMPT, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
+import { SECURITY_REVIEW_PROMPT, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
@@ -3374,11 +3374,22 @@ function showSecurityDialog({ title, intro, findings, report }) {
 	const lead = document.createElement('p');
 	lead.textContent = intro || '';
 	body.appendChild(lead);
-	for (const finding of findings || []) {
+	for (const finding of dedupeFindings(findings)) {
 		const reason = document.createElement('p');
-		reason.textContent = finding.lines ? `${finding.reason} (lines ${finding.lines})` : finding.reason;
+		const where = formatLineLabel(finding.lines);
+		reason.textContent = where ? `${finding.reason} (${where})` : finding.reason;
 		const pre = document.createElement('pre');
+		pre.className = 'gs-security-snippet';
 		pre.textContent = finding.snippet || '';
+		pre.style.whiteSpace = 'pre-wrap';
+		pre.style.overflowX = 'auto';
+		pre.style.maxWidth = '100%';
+		pre.style.wordBreak = 'break-word';
+		pre.style.margin = '0 0 12px';
+		pre.style.padding = '8px 10px';
+		pre.style.background = '#11141c';
+		pre.style.borderRadius = '8px';
+		pre.style.font = '13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 		body.append(reason, pre);
 	}
 	return new Promise((resolve) => {

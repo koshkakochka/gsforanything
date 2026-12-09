@@ -24,8 +24,36 @@ function linesOf(source) {
 }
 
 function finding(rule, reason, lineNo, line) {
-	const snippet = String(line || '').trim().slice(0, 240);
+	const snippet = String(line || '').trim().slice(0, 2000);
 	return { rule, reason, lines: String(lineNo), snippet };
+}
+
+export function formatLineLabel(lines) {
+	const nums = String(lines || '').match(/\d+/g) || [];
+	if (!nums.length) return '';
+	if (nums.length === 1) return `line ${nums[0]}`;
+	return `lines ${nums[0]}–${nums[nums.length - 1]}`;
+}
+
+export function dedupeFindings(findings) {
+	const map = new Map();
+	for (const item of findings || []) {
+		if (!item) continue;
+		const key = String(item.lines || '').match(/\d+/)?.[0] || String(item.snippet || '').trim();
+		const prev = map.get(key);
+		if (!prev) {
+			map.set(key, { ...item, reasons: [item.reason].filter(Boolean) });
+			continue;
+		}
+		if (item.reason && !prev.reasons.includes(item.reason)) prev.reasons.push(item.reason);
+		if (String(item.snippet || '').length > String(prev.snippet || '').length) prev.snippet = item.snippet;
+	}
+	return [...map.values()].map((item) => ({
+		rule: item.rule,
+		reason: item.reasons.join(' '),
+		lines: item.lines,
+		snippet: item.snippet,
+	}));
 }
 
 function hostOf(url) {
@@ -87,17 +115,38 @@ export function scanSceneCode(codeBlocks) {
 			push('gs-internal', 'The code reads a GS pairing token or session secret.', n, text);
 		}
 	});
-	return { safe: findings.length === 0, findings };
+	const unique = dedupeFindings(findings);
+	return { safe: unique.length === 0, findings: unique };
+}
+
+function coerceSafe(value) {
+	if (typeof value === 'boolean') return value;
+	if (typeof value === 'string') {
+		const word = value.trim().toLowerCase();
+		if (word === 'true' || word === 'yes' || word === 'safe') return true;
+		if (word === 'false' || word === 'no' || word === 'unsafe') return false;
+	}
+	return null;
 }
 
 export function parseSecurityVerdict(text) {
+	if (text && typeof text === 'object') {
+		const safe = coerceSafe(text.safe);
+		if (safe == null) return null;
+		return parseSecurityVerdict(JSON.stringify({ ...text, safe }));
+	}
 	if (!text || typeof text !== 'string') return null;
-	const start = text.indexOf('{');
-	const end = text.lastIndexOf('}');
+	let raw = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+	const start = raw.indexOf('{');
+	const end = raw.lastIndexOf('}');
 	if (start < 0 || end <= start) return null;
 	let obj;
-	try { obj = JSON.parse(text.slice(start, end + 1)); } catch { return null; }
-	if (!obj || typeof obj.safe !== 'boolean') return null;
+	const slice = raw.slice(start, end + 1);
+	try { obj = JSON.parse(slice); } catch {
+		try { obj = JSON.parse(slice.replace(/,\s*([}\]])/g, '$1')); } catch { return null; }
+	}
+	const safe = coerceSafe(obj?.safe);
+	if (safe == null) return null;
 	const findings = [];
 	if (Array.isArray(obj.findings)) {
 		for (const item of obj.findings) {
@@ -107,20 +156,30 @@ export function parseSecurityVerdict(text) {
 			findings.push({
 				reason: reason.slice(0, 400),
 				lines: String(item.lines || item.line || '').slice(0, 40),
-				snippet: String(item.snippet || '').trim().slice(0, 240),
+				snippet: String(item.snippet || '').trim().replace(/^\d+\s*[|:]\s*/, '').slice(0, 2000),
 			});
 		}
 	}
-	if (!obj.safe && !findings.length) {
+	if (!safe && !findings.length) {
 		findings.push({ reason: 'The review marked this scene as unsafe.', lines: '', snippet: '' });
 	}
-	return { safe: obj.safe === true && findings.length === 0, findings };
+	const unique = dedupeFindings(findings);
+	return { safe: safe === true && unique.length === 0, findings: unique };
+}
+
+function snippetInSource(source, snippet) {
+	const snip = String(snippet || '').trim().replace(/^\d+\s*[|:]\s*/, '').replace(/\s+/g, ' ');
+	if (snip.length < 8) return false;
+	const compact = source.replace(/\s+/g, ' ');
+	if (compact.includes(snip)) return true;
+	if (snip.length < 24) return false;
+	for (let i = 0; i + 24 <= snip.length; i += 8) {
+		if (compact.includes(snip.slice(i, i + 24))) return true;
+	}
+	return false;
 }
 
 export function groundedFindings(findings, codeBlocks) {
 	const source = sceneSource(codeBlocks);
-	return (findings || []).filter((f) => {
-		const snip = String(f.snippet || '').trim();
-		return snip.length >= 8 && source.includes(snip.slice(0, 80));
-	});
+	return dedupeFindings(findings).filter((f) => snippetInSource(source, f.snippet));
 }

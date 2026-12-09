@@ -6,7 +6,11 @@
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { SECURITY_REVIEW_PROMPT, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
 
-export const SERVER_SCAN_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+export const SERVER_SCAN_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const WORKERS_AI_MODELS = [
+	"@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+	"@cf/meta/llama-3.1-8b-instruct-fp8",
+];
 const uploadLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8 });
 
 export function uploadClientIp(request) {
@@ -22,22 +26,37 @@ function hasProviderKey(env) {
 function verdictText(out) {
 	if (!out) return "";
 	if (typeof out === "string") return out;
-	return out.response || out.result?.response || "";
+	if (typeof out.response === "string") return out.response;
+	if (typeof out.result === "string") return out.result;
+	if (typeof out.result?.response === "string") return out.result.response;
+	const choice = out.choices?.[0]?.message?.content || out.result?.choices?.[0]?.message?.content;
+	if (typeof choice === "string") return choice;
+	if (out.safe != null || out.result?.safe != null) return JSON.stringify(out.result || out);
+	return "";
+}
+
+async function runWorkersModel(env, model, code) {
+	const messages = [
+		{ role: "system", content: SECURITY_REVIEW_PROMPT },
+		{ role: "user", content: `Scene code, one line at a time. Return only the JSON object.\n${code}` },
+	];
+	const base = { messages, max_tokens: 900, temperature: 0 };
+	try {
+		return await env.AI.run(model, { ...base, response_format: { type: "json_object" } });
+	} catch {
+		return await env.AI.run(model, base);
+	}
 }
 
 async function askModel(env, code, callLLM) {
 	if (env.AI && typeof env.AI.run === "function") {
-		try {
-			const out = await env.AI.run(SERVER_SCAN_MODEL, {
-				messages: [
-					{ role: "system", content: SECURITY_REVIEW_PROMPT },
-					{ role: "user", content: code },
-				],
-				max_tokens: 700,
-			});
-			const text = verdictText(out);
-			if (text && parseSecurityVerdict(text)) return { text, model: SERVER_SCAN_MODEL };
-		} catch { /* fall through to a provider key */ }
+		for (const model of WORKERS_AI_MODELS) {
+			try {
+				const out = await runWorkersModel(env, model, code);
+				const text = verdictText(out);
+				if (text && parseSecurityVerdict(text)) return { text, model };
+			} catch { /* try the next Workers AI model, then the provider key */ }
+		}
 	}
 	if (typeof callLLM === "function" && (env.OPENAI_API_KEY || env.CLAUDE_API_KEY || env.XAI_API_KEY)) {
 		const backend = env.LLM_BACKEND || "openai-sol";
