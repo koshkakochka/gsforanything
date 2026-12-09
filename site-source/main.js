@@ -21,7 +21,7 @@ import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
 import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
 import { uploadVersionOf } from './sceneRevision.js';
-import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode } from './sceneMode.js';
+import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d } from './sceneMode.js';
 import { createScene2dRuntime } from './scene2d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
@@ -5183,7 +5183,10 @@ function makeBlockApi(rt, hot) {
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
 		ui: gsDesktopUi.bind(rt),
 		assets: gsAssets.bind(rt),
-		'2d': scene2dApi,
+		get '2d'() {
+			ensureScene2dFromCode();
+			return scene2dApi;
+		},
 		...timers
 	};
 	return { gs, timers };
@@ -5331,6 +5334,7 @@ function runTrackedBlock(code, key, { hot = false, compiled = null } = {}) {
 }
 
 async function runTrackedBlockNow(code, key, { hot, compiled }) {
+	if (codeRequestsScene2d(code)) ensureScene2dFromCode();
 	const { fn, timers: useTimers } = compiled || compileVrBlock(code);
 	const rt = newBlockRuntime(key, code);
 	const rootsBefore = new Set(liveUserRoots());
@@ -7755,7 +7759,7 @@ function renderSceneEnvUi() {
 		const playing = sceneEnv.dim === '2d' ? '2D' : '3D';
 		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[lib] || ''}`;
 		note.textContent = sceneModePreference === 'auto'
-			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game or UI tool is 2D, and a VR world or walkthrough is 3D.`
+			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D, and a VR world or walkthrough is 3D.`
 			: how;
 	}
 }
@@ -7905,6 +7909,18 @@ function applyPromptSceneMode(prompt) {
 	sceneEnv.dim = decision.mode;
 	applyScene2dPresentation();
 	return decision;
+}
+
+// A block that touches gs['2d'] is a 2D scene even when the prompt decision
+// stayed on 3D (tic tac toe, or code that arrived from an external agent).
+// Coming from 3D opens the flat page. An already-windowed 2D scene stays put.
+function ensureScene2dFromCode() {
+	if (!scene2dRuntime) return;
+	if (sceneEnv.dim !== '2d') {
+		sceneEnv.dim = '2d';
+		scene2dView = 'flat';
+	}
+	applyScene2dPresentation();
 }
 
 scene2dRuntime = createScene2dRuntime(document);
@@ -8268,7 +8284,7 @@ window.gsSessionCode = {
 function buildGsSettingsNote() {
 	const lines = ['[GS editor settings: chosen by the user in the editor. Follow them unless this message asks for something else. Do not mention this note.]'];
 	const playing = sceneEnv.dim === '2d' ? '2D' : '3D';
-	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. If the user explicitly says 2D or 3D, follow that. Otherwise a platformer, puzzle, card game or UI tool is 2D and a VR world or walkthrough is 3D. Missing mode means 3D.`);
+	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. If the user explicitly says 2D or 3D, follow that. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D and a VR world or walkthrough is 3D. Missing mode means 3D. Code that uses gs['2d'] is shown on the full page.`);
 	if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height, resize(w, h), onResize(fn), onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down}, pointers, gamepad). The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
 		lines.push(scene2dView === 'window'
@@ -8888,6 +8904,7 @@ agentLink = createAgentLink({
 		}
 	},
 	onParticipantMessage: (text, name) => {
+		try { applyPromptSceneMode(typeof text === 'string' ? text : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 		const line = `${name || 'External agent'}: ${text}`;
 		messages.push({ role: 'user', content: line });
 		displayMessages.push({ role: 'user', content: line });

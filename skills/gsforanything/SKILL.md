@@ -110,7 +110,7 @@ scene.add(box);
 
 `gs_scene` includes `sceneMode` (`2d` or `3d`) when the window has published it. Missing means 3D: keep writing THREE.js into `scene`.
 
-An explicit "2D" or "3D" in what they say wins over the Environment toggle (Auto / 2D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, or UI tool, and 3D for a VR world or walkthrough. Anything else stays 3D.
+An explicit "2D" or "3D" in what they say wins over the Environment toggle (Auto / 2D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, tic tac toe, or UI tool, and 3D for a VR world or walkthrough. Anything else stays 3D. A vr-exec block that reads `gs['2d']` is shown on the full page even if the prompt decision was 3D.
 
 In 2D, use `gs['2d']` inside `vr-exec`. It is a full-page canvas (no WebXR camera):
 

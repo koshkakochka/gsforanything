@@ -19,6 +19,7 @@ const LEAN_2D = [
 	[/\bpuzzle\b/, 2],
 	[/card game|\bsolitaire\b|\bpoker\b|\bblackjack\b|\bhearts\b/, 3],
 	[/\btetris\b|match-?3|\bflappy\b|\bsnake\b|\bpong\b/, 3],
+	[/tic[- ]?tac[- ]?toe|noughts and crosses|connect[- ]?four|\bcheckers\b|\bchess\b/, 3],
 	[/ui tool|user interface|\bdashboard\b|\bwidget\b/, 2],
 	[/\bpixel\b|\bsprite\b|board game/, 1],
 ];
@@ -89,4 +90,9 @@ export function normalizeSceneModePreference(value) {
 
 export function normalizeScene2dView(value) {
 	return value === 'window' ? 'window' : 'flat';
+}
+
+/** True when a vr-exec block reads the 2D surface, including gs["2d"]. */
+export function codeRequestsScene2d(code) {
+	return /gs\s*\[\s*['"]2d['"]\s*\]/.test(String(code || ''));
 }
