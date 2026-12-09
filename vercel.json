@@ -26,6 +26,7 @@
           "site-source/sceneRevision.js",
           "site-source/sceneMode.js",
           "site-source/scene2d.js",
+          "site-source/scene25d.js",
           "site-source/webglGuard.js",
           "site-source/creationContext.js",
           "site-source/communityMerge.js",

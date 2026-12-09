@@ -23,6 +23,7 @@ import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
 import { uploadVersionOf } from './sceneRevision.js';
 import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d } from './sceneMode.js';
 import { createScene2dRuntime } from './scene2d.js';
+import { createScene25d } from './scene25d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
@@ -3088,6 +3089,8 @@ function revertCodeEditor() {
 // True once scene code has touched gs['2d']. A 2.5D switch then keeps that
 // canvas instead of building a different scene.
 let scene2dLive = false;
+let scene25dLive = false;
+let gs25dApi = null;
 
 function clearUserObjects() {
 	// Full reset: stop every block's timers/listeners/dispose hooks and forget
@@ -3105,6 +3108,8 @@ function clearUserObjects() {
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
 	scene2dLive = false;
+	scene25dLive = false;
+	try { gs25dApi?.clear(); } catch (e) { console.error('2.5d reset failed:', e); }
 	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
@@ -5245,6 +5250,10 @@ function makeBlockApi(rt, hot) {
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
+		},
+		get '2.5d'() {
+			ensureScene25dFromCode();
+			return gs25dApi;
 		},
 		...timers
 	};
@@ -8034,6 +8043,7 @@ function enter25dCamera() {
 }
 
 function leave25dCamera() {
+	if (gs25dApi) gs25dApi.hide();
 	if (!gs25dSavedCam && !gs25dRig) return;
 	if (gs25dSavedCam) {
 		camera.fov = gs25dSavedCam.fov;
@@ -8240,14 +8250,25 @@ function place25dDiorama() {
 }
 
 function update25dCamera() {
-	const board = scene2dLive;
 	if (renderer.xr.isPresenting) {
-		if (board) {
+		if (gs25dApi && (gs25dApi.userBuilt || gs25dApi.active || scene2dLive)) gs25dApi.placeDiorama(camera);
+		else if (scene2dLive) {
 			if (!gs25dDiorama) place25dBoardDiorama();
 		} else if (!gs25dDiorama) place25dDiorama();
 		return;
 	}
-	if (board) frame25dBoard();
+	// Generated scenes use gs['2.5d']. A 2D canvas that was switched here is
+	// extruded with the same helpers, so the look does not depend on the game.
+	if (scene2dLive && gs25dApi && !gs25dApi.userBuilt) {
+		gs25dApi.extrudeCanvas(scene2dRuntime.canvas, scene2dRuntime.api.width, scene2dRuntime.api.height);
+	}
+	if (gs25dApi && (gs25dApi.userBuilt || scene2dLive)) {
+		hide25dBoard();
+		enter25dCamera();
+		gs25dApi.frame(camera);
+		return;
+	}
+	if (scene2dLive) frame25dBoard();
 	else frame25dCamera();
 }
 
@@ -8256,8 +8277,7 @@ function applyScene2dPresentation() {
 	const board = sceneEnv.dim === '2.5d' && scene2dLive;
 	scene2dRuntime.api.setMode(board ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d');
 	if (!board) scene2dRuntime.api.setView(scene2dView);
-	if (board) ensure25dBoard();
-	else hide25dBoard();
+	hide25dBoard();
 	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window') {
 		const surface = ensureScene2dWindow();
 		const parent = getWorldContentParent();
@@ -8338,6 +8358,15 @@ function applyPromptSceneMode(prompt) {
 // A block that touches gs['2d'] is a 2D scene even when the prompt decision
 // stayed on 3D (tic tac toe, or code that arrived from an external agent).
 // Coming from 3D opens the flat page. An already-windowed 2D scene stays put.
+function ensureScene25dFromCode() {
+	scene25dLive = true;
+	if (!gs25dApi) return;
+	if (sceneEnv.dim === '2.5d' || sceneEnv.dim === '2d') return;
+	sceneEnv.dim = '2.5d';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+}
+
 function ensureScene2dFromCode() {
 	scene2dLive = true;
 	if (!scene2dRuntime) return;
@@ -8351,6 +8380,24 @@ function ensureScene2dFromCode() {
 }
 
 scene2dRuntime = createScene2dRuntime(document);
+gs25dApi = createScene25d(THREE, scene, (obj) => systemObjectIds.add(obj.uuid));
+gs25dApi.setPlayPointer((px, py, type) => {
+	const canvas = scene2dRuntime.canvas;
+	const rect = canvas.getBoundingClientRect();
+	const w = Math.max(1, scene2dRuntime.api.width);
+	const h = Math.max(1, scene2dRuntime.api.height);
+	const clientX = rect.width > 0 ? rect.left + (px / w) * rect.width : px;
+	const clientY = rect.height > 0 ? rect.top + (py / h) * rect.height : py;
+	const buttons = type === 'up' ? 0 : 1;
+	const init = { bubbles: true, cancelable: true, composed: true, view: window, clientX, clientY, button: 0, buttons };
+	const fire = (ev) => {
+		Object.defineProperty(ev, 'offsetX', { value: px });
+		Object.defineProperty(ev, 'offsetY', { value: py });
+		canvas.dispatchEvent(ev);
+	};
+	fire(new PointerEvent(type === 'up' ? 'pointerup' : 'pointerdown', { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+	if (type === 'up') fire(new MouseEvent('click', init));
+});
 scene2dApi = scene2dRuntime.api;
 window.gs2d = scene2dApi;
 scene2dRuntime.setOnFrame(() => { if (scene2dSurface) scene2dSurface.texture.needsUpdate = true; });
@@ -8398,7 +8445,7 @@ async function restoreSceneVersion(mode) {
 
 function rebuildPrompt(target) {
 	if (target === '2.5d') {
-		return 'Rebuild the current game as 2.5D. Keep the same rules, the same layout, and the same state. Every cell, button and label that was visible in 2D stays visible and in the same place. Map that layout onto one plane and give the pieces thickness, bevel and light. Face the camera straight at that plane (side-on only for a side-scroller or platformer) with FOV about 18° so the whole play area fits, including portrait. A tap on a cell hits that same cell. Do not orbit.';
+		return 'Rebuild the current game as 2.5D with gs[\'2.5d\'] only (setSize, raisedBox, raisedButton, raisedPanel, raisedText, token). Keep the same rules, layout and state. Every cell, button, label and piece stays in the same place and becomes a raised lit object. Do not move the camera.';
 	}
 	return 'Rebuild the current game as 2D. Keep the same rules and carry the existing state over where you can. Draw with gs[\'2d\'] on the full page. Lay out from gs[\'2d\'].width and height in CSS pixels, recompute in onResize, and stack the UI vertically on a portrait phone.';
 }
@@ -8712,14 +8759,19 @@ const _tmpSurfNormal = new THREE.Vector3();
 // Desktop mouse / phone touch on a surface in the 3D view. Capture phase on
 // the WebGL canvas so a press that lands on a sketch doesn't also orbit.
 const _surfaceNdc = new THREE.Vector2();
-let _desktopSurfaceDrag = null; // { surface, pointerId }
+let _desktopSurfaceDrag = null; // { kind: '25d'|'surface', surface?, pointerId }
 function desktopSurfaceHit(e) {
 	if (renderer.xr.isPresenting || mobileXRMode) return null;
 	const r = renderer.domElement.getBoundingClientRect();
 	if (!r.width || !r.height) return null;
 	_surfaceNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+	if (gs25dApi && gs25dApi.active) {
+		const pieceHit = gs25dApi.pick(camera, _surfaceNdc);
+		if (pieceHit) return { kind: '25d', pieceHit };
+	}
 	_surfaceRaycaster.setFromCamera(_surfaceNdc, camera);
-	return intersectCanvasSurfaces(_surfaceRaycaster);
+	const hit = intersectCanvasSurfaces(_surfaceRaycaster);
+	return hit ? { kind: 'surface', hit } : null;
 }
 renderer.domElement.addEventListener('pointerdown', (e) => {
 	if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -8727,22 +8779,29 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 	if (!hit) return;
 	e.stopImmediatePropagation();
 	e.preventDefault();
-	_desktopSurfaceDrag = { surface: hit.surface, pointerId: e.pointerId };
+	if (hit.kind === '25d') {
+		_desktopSurfaceDrag = { kind: '25d', pointerId: e.pointerId };
+		try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+		gs25dApi.pointer(hit.pieceHit, 'down');
+		return;
+	}
+	_desktopSurfaceDrag = { kind: 'surface', surface: hit.hit.surface, pointerId: e.pointerId };
 	try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-	dispatchSurfacePointer(hit.surface, hit.uv, 'move', { pressed: false });
-	dispatchSurfacePointer(hit.surface, hit.uv, 'down', { pressed: true });
+	dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'move', { pressed: false });
+	dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'down', { pressed: true });
 }, true);
 renderer.domElement.addEventListener('pointermove', (e) => {
 	if (_desktopSurfaceDrag) {
 		if (e.pointerId !== _desktopSurfaceDrag.pointerId) return;
 		e.stopImmediatePropagation();
+		if (_desktopSurfaceDrag.kind === '25d') return;
 		const hit = desktopSurfaceHit(e);
-		if (hit && hit.surface === _desktopSurfaceDrag.surface) dispatchSurfacePointer(hit.surface, hit.uv, 'move', { pressed: true });
+		if (hit && hit.kind === 'surface' && hit.hit.surface === _desktopSurfaceDrag.surface) dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'move', { pressed: true });
 		return;
 	}
 	if (!gsSurfaces.size || e.buttons) return;
 	const hit = desktopSurfaceHit(e);
-	if (hit) dispatchSurfacePointer(hit.surface, hit.uv, 'move', { pressed: false });
+	if (hit && hit.kind === 'surface') dispatchSurfacePointer(hit.hit.surface, hit.hit.uv, 'move', { pressed: false });
 }, true);
 const endDesktopSurfaceDrag = (e) => {
 	if (!_desktopSurfaceDrag || e.pointerId !== _desktopSurfaceDrag.pointerId) return;
@@ -8750,7 +8809,11 @@ const endDesktopSurfaceDrag = (e) => {
 	const drag = _desktopSurfaceDrag;
 	_desktopSurfaceDrag = null;
 	const hit = desktopSurfaceHit(e);
-	const uv = hit && hit.surface === drag.surface ? hit.uv : null;
+	if (drag.kind === '25d') {
+		gs25dApi.pointer(hit && hit.kind === '25d' ? hit.pieceHit : null, e.type === 'pointercancel' ? 'cancel' : 'up');
+		return;
+	}
+	const uv = hit && hit.kind === 'surface' && hit.hit.surface === drag.surface ? hit.hit.uv : null;
 	if (uv) dispatchSurfacePointer(drag.surface, uv, e.type === 'pointercancel' ? 'cancel' : 'up');
 	else dispatchSurfacePointer(drag.surface, { x: 0.5, y: 0.5 }, 'cancel');
 };
@@ -8835,7 +8898,7 @@ function buildGsSettingsNote() {
 	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
 	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
 	if (sceneEnv.dim === '2.5d') {
-		lines.push('This scene is 2.5D. Keep the 2D layout exactly: same positions, proportions, text and buttons, on one plane, with thickness, bevel and light. Every element that is visible and tappable in 2D stays visible and tappable. Do not move the camera and do not add OrbitControls. The app faces the camera straight at the play plane (side-on only for a side-scroller or platformer; board, grid, card and UI games face the board) at about 18° so the whole play area fits, including portrait. A tap raycasts to the same cell. In VR the plane is a diorama.');
+		lines.push('This scene is 2.5D. Build it only with gs[\'2.5d\']: setSize(w, h) in top-left pixels, then raisedBox, raisedButton, raisedPanel, raisedText and token. Do not add meshes by hand and do not move the camera. The helper keeps the oblique cabinet view, lighting, shadows, press-down and tap raycasts. On resize call setSize again so the whole play area fits, including portrait.');
 	}
 	if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
@@ -12023,7 +12086,6 @@ renderer.setAnimationLoop((time) => {
 	// A custom camera mode (scene code) steers the windowed camera after the
 	// scene moved its player this frame, so a follow camera doesn't lag.
 	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d') customCameraModes.update(dt);
-	if (!renderer.xr.isPresenting && sceneEnv.dim === '2.5d') update25dCamera();
 
 	// Rotated origin: pull anything scene code added to `scene` this frame into
 	// the origin root, and repaint the Environment gizmo if the view turned.
@@ -12040,6 +12102,8 @@ renderer.setAnimationLoop((time) => {
 	sceneFit.tick(time, sceneFitViewer());
 	sceneFit.fogFarFor(sceneFitViewer());
 	syncRenderDistance();
+	// After syncRenderDistance, which rewrites the projection from near/far.
+	if (!renderer.xr.isPresenting && sceneEnv.dim === '2.5d') update25dCamera();
 
 	// An HDRI with "Use as background" on stays the background (see keepHdriBackground).
 	keepHdriBackground();

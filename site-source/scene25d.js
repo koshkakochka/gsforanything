@@ -1,0 +1,514 @@
+// Shared 2.5D look: a 2D layout of raised, lit pieces under an oblique
+// cabinet camera. Generators call gs['2.5d'] instead of aiming a camera.
+// Depth is sheared up and to the right (~45°, scale ~0.4) so every piece
+// shows a darker left wall and a bottom wall, the same way anywhere on screen.
+
+const SHEAR = 0.4;
+const ANGLE = Math.PI / 4;
+const SX = SHEAR * Math.cos(ANGLE);
+const SY = SHEAR * Math.sin(ANGLE);
+
+function parseColor(value, fallback) {
+	const c = new THREE_COLOR();
+	if (value == null) return c.set(fallback);
+	try { return c.set(value); } catch { return c.set(fallback); }
+}
+let THREE_COLOR = null;
+
+function darken(color, k) {
+	return color.clone().multiplyScalar(k);
+}
+
+export function createScene25d(THREE, scene, markSystem) {
+	THREE_COLOR = THREE.Color;
+	const group = new THREE.Group();
+	group.name = 'gs-25d-root';
+	scene.add(group);
+	markSystem(group);
+
+	const amb = new THREE.AmbientLight(0xffffff, 0.42);
+	const key = new THREE.DirectionalLight(0xffffff, 1.45);
+	key.position.set(1.1, 1.4, 1.6);
+	group.add(amb, key, key.target);
+	markSystem(amb);
+	markSystem(key);
+
+	const pieces = new Map();
+	const raycaster = new THREE.Raycaster();
+	const _a = new THREE.Vector3();
+	const _b = new THREE.Vector3();
+	let sizeW = 800;
+	let sizeH = 600;
+	let userBuilt = false;
+	let pressedId = null;
+	let canvasHash = '';
+	let sharedTex = null;
+	let onPlayPointer = null;
+
+	function ppm() {
+		return 1.7 / Math.max(sizeW, sizeH, 1);
+	}
+
+	function disposePiece(piece) {
+		group.remove(piece.group);
+		piece.group.traverse((obj) => {
+			if (obj.geometry) obj.geometry.dispose();
+			const mats = obj.material ? (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
+			for (const m of mats) {
+				if (m && m.map && m.map !== sharedTex) m.map.dispose();
+				if (m) m.dispose();
+			}
+		});
+	}
+
+	function bodyMaterials(color) {
+		const top = darken(color, 1.05);
+		const right = darken(color, 0.72);
+		const left = darken(color, 0.38);
+		const up = darken(color, 0.78);
+		const down = darken(color, 0.5);
+		const back = darken(color, 0.4);
+		const m = (col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.52, metalness: 0.05 });
+		// +x, -x, +y, -y, +z, -z
+		return [m(right), m(left), m(up), m(down), m(top), m(back)];
+	}
+
+	function makeTopMaterial(map) {
+		return new THREE.MeshStandardMaterial({
+			map,
+			emissiveMap: map || null,
+			emissive: map ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
+			emissiveIntensity: map ? 0.35 : 0,
+			roughness: 0.48,
+			metalness: 0.02,
+			toneMapped: false,
+		});
+	}
+
+	function labelTexture(wPx, hPx, color, label) {
+		const canvas = document.createElement('canvas');
+		canvas.width = Math.max(8, Math.round(wPx * 2));
+		canvas.height = Math.max(8, Math.round(hPx * 2));
+		const ctx = canvas.getContext('2d');
+		ctx.fillStyle = '#' + color.getHexString();
+		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		if (label) {
+			ctx.fillStyle = '#142033';
+			ctx.font = `600 ${Math.max(16, Math.floor(canvas.height * 0.42))}px sans-serif`;
+			ctx.textAlign = 'center';
+			ctx.textBaseline = 'middle';
+			ctx.fillText(String(label), canvas.width / 2, canvas.height / 2);
+		}
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		return tex;
+	}
+
+	function setPlaneUv(geo, u0, v0, u1, v1) {
+		// PlaneGeometry: first vertex is local top-left, uv (0, 1).
+		const uv = geo.attributes.uv;
+		const uvs = [u0, v1, u1, v1, u0, v0, u1, v0];
+		for (let i = 0; i < 4; i++) uv.setXY(i, uvs[i * 2], uvs[i * 2 + 1]);
+		uv.needsUpdate = true;
+	}
+
+	function buildPiece(opts) {
+		const color = parseColor(opts.color, opts.kind === 'button' ? 0x3d5afe : 0xf2c14e);
+		const wPx = Math.max(4, opts.w || opts.r * 2 || 40);
+		const hPx = Math.max(4, opts.h || opts.r * 2 || 40);
+		const depthRatio = opts.kind === 'text' ? 0.12 : 0.2;
+		const depthPx = opts.kind === 'panel'
+			? 6
+			: Math.max(6, opts.depth != null ? opts.depth : Math.min(wPx, hPx) * depthRatio);
+		const scale = ppm();
+		const depthM = depthPx * scale;
+		const wM = wPx * scale;
+		const hM = hPx * scale;
+		const g = new THREE.Group();
+		g.name = 'gs-25d-piece';
+		const elevate = (opts.elevate || 0) * scale;
+
+		const shadow = new THREE.Mesh(
+			new THREE.PlaneGeometry(wM * 1.12, hM * 1.12),
+			new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false })
+		);
+		shadow.position.set(-depthM * 0.35, -depthM * 0.28, -0.004);
+		shadow.renderOrder = 1;
+
+		let body;
+		let top;
+		if (opts.kind === 'token') {
+			const r = (opts.r || Math.min(wPx, hPx) / 2) * scale;
+			body = new THREE.Mesh(
+				new THREE.CylinderGeometry(r, r * 0.92, depthM, 20),
+				new THREE.MeshStandardMaterial({ color: darken(color, 0.45), roughness: 0.4, metalness: 0.08 })
+			);
+			body.geometry.rotateX(Math.PI / 2);
+			body.position.z = depthM / 2;
+			top = new THREE.Mesh(new THREE.CircleGeometry(r * 0.92, 20), makeTopMaterial(labelTexture(wPx, hPx, color, opts.label)));
+			top.position.z = depthM + 0.001;
+		} else {
+			body = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, depthM), bodyMaterials(color));
+			body.position.z = depthM / 2;
+			const map = opts.mapRect ? sharedTex : labelTexture(wPx, hPx, color, opts.label);
+			top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.98, hM * 0.98), makeTopMaterial(map));
+			top.position.z = depthM + 0.0015;
+			if (opts.mapRect) {
+				const r = opts.mapRect;
+				setPlaneUv(top.geometry, r.x / sizeW, 1 - (r.y + r.h) / sizeH, (r.x + r.w) / sizeW, 1 - r.y / sizeH);
+			}
+		}
+		g.add(shadow, body, top);
+		g.userData.pieceId = opts.id;
+		group.add(g);
+		return {
+			id: opts.id, kind: opts.kind, group: g, body, top, shadow,
+			x: opts.x, y: opts.y, w: wPx, h: hPx, depthPx, depthM, elevate: opts.elevate || 0,
+			onTap: opts.onTap, fromCanvas: !!opts.fromCanvas, color: opts.color, label: opts.label,
+		};
+	}
+
+	function place(piece, opts) {
+		const scale = ppm();
+		const cx = (opts.x || 0) + (opts.w || piece.w) / 2;
+		const cy = (opts.y || 0) + (opts.h || piece.h) / 2;
+		piece.group.position.set((cx - sizeW / 2) * scale, (sizeH / 2 - cy) * scale, (opts.elevate || 0) * scale);
+		piece.x = opts.x || 0;
+		piece.y = opts.y || 0;
+		piece.spec = { ...opts, kind: piece.kind, id: piece.id, w: opts.w || piece.w, h: opts.h || piece.h };
+		piece.onTap = opts.onTap || piece.onTap;
+		const pressed = pressedId === piece.id;
+		piece.group.scale.z = pressed ? 0.38 : 1;
+	}
+
+	function upsert(kind, opts) {
+		if (!opts.fromCanvas) userBuilt = true;
+		const id = opts.id != null ? String(opts.id) : kind + ':' + pieces.size;
+		let piece = pieces.get(id);
+		const w = opts.w || (opts.r ? opts.r * 2 : 40);
+		const h = opts.h || (opts.r ? opts.r * 2 : 40);
+		if (!piece || piece.kind !== kind || Math.abs(piece.w - w) > 0.5 || Math.abs(piece.h - h) > 0.5 || piece.label !== opts.label || piece.color !== opts.color) {
+			if (piece) disposePiece(piece);
+			piece = buildPiece({ ...opts, id, kind, w, h });
+			pieces.set(id, piece);
+		}
+		place(piece, { ...opts, w, h });
+		return { id, depth: piece.depthPx, x: piece.x, y: piece.y, w: piece.w, h: piece.h };
+	}
+
+	function clearAuto() {
+		for (const [id, piece] of [...pieces]) {
+			if (!piece.fromCanvas) continue;
+			disposePiece(piece);
+			pieces.delete(id);
+		}
+	}
+
+	function clear() {
+		for (const piece of pieces.values()) disposePiece(piece);
+		pieces.clear();
+		userBuilt = false;
+		pressedId = null;
+		canvasHash = '';
+		group.visible = false;
+	}
+
+	function cornerColor(data, sw, sh) {
+		const at = (x, y) => {
+			const i = (y * sw + x) * 4;
+			return [data[i], data[i + 1], data[i + 2]];
+		};
+		const pts = [at(1, 1), at(sw - 2, 1), at(1, sh - 2), at(sw - 2, sh - 2)];
+		return [0, 1, 2].map((c) => pts.reduce((s, p) => s + p[c], 0) / pts.length);
+	}
+
+	function findRects(canvas) {
+		const sw = Math.min(420, Math.max(80, Math.round(sizeW)));
+		const sh = Math.max(40, Math.round(sw * sizeH / Math.max(1, sizeW)));
+		const scratch = document.createElement('canvas');
+		scratch.width = sw;
+		scratch.height = sh;
+		const ctx = scratch.getContext('2d', { willReadFrequently: true });
+		ctx.drawImage(canvas, 0, 0, sw, sh);
+		const data = ctx.getImageData(0, 0, sw, sh).data;
+		const bg = cornerColor(data, sw, sh);
+		const seen = new Uint8Array(sw * sh);
+		const isFg = (x, y) => {
+			const i = (y * sw + x) * 4;
+			const dr = data[i] - bg[0], dg = data[i + 1] - bg[1], db = data[i + 2] - bg[2];
+			return dr * dr + dg * dg + db * db > 42 * 42;
+		};
+		const rects = [];
+		const stack = [];
+		for (let y = 0; y < sh; y++) {
+			for (let x = 0; x < sw; x++) {
+				const start = y * sw + x;
+				if (seen[start] || !isFg(x, y)) continue;
+				let minX = x, maxX = x, minY = y, maxY = y, count = 0;
+				stack.push(start);
+				seen[start] = 1;
+				while (stack.length) {
+					const q = stack.pop();
+					const qx = q % sw;
+					const qy = (q / sw) | 0;
+					count++;
+					if (qx < minX) minX = qx;
+					if (qx > maxX) maxX = qx;
+					if (qy < minY) minY = qy;
+					if (qy > maxY) maxY = qy;
+					const tryN = (nx, ny, nq) => {
+						if (nx < 0 || ny < 0 || nx >= sw || ny >= sh || seen[nq] || !isFg(nx, ny)) return;
+						seen[nq] = 1;
+						stack.push(nq);
+					};
+					tryN(qx - 1, qy, q - 1);
+					tryN(qx + 1, qy, q + 1);
+					tryN(qx, qy - 1, q - sw);
+					tryN(qx, qy + 1, q + sw);
+				}
+				const bw = maxX - minX + 1;
+				const bh = maxY - minY + 1;
+				if (count < 10 || bw < 2 || bh < 2) continue;
+				rects.push({ minX, minY, maxX, maxY, fill: count / (bw * bh) });
+			}
+		}
+		const sx = sizeW / sw;
+		const sy = sizeH / sh;
+		let out = rects.map((r) => ({
+			x: r.minX * sx, y: r.minY * sy,
+			w: (r.maxX - r.minX + 1) * sx, h: (r.maxY - r.minY + 1) * sy,
+			fill: r.fill,
+		}));
+		out.sort((a, b) => a.y - b.y || a.x - b.x);
+		const merged = [];
+		for (const r of out) {
+			const prev = merged[merged.length - 1];
+			const texty = r.fill < 0.72 && r.h < sizeH * 0.12;
+			if (prev && texty && prev.fill < 0.72 && Math.abs((prev.y + prev.h / 2) - (r.y + r.h / 2)) < Math.max(prev.h, r.h) * 0.6 && r.x - (prev.x + prev.w) < Math.max(prev.h, r.h) * 0.8) {
+				const x1 = Math.min(prev.x, r.x);
+				const y1 = Math.min(prev.y, r.y);
+				const x2 = Math.max(prev.x + prev.w, r.x + r.w);
+				const y2 = Math.max(prev.y + prev.h, r.y + r.h);
+				prev.x = x1; prev.y = y1; prev.w = x2 - x1; prev.h = y2 - y1; prev.fill = Math.min(prev.fill, r.fill);
+			} else merged.push({ ...r });
+		}
+		return merged.filter((r) => r.w >= 10 && r.h >= 10);
+	}
+
+	function depthFor(rect, rects) {
+		let gap = Math.min(rect.w, rect.h);
+		for (const other of rects) {
+			if (other === rect) continue;
+			const dx = Math.max(0, Math.max(rect.x, other.x) - Math.min(rect.x + rect.w, other.x + other.w));
+			const dy = Math.max(0, Math.max(rect.y, other.y) - Math.min(rect.y + rect.h, other.y + other.h));
+			const horiz = dy < 2 && dx > 0;
+			const vert = dx < 2 && dy > 0;
+			if (horiz) gap = Math.min(gap, dx);
+			if (vert) gap = Math.min(gap, dy);
+		}
+		const wanted = Math.min(rect.w, rect.h) * (rect.fill < 0.55 ? 0.12 : 0.2);
+		// Side-wall screen offset is about SHEAR * depth, and must fit in the gap.
+		const limit = gap > 1 ? gap * 0.85 / SHEAR : wanted;
+		return Math.max(4, Math.min(wanted, limit));
+	}
+
+	function hashCanvas(canvas) {
+		const s = 24;
+		const c = document.createElement('canvas');
+		c.width = s; c.height = s;
+		const ctx = c.getContext('2d', { willReadFrequently: true });
+		ctx.drawImage(canvas, 0, 0, s, s);
+		const d = ctx.getImageData(0, 0, s, s).data;
+		let h = 0;
+		for (let i = 0; i < d.length; i += 16) h = (h * 33 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) | 0;
+		return String(h) + ':' + sizeW + 'x' + sizeH;
+	}
+
+	const api = {
+		get active() { return group.visible && pieces.size > 0; },
+		get userBuilt() { return userBuilt; },
+		setPlayPointer(fn) { onPlayPointer = fn; },
+		setSize(w, h) {
+			const nw = Math.max(1, Number(w) || 1);
+			const nh = Math.max(1, Number(h) || 1);
+			if (nw === sizeW && nh === sizeH) return;
+			sizeW = nw;
+			sizeH = nh;
+			for (const [id, piece] of [...pieces]) {
+				const spec = piece.spec;
+				if (!spec) continue;
+				disposePiece(piece);
+				const next = buildPiece({ ...spec, id, kind: piece.kind });
+				pieces.set(id, next);
+				place(next, spec);
+			}
+		},
+		raisedBox(opts = {}) { return upsert('box', opts); },
+		raisedButton(opts = {}) { return upsert('button', { color: 0x3d5afe, ...opts }); },
+		raisedPanel(opts = {}) { return upsert('panel', { color: 0x1c2430, label: '', ...opts }); },
+		raisedText(opts = {}) {
+			const text = String(opts.text || '');
+			const size = opts.size || 28;
+			const w = opts.w || Math.max(44, text.length * size * 0.62);
+			const h = opts.h || Math.max(28, size * 1.4);
+			return upsert('text', { ...opts, w, h, label: text, color: opts.color || 0xf4f1e8 });
+		},
+		token(opts = {}) {
+			const r = opts.r || 16;
+			return upsert('token', { ...opts, x: (opts.x || 0) - r, y: (opts.y || 0) - r, w: r * 2, h: r * 2, r });
+		},
+		extrudeCanvas(canvas, cssW, cssH) {
+			if (userBuilt || !canvas) return;
+			api.setSize(cssW, cssH);
+			if (!sharedTex) {
+				sharedTex = new THREE.CanvasTexture(canvas);
+				sharedTex.colorSpace = THREE.SRGBColorSpace;
+			}
+			sharedTex.image = canvas;
+			sharedTex.needsUpdate = true;
+			const hash = hashCanvas(canvas);
+			if (hash === canvasHash && pieces.size) return;
+			canvasHash = hash;
+			clearAuto();
+			const rects = findRects(canvas);
+			rects.forEach((r, i) => {
+				const depth = depthFor(r, rects);
+				upsert('box', {
+					id: 'cv:' + Math.round(r.x) + ':' + Math.round(r.y) + ':' + Math.round(r.w) + ':' + Math.round(r.h),
+					x: r.x, y: r.y, w: r.w, h: r.h, depth,
+					color: r.fill < 0.55 ? 0xe7e2d6 : 0xf7f4ea,
+					mapRect: r,
+					fromCanvas: true,
+				});
+			});
+			userBuilt = false;
+		},
+		frame(camera) {
+			group.visible = pieces.size > 0;
+			if (!pieces.size) return;
+			if (group.userData.diorama) {
+				group.position.set(0, 0, 0);
+				group.quaternion.identity();
+				group.scale.set(1, 1, 1);
+				group.userData.diorama = false;
+			}
+			let maxX = 0.15;
+			let maxY = 0.15;
+			let maxZ = 0.05;
+			for (const piece of pieces.values()) {
+				const hw = piece.w * ppm() / 2;
+				const hh = piece.h * ppm() / 2;
+				const c = piece.group.position;
+				const z0 = c.z;
+				const z1 = c.z + piece.depthM * piece.group.scale.z;
+				for (const z of [z0, z1]) {
+					for (const x of [c.x - hw, c.x + hw]) {
+						for (const y of [c.y - hh, c.y + hh]) {
+							maxX = Math.max(maxX, Math.abs(x + z * SX));
+							maxY = Math.max(maxY, Math.abs(y + z * SY));
+							maxZ = Math.max(maxZ, z);
+						}
+					}
+				}
+				maxX = Math.max(maxX, Math.abs(c.x - hw - piece.depthM * 0.4 + z0 * SX));
+				maxY = Math.max(maxY, Math.abs(c.y - hh - piece.depthM * 0.35 + z0 * SY));
+			}
+			const aspect = Math.max(0.3, camera.aspect || 1);
+			let halfW = maxX * 1.28;
+			let halfH = maxY * 1.28;
+			if (halfW / halfH < aspect) halfW = halfH * aspect;
+			else halfH = halfW / aspect;
+			camera.up.set(0, 1, 0);
+			camera.position.set(0, 0, Math.max(4, maxZ + 3));
+			camera.lookAt(0, 0, 0);
+			camera.near = 0.05;
+			camera.far = camera.position.z + maxZ + 12;
+			camera.updateMatrixWorld(true);
+			const zRef = -camera.position.z;
+			const proj = new THREE.Matrix4().makeOrthographic(-halfW, halfW, halfH, -halfH, camera.near, camera.far);
+			const shear = new THREE.Matrix4().set(
+				1, 0, SX, -SX * zRef,
+				0, 1, SY, -SY * zRef,
+				0, 0, 1, 0,
+				0, 0, 0, 1
+			);
+			proj.multiply(shear);
+			camera.projectionMatrix.copy(proj);
+			camera.projectionMatrixInverse.copy(proj).invert();
+			camera.fov = 18;
+			if (sharedTex) sharedTex.needsUpdate = true;
+		},
+		placeDiorama(camera) {
+			if (!pieces.size || group.userData.diorama) return;
+			group.position.set(0, 0, 0);
+			group.quaternion.identity();
+			group.scale.set(1, 1, 1);
+			group.updateMatrixWorld(true);
+			const box = new THREE.Box3().setFromObject(group);
+			const size = box.getSize(new THREE.Vector3());
+			const center = box.getCenter(new THREE.Vector3());
+			const s = 1.4 / Math.max(size.x, size.y, size.z, 0.2);
+			group.scale.setScalar(s);
+			group.updateMatrixWorld(true);
+			const eye = camera.getWorldPosition(new THREE.Vector3());
+			const forward = new THREE.Vector3();
+			camera.getWorldDirection(forward);
+			forward.y = 0;
+			if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+			forward.normalize();
+			group.position.copy(eye).addScaledVector(forward, 1.8).sub(center.clone().multiplyScalar(s));
+			group.userData.diorama = true;
+			group.visible = true;
+		},
+		pick(camera, ndc) {
+			if (!pieces.size || !group.visible) return null;
+			_a.set(ndc.x, ndc.y, -1).unproject(camera);
+			_b.set(ndc.x, ndc.y, 1).unproject(camera);
+			raycaster.ray.origin.copy(_a);
+			raycaster.ray.direction.copy(_b).sub(_a).normalize();
+			const hits = raycaster.intersectObjects(group.children, true);
+			for (const hit of hits) {
+				let obj = hit.object;
+				while (obj && !obj.userData.pieceId) obj = obj.parent;
+				if (!obj) continue;
+				const piece = pieces.get(obj.userData.pieceId);
+				if (!piece) continue;
+				return { piece, point: hit.point };
+			}
+			return null;
+		},
+		pointer(hit, type) {
+			const piece = hit && hit.piece;
+			if (type === 'down' && piece) {
+				pressedId = piece.id;
+				piece.group.scale.z = 0.38;
+				return;
+			}
+			if (type !== 'up' && type !== 'cancel') return;
+			const id = pressedId;
+			const kept = piece && piece.id === id ? piece : pieces.get(id);
+			let px = kept ? kept.x + kept.w / 2 : 0;
+			let py = kept ? kept.y + kept.h / 2 : 0;
+			if (kept && piece && piece.id === id && hit.point) {
+				const local = kept.group.worldToLocal(hit.point.clone());
+				const scale = ppm();
+				px = Math.min(kept.x + kept.w, Math.max(kept.x, px + local.x / scale));
+				py = Math.min(kept.y + kept.h, Math.max(kept.y, py - local.y / scale));
+			}
+			pressedId = null;
+			for (const p of pieces.values()) p.group.scale.z = 1;
+			if (type !== 'up' || !kept || kept.id !== id) return;
+			if (kept.fromCanvas && onPlayPointer) {
+				onPlayPointer(px, py, 'down');
+				onPlayPointer(px, py, 'up');
+			}
+			if (typeof kept.onTap === 'function') kept.onTap({ id: kept.id, x: px, y: py, kind: kept.kind });
+		},
+		hide() { group.visible = false; },
+		clear,
+		pieceList() {
+			return [...pieces.values()].map((p) => ({ id: p.id, x: p.x, y: p.y, w: p.w, h: p.h, depth: p.depthPx, kind: p.kind }));
+		},
+	};
+	return api;
+}

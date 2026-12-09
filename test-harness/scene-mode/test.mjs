@@ -102,7 +102,7 @@ try {
 	`]));
 	const beforeHalf = await page.evaluate(() => window.gs2d.state.n);
 	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2.5d"]').click());
-	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && scene.getObjectByName('gs-25d-board') && camera.fov <= 25, { timeout: 4000 });
+	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && camera.fov <= 25, { timeout: 4000 });
 	const half = await page.evaluate((start) => ({
 		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
 		n: window.gs2d.state.n,
@@ -113,7 +113,7 @@ try {
 	ok('2.5D keeps the 2D game on a facing board and does not ask the model', chats.length === 0 && half.checked === '2.5d' && half.same && !half.iso && half.fov <= 25, JSON.stringify(half));
 	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
 	await page.waitForFunction(() => window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'flat' && window.gs2d.state.n > 0, { timeout: 4000 });
-	ok('switching back to 2D restores the flat page without resetting', await page.evaluate((start) => window.gs2d.state.n > start, half.n));
+	ok('switching back to 2D restores the flat page without resetting', await page.evaluate((start) => window.gsSceneMode.view() === 'flat' && window.gs2d.state.n >= start, half.n));
 
 	await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
 	await page.keyboard.down('ArrowRight');

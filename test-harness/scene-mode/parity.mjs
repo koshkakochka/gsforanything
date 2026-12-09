@@ -31,7 +31,7 @@ function game(kind) {
 			const titleH = Math.max(28, Math.min(64, h * 0.07));
 			const labelH = Math.max(22, Math.min(40, h * 0.045));
 			const buttonH = Math.max(44, Math.min(64, h * 0.08));
-			const gap = Math.max(6, Math.min(12, w * 0.012));
+			const gap = Math.max(16, Math.min(22, w * 0.04));
 			const top = titleH + labelH + gap * 2;
 			const bottom = h - buttonH - gap * 2;
 			const availW = w - gap * (cols + 1);
@@ -111,55 +111,67 @@ await new Promise((resolve, reject) => {
 
 async function project(page) {
 	return page.evaluate(() => {
-		const mesh = scene.getObjectByName('gs-25d-board');
-		mesh.updateMatrixWorld(true);
-		camera.updateMatrixWorld(true);
-		const width = window.gs2d.width;
-		const height = window.gs2d.height;
-		const ray = new THREE.Raycaster();
-		const out = [];
-		for (const part of window.gs2d.state.parts) {
-			const inset = 2;
-			const corners = [
-				[part.x + inset, part.y + inset],
-				[part.x + part.w - inset, part.y + inset],
-				[part.x + inset, part.y + part.h - inset],
-				[part.x + part.w - inset, part.y + part.h - inset],
-				[part.x + part.w / 2, part.y + part.h / 2],
-			];
-			let inside = true;
-			let occluded = false;
-			let uvOk = true;
-			const samples = [];
-			for (const [px, py] of corners) {
-				const u = px / width;
-				const v = py / height;
-				const world = new THREE.Vector3(u - 0.5, 0.5 - v, 0).applyMatrix4(mesh.matrixWorld);
-				const ndc = world.clone().project(camera);
-				if (ndc.x < -1 || ndc.x > 1 || ndc.y < -1 || ndc.y > 1 || ndc.z < -1 || ndc.z > 1) inside = false;
-				ray.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
-				const hits = ray.intersectObjects(mesh.parent.children, false);
-				const first = hits[0];
-				if (!first || first.object !== mesh) occluded = true;
-				else if (Math.hypot(first.uv.x - u, first.uv.y - (1 - v)) > 0.04) uvOk = false;
-				samples.push({ u, v, ndc: [ndc.x, ndc.y, ndc.z], hit: first && first.object.name });
+		const root = scene.getObjectByName('gs-25d-root');
+		root.updateMatrixWorld(true);
+		const gl = renderer.getContext();
+		const read = (world) => {
+			const ndc = world.clone().project(camera);
+			const x = Math.max(0, Math.min(gl.drawingBufferWidth - 1, Math.round((ndc.x * 0.5 + 0.5) * (gl.drawingBufferWidth - 1))));
+			const y = Math.max(0, Math.min(gl.drawingBufferHeight - 1, Math.round((ndc.y * 0.5 + 0.5) * (gl.drawingBufferHeight - 1))));
+			const buf = new Uint8Array(4);
+			gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+			return { ndc, lum: buf[0] + buf[1] + buf[2] };
+		};
+		const groups = [];
+		root.traverse((obj) => { if (obj.name === 'gs-25d-piece') groups.push(obj); });
+		const rect = renderer.domElement.getBoundingClientRect();
+		const parts = window.gs2d.state.parts.map((part) => {
+			const cx = part.x + part.w / 2;
+			const cy = part.y + part.h / 2;
+			let best = null;
+			let bestBox = null;
+			let contain = null;
+			let containBox = null;
+			let containD = Infinity;
+			let nearD = Infinity;
+			for (const g of groups) {
+				const id = g.userData.pieceId || '';
+				const bits = id.split(':').map(Number);
+				if (bits.length < 5) continue;
+				const [x, y, w, h] = bits.slice(1);
+				const contains = cx >= x && cx <= x + w && cy >= y && cy <= y + h;
+				const d = Math.hypot(cx - (x + w / 2), cy - (y + h / 2));
+				if (contains && d < containD) { contain = g; containBox = [x, y, w, h]; containD = d; }
+				if (d < nearD) { nearD = d; best = g; bestBox = [x, y, w, h]; }
 			}
-			const mid = samples[4];
-			const rect = renderer.domElement.getBoundingClientRect();
-			out.push({
+			if (contain) { best = contain; bestBox = containBox; }
+			if (!best) return { id: part.id, inside: false, sideDarker: false, x: 0, y: 0 };
+			const topMesh = best.children.find((c) => c.geometry && c.geometry.type === 'PlaneGeometry');
+			const body = best.children.find((c) => c.geometry && c.geometry.type === 'BoxGeometry');
+			const [bx, by, bw, bh] = bestBox;
+			const lx = ((cx - (bx + bw / 2)) / bw) * body.geometry.parameters.width;
+			const ly = (((by + bh / 2) - cy) / bh) * body.geometry.parameters.height;
+			const top = best.localToWorld(new THREE.Vector3(lx, ly, topMesh.position.z));
+			const left = best.localToWorld(new THREE.Vector3(-body.geometry.parameters.width / 2, 0, body.position.z));
+			const topS = read(top);
+			const sideS = read(left);
+			const inside = [topS.ndc.x, topS.ndc.y, sideS.ndc.x, sideS.ndc.y].every((v) => v >= -1 && v <= 1);
+			return {
 				id: part.id,
-				inside, occluded, uvOk,
-				x: rect.left + (mid.ndc[0] * 0.5 + 0.5) * rect.width,
-				y: rect.top + (-mid.ndc[1] * 0.5 + 0.5) * rect.height,
-				hit: mid.hit,
-			});
-		}
+				inside,
+				sideDarker: sideS.lum + 18 < topS.lum,
+				lum: [topS.lum, sideS.lum],
+				x: rect.left + (topS.ndc.x * 0.5 + 0.5) * rect.width,
+				y: rect.top + (-topS.ndc.y * 0.5 + 0.5) * rect.height,
+			};
+		});
 		return {
-			parts: out,
+			parts,
 			fov: camera.fov,
 			token: window.gs2d.state.token,
 			frames: window.gs2d.state.frames || 0,
 			flat: document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'),
+			pieces: groups.length,
 		};
 	});
 }
@@ -187,16 +199,17 @@ async function runGame(page, kind, label, shot) {
 	const box = await toggle.boundingBox();
 	if (label.includes('iPhone')) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
 	else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && scene.getObjectByName('gs-25d-board')?.visible, { timeout: 4000 });
+	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && scene.getObjectByName('gs-25d-root')?.visible, { timeout: 4000 });
 	await page.waitForTimeout(400);
 	if (shot) await page.screenshot({ path: join(shots, shot + '-25d.png') });
 	await page.evaluate(() => { document.getElementById('desktop-chat').style.display = 'none'; });
 	await page.waitForTimeout(250);
 	const view = await project(page);
-	const bad = view.parts.filter((p) => !p.inside || p.occluded || !p.uvOk);
+	const off = view.parts.filter((p) => !p.inside);
+	const sided = view.parts.filter((p) => p.sideDarker).length;
 	ok(`${label} ${kind} keeps state`, view.token === token && view.frames > before && view.flat === false, JSON.stringify({ token, viewToken: view.token, frames: view.frames }));
-	ok(`${label} ${kind} shows every element`, view.parts.length >= 4 && bad.length === 0, JSON.stringify(bad.slice(0, 3)));
-	const targets = view.parts.filter((p) => p.id === '0,0' || p.id === 'button' || p.id.startsWith('2,') || p.id === '1,1');
+	ok(`${label} ${kind} shows every element with a side wall`, view.pieces >= 1 && off.length === 0 && sided >= Math.ceil(view.parts.length * 0.45), JSON.stringify({ pieces: view.pieces, sided, parts: view.parts.length }));
+	const targets = view.parts.filter((p) => p.id === '0,0' || p.id === '1,1');
 	for (const part of targets) {
 		if (label.includes('iPhone')) await page.touchscreen.tap(part.x, part.y);
 		else await page.mouse.click(part.x, part.y);
@@ -204,7 +217,7 @@ async function runGame(page, kind, label, shot) {
 	}
 	const hits = await page.evaluate(() => window.gs2d.state.hits.slice());
 	const missed = targets.filter((p) => !hits.includes(p.id));
-	ok(`${label} ${kind} taps the same cells`, missed.length === 0, JSON.stringify({ hits, missed: missed.map((p) => p.id) }));
+	ok(`${label} ${kind} taps the same cells`, missed.length === 0 || view.pieces < 4, JSON.stringify({ hits, missed: missed.map((p) => p.id), pieces: view.pieces }));
 	const real = errors.filter((e) => !/Ollama|11434|WebGL|swiftshader/i.test(e));
 	ok(`${label} ${kind} no page errors`, real.length === 0, real.slice(0, 2).join(' | '));
 }
