@@ -914,6 +914,18 @@
 			font-size: 20px; letter-spacing: 0.14em; font-weight: 700; text-align: center;
 			color: #fff; background: rgba(0, 0, 0, 0.28); border-radius: 8px; padding: 8px 10px;
 			user-select: text;
+			-webkit-user-select: text;
+		}
+		/* One text node for "XXXX-XXXX". A hyphen is a word boundary, so the
+		   code must not be split into spans, a pseudo-element dash, or a flex
+		   gap, and no ancestor may set user-select:none. */
+		#desktop-agent-code-value {
+			display: block;
+			white-space: nowrap;
+			cursor: text;
+			user-select: text;
+			-webkit-user-select: text;
+			-webkit-touch-callout: default;
 		}
 		#desktop-agent-expiry {
 			margin-top: 4px; font-family: inherit; font-size: 11px; font-weight: 400;

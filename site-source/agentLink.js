@@ -348,6 +348,57 @@ export function createAgentLink(hooks) {
 		render();
 	}
 
+	const codeValueEl = () => document.getElementById("desktop-agent-code-value");
+
+	function selectPairingCode() {
+		const value = codeValueEl();
+		const node = value?.firstChild;
+		if (!node || node.nodeType !== 3 || !node.data) return;
+		const sel = getSelection();
+		if (!sel) return;
+		const range = document.createRange();
+		range.setStart(node, 0);
+		range.setEnd(node, node.data.length);
+		sel.removeAllRanges();
+		sel.addRange(range);
+	}
+
+	// A hyphen is its own word, so a drag that snaps, or a double-click, would
+	// otherwise take only F45E or only J9PK. Any selection inside the code
+	// becomes the whole "XXXX-XXXX" once the pointer is up.
+	function expandPartialCodeSelection() {
+		const box = codeEl();
+		const value = codeValueEl();
+		const node = value?.firstChild;
+		if (!box || box.hidden || !node || node.nodeType !== 3) return;
+		const sel = getSelection();
+		if (!sel || sel.rangeCount !== 1 || sel.isCollapsed) return;
+		if (sel.anchorNode !== node || sel.focusNode !== node) return;
+		if (sel.toString() === node.data) return;
+		selectPairingCode();
+	}
+
+	let selectingCode = false;
+	document.addEventListener("pointerdown", () => { selectingCode = true; });
+	document.addEventListener("pointerup", () => {
+		selectingCode = false;
+		expandPartialCodeSelection();
+	});
+	document.addEventListener("pointercancel", () => { selectingCode = false; });
+	document.addEventListener("selectionchange", () => {
+		if (selectingCode) return;
+		expandPartialCodeSelection();
+	});
+	codeValueEl()?.addEventListener("mousedown", (e) => {
+		if (e.detail < 2) return;
+		e.preventDefault();
+		selectPairingCode();
+	});
+	codeValueEl()?.addEventListener("dblclick", (e) => {
+		e.preventDefault();
+		selectPairingCode();
+	});
+
 	connectBtn()?.addEventListener("click", () => {
 		ensureSession().catch((err) => showRowError(err));
 	});
@@ -357,14 +408,7 @@ export function createAgentLink(hooks) {
 			await navigator.clipboard.writeText(pairingCode);
 			hooks.onStatus?.("Pairing code copied");
 		} catch {
-			const code = codeEl();
-			if (code) {
-				const range = document.createRange();
-				range.selectNodeContents(code);
-				const sel = getSelection();
-				sel.removeAllRanges();
-				sel.addRange(range);
-			}
+			selectPairingCode();
 			hooks.onStatus?.("Select the code and copy it");
 		}
 	});
