@@ -3395,8 +3395,8 @@ function showSecurityDialog({ title, intro, findings, report }) {
 			closable: true,
 			closeOnBackdrop: false,
 			actions: [
-				{ id: 'gs-security-cancel', label: report ? 'Cancel' : 'OK', close: false, onClick: () => { handle.close(); finish(report ? 'cancel' : 'ok'); return false; } },
-				report ? { id: 'gs-security-report', label: 'Report', variant: 'danger', className: 'danger', close: false, onClick: () => { handle.close(); finish('report'); return false; } } : null,
+				{ id: 'gs-security-cancel', label: report ? 'Cancel' : 'OK', close: false, onClick: () => { finish(report ? 'cancel' : 'ok'); handle.close(); return false; } },
+				report ? { id: 'gs-security-report', label: 'Report', variant: 'danger', className: 'danger', close: false, onClick: () => { finish('report'); handle.close(); return false; } } : null,
 			].filter(Boolean),
 			onClose: () => finish(report ? 'cancel' : 'ok'),
 		});
