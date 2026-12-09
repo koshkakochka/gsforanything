@@ -125,7 +125,8 @@ try {
 	ok('In 3D window is showing', !!(aim && aim.visible), JSON.stringify(aim));
 	await page.mouse.click(aim.x, aim.y);
 	const ray = await page.evaluate(() => ({ ...window.gs2d.input.pointer }));
-	ok('In 3D click maps onto the canvas', Math.abs(ray.x - aim.u * 1280) < 40 && Math.abs(ray.y - (1 - aim.v) * 720) < 40, JSON.stringify(ray));
+	const logical = await page.evaluate(() => ({ w: window.gs2d.width, h: window.gs2d.height }));
+	ok('In 3D click maps onto the canvas', Math.abs(ray.x - aim.u * logical.w) < 40 && Math.abs(ray.y - (1 - aim.v) * logical.h) < 40, JSON.stringify({ ray, logical }));
 
 	await page.evaluate(() => window.gsSceneMode.setPreference('3d'));
 	ok('3D toggle hides the flat page', await page.evaluate(() => window.gsSceneMode.playing() === '3d' && !document.getElementById('gs-2d-root').classList.contains('gs-2d-flat')));
