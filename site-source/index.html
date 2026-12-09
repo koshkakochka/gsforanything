@@ -3357,9 +3357,26 @@
 		#gs-scene-view button:hover:not(:disabled):not([aria-checked="true"]) { background: rgba(255, 255, 255, 0.12); }
 		#gs-scene-view button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
 		#gs-scene-view-status {
-			flex: 0 1 auto; max-width: 150px;
-			font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+			position: fixed;
+			z-index: 1300;
+			left: max(12px, env(safe-area-inset-left, 0px));
+			right: max(12px, env(safe-area-inset-right, 0px));
+			width: fit-content;
+			max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+			margin-left: auto;
+			margin-right: auto;
+			box-sizing: border-box;
+			padding: 8px 14px;
+			border-radius: 12px;
+			background: rgba(15, 18, 28, 0.94);
+			border: 1px solid rgba(253, 230, 138, 0.45);
 			color: #fde68a;
+			font: 600 14px/1.35 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+			text-align: center;
+			white-space: normal;
+			overflow: visible;
+			pointer-events: none;
+			top: calc(env(safe-area-inset-top, 0px) + 12px);
 		}
 		#gs-scene-view-status[hidden] { display: none !important; }
 		#gs-mode-hint {

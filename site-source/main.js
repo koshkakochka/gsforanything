@@ -1025,15 +1025,16 @@ for (const [id, text, title] of [
 	});
 	sceneViewToggle.appendChild(b);
 }
-const sceneViewStatus = document.createElement('span');
+const sceneViewStatus = document.createElement('div');
 sceneViewStatus.id = 'gs-scene-view-status';
+sceneViewStatus.setAttribute('role', 'status');
 const modeHint = document.createElement('div');
 modeHint.id = 'gs-mode-hint';
 modeHint.hidden = true;
 document.body.appendChild(modeHint);
 sceneViewStatus.hidden = true;
+document.body.appendChild(sceneViewStatus);
 xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
-sceneViewToggle.after(sceneViewStatus);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -8337,11 +8338,39 @@ function enterEmptyMode(id) {
 	renderSceneViewToggle();
 }
 
+function placeSceneViewStatus() {
+	const el = document.getElementById('gs-scene-view-status');
+	if (!el || el.hidden) return;
+	const chat = document.getElementById('desktop-chat');
+	const header = document.getElementById('desktop-chat-header');
+	const chatGone = !chat || chat.classList.contains('hidden') || chat.hidden;
+	let below = 0;
+	if (!chatGone && header) {
+		const rect = header.getBoundingClientRect();
+		if (rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight) below = rect.bottom + 8;
+	}
+	el.style.top = below > 0
+		? `max(${Math.round(below)}px, calc(env(safe-area-inset-top, 0px) + 8px))`
+		: 'calc(env(safe-area-inset-top, 0px) + 12px)';
+}
+
 function setSceneViewStatus(text) {
 	const el = document.getElementById('gs-scene-view-status');
 	if (!el) return;
 	el.hidden = !text;
 	el.textContent = text || '';
+	placeSceneViewStatus();
+}
+
+window.addEventListener('resize', placeSceneViewStatus);
+window.visualViewport?.addEventListener('resize', placeSceneViewStatus);
+window.visualViewport?.addEventListener('scroll', placeSceneViewStatus);
+const statusChat = document.getElementById('desktop-chat');
+if (statusChat && typeof MutationObserver === 'function') {
+	const watch = new MutationObserver(() => placeSceneViewStatus());
+	watch.observe(statusChat, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+	const statusHeader = document.getElementById('desktop-chat-header');
+	if (statusHeader) watch.observe(statusHeader, { attributes: true, attributeFilter: ['style'] });
 }
 
 function setSceneModePreference(next, { persist = true } = {}) {
@@ -8561,6 +8590,7 @@ window.gsSceneMode = {
 	view: () => scene2dView,
 	setPreference: (v) => setSceneModePreference(v),
 	setView: (v) => setScene2dView(v),
+	setStatus: (text) => setSceneViewStatus(text),
 	applyRecord: (data) => applyLoadedSceneMode(data),
 	choose: (id) => chooseScenePresentation(id),
 	// Lets a test (or a later switch) restore a version without the model.
