@@ -1032,6 +1032,19 @@ sceneViewStatus.setAttribute('role', 'status');
 sceneViewStatus.hidden = true;
 document.body.appendChild(sceneViewStatus);
 xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
+const rerunBtn = document.createElement('button');
+rerunBtn.type = 'button';
+rerunBtn.id = 'gs-rerun-btn';
+rerunBtn.className = 'gs-dock-btn';
+rerunBtn.title = 'Re-run scene';
+rerunBtn.setAttribute('aria-label', 'Re-run scene');
+rerunBtn.textContent = 'Re-run';
+rerunBtn.disabled = true;
+rerunBtn.addEventListener('click', (e) => {
+	e.stopPropagation();
+	rerunCurrentScene();
+});
+xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -2781,11 +2794,22 @@ function captureCommunityThumbnail({ initial = true } = {}) {
 window.__gsCaptureCommunityThumbnail = (opts) => captureCommunityThumbnail(opts);
 window.__gsPaintElementToCanvas = paintElementToCanvas;
 
+function disposeMaterial(mat) {
+	if (!mat || mat.isMaterial !== true) return;
+	for (const key of ['map', 'lightMap', 'aoMap', 'emissiveMap', 'bumpMap', 'normalMap', 'displacementMap', 'roughnessMap', 'metalnessMap', 'alphaMap', 'envMap', 'specularMap', 'gradientMap']) {
+		const tex = mat[key];
+		if (tex && tex.isTexture) tex.dispose();
+	}
+	mat.dispose();
+}
+
 function disposeRecursive(obj) {
+	if (!obj) return;
+	if (obj.isAudio) { try { obj.stop(); } catch { /* already stopped */ } }
 	if (obj.geometry) obj.geometry.dispose();
 	if (obj.material) {
-		if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
-		else obj.material.dispose();
+		if (Array.isArray(obj.material)) obj.material.forEach(disposeMaterial);
+		else disposeMaterial(obj.material);
 	}
 	for (const child of [...obj.children]) {
 		disposeRecursive(child);
@@ -3092,6 +3116,7 @@ function revertCodeEditor() {
 // canvas instead of building a different scene.
 let scene2dLive = false;
 let scene25dLive = false;
+let _rerunHoldMode = false;
 let gs25dApi = null;
 
 function clearUserObjects() {
@@ -3101,6 +3126,7 @@ function clearUserObjects() {
 	// overlay is then emptied. Clear scene and Code tab Full reset both come
 	// through here; hot reload uses teardownBlock instead.
 	for (const rt of _blockRuntimes.values()) {
+		releaseRuntimeMedia(rt);
 		for (const fn of rt.disposers) { try { fn(); } catch { /* ignore */ } }
 		for (const id of rt.timeouts) window.clearTimeout(id);
 		for (const id of rt.intervals) window.clearInterval(id);
@@ -3186,6 +3212,7 @@ function setActiveScene(sc) {
 	syncCodeEditorFromState({ force: true });
 	renderDomSceneList();
 	refreshExportPermissionUi();
+	syncRerunButton();
 }
 
 /** Chat back to a fresh start: API history, bubbles (desktop + VR) and the
@@ -3414,10 +3441,26 @@ function showSecurityDialog({ title, intro, findings, report }) {
 	});
 }
 
+const securityVerdictCache = new Map();
+
+function reusableSecurityVerdict(result) {
+	if (!result) return false;
+	if (result.safe) return true;
+	const reason = String(result.findings?.[0]?.reason || '');
+	if (/could not verify|did not return a security verdict|Pair an external agent/i.test(reason)) return false;
+	return Array.isArray(result.findings) && result.findings.length > 0;
+}
+
 async function reviewCommunityCode(codeBlocks, sceneId) {
+	const cacheKey = sceneSource(codeBlocks);
+	if (cacheKey && securityVerdictCache.has(cacheKey)) return securityVerdictCache.get(cacheKey);
+	const remember = (result) => {
+		if (cacheKey && reusableSecurityVerdict(result)) securityVerdictCache.set(cacheKey, result);
+		return result;
+	};
 	const pre = scanSceneCode(codeBlocks);
 	if (!pre.safe) {
-		return { safe: false, findings: pre.findings, message: 'This community scene was blocked before it could run.' };
+		return remember({ safe: false, findings: pre.findings, message: 'This community scene was blocked before it could run.' });
 	}
 	const code = sceneSource(codeBlocks).slice(0, 14000);
 	const ask = `GS_SECURITY_REVIEW\nReview this community scene. Reply with one JSON object only: {"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}. Do not include vr-exec.\n\n${code}`;
@@ -3451,8 +3494,8 @@ async function reviewCommunityCode(codeBlocks, sceneId) {
 		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.', model: getActiveModelDisplayName() };
 	}
 	const findings = completeSnippets(verdict.findings, codeBlocks);
-	if (!verdict.safe) return { safe: false, findings, message: 'This community scene was blocked before it could run.', model: getActiveModelDisplayName() };
-	return { safe: true, findings: [], sceneId, model: getActiveModelDisplayName() };
+	if (!verdict.safe) return remember({ safe: false, findings, message: 'This community scene was blocked before it could run.', model: getActiveModelDisplayName() });
+	return remember({ safe: true, findings: [], sceneId, model: getActiveModelDisplayName() });
 }
 
 async function loadSceneData(data, fallbackName, { key, source = 'file', extra = null } = {}) {
@@ -5326,27 +5369,108 @@ let sceneRebuildArmed = 0;
 function newBlockRuntime(key, code) {
 	return {
 		key, code, roots: [], anims: [], timeouts: new Set(), intervals: new Set(), rafs: new Set(),
-		listeners: [], disposers: [], overlay: [], surfaces: [], widgets: [], spawn: new Map()
+		listeners: [], disposers: [], overlay: [], surfaces: [], widgets: [], spawn: new Map(),
+		audio: new Set(), contexts: new Set(), elements: new Set()
 	};
+}
+
+// The block that is executing right now (or one of its timers / frame
+// callbacks). Listeners, audio and DOM nodes it creates are recorded on it
+// so Re-run can remove them instead of stacking another copy.
+let _captureRt = null;
+
+const _nativeAddEvent = EventTarget.prototype.addEventListener;
+const _nativeRemoveEvent = EventTarget.prototype.removeEventListener;
+EventTarget.prototype.addEventListener = function (type, fn, opts) {
+	_nativeAddEvent.call(this, type, fn, opts);
+	const rt = _captureRt;
+	if (rt && typeof fn === 'function') rt.listeners.push([this, type, fn, opts]);
+};
+EventTarget.prototype.removeEventListener = function (type, fn, opts) {
+	_nativeRemoveEvent.call(this, type, fn, opts);
+	const rt = _captureRt;
+	if (!rt) return;
+	const i = rt.listeners.findIndex((row) => row[0] === this && row[1] === type && row[2] === fn);
+	if (i >= 0) rt.listeners.splice(i, 1);
+};
+
+function _trackAudio(audio) {
+	if (_captureRt && audio) _captureRt.audio.add(audio);
+	return audio;
+}
+const _NativeAudio = window.Audio;
+function _SceneAudio(...args) {
+	return _trackAudio(new _NativeAudio(...args));
+}
+_SceneAudio.prototype = _NativeAudio.prototype;
+window.Audio = _SceneAudio;
+for (const name of ['AudioContext', 'webkitAudioContext']) {
+	const Native = window[name];
+	if (typeof Native !== 'function') continue;
+	const Wrapped = function SceneAudioContext(...args) {
+		const ctx = new Native(...args);
+		if (_captureRt) _captureRt.contexts.add(ctx);
+		return ctx;
+	};
+	Wrapped.prototype = Native.prototype;
+	window[name] = Wrapped;
+}
+const _nativeCreateElement = document.createElement.bind(document);
+document.createElement = function (tag, opts) {
+	const el = _nativeCreateElement(tag, opts);
+	if (_captureRt && el) _captureRt.elements.add(el);
+	return el;
+};
+
+function withCapture(rt, fn) {
+	const prev = _captureRt;
+	_captureRt = rt;
+	try { return fn(); }
+	finally { _captureRt = prev; }
+}
+
+function releaseRuntimeMedia(rt) {
+	if (!rt) return;
+	for (const audio of rt.audio || []) {
+		try { audio.pause(); audio.removeAttribute('src'); if (audio.load) audio.load(); } catch { /* ignore */ }
+	}
+	for (const ctx of rt.contexts || []) {
+		try { if (ctx.state !== 'closed') ctx.close(); } catch { /* ignore */ }
+	}
+	for (const el of rt.elements || []) {
+		if (!el || !el.isConnected) continue;
+		if (el.closest && el.closest('#desktop-chat, #app, #gs-2d-root, #gs-modal-root, #gs-dialog-root, #gs-desktop-ui')) continue;
+		if (el.id && systemOverlayIds.has(el.id)) continue;
+		if (el.tagName === 'AUDIO') { try { el.pause(); } catch { /* ignore */ } }
+		try { el.remove(); } catch { /* ignore */ }
+	}
 }
 
 function makeBlockApi(rt, hot) {
 	if (!_blockStates.has(rt.key)) _blockStates.set(rt.key, {});
 	const timers = {
 		setTimeout(fn, ms, ...args) {
-			const id = window.setTimeout(() => { rt.timeouts.delete(id); if (typeof fn === 'function') fn(...args); }, ms);
+			const id = window.setTimeout(() => {
+				rt.timeouts.delete(id);
+				if (typeof fn === 'function') withCapture(rt, () => fn(...args));
+			}, ms);
 			rt.timeouts.add(id);
 			return id;
 		},
 		setInterval(fn, ms, ...args) {
-			const id = window.setInterval(fn, ms, ...args);
+			const id = window.setInterval(() => {
+				if (typeof fn === 'function') withCapture(rt, () => fn(...args));
+			}, ms, ...args);
 			rt.intervals.add(id);
 			return id;
 		},
 		clearTimeout(id) { rt.timeouts.delete(id); window.clearTimeout(id); },
 		clearInterval(id) { rt.intervals.delete(id); window.clearInterval(id); },
 		requestAnimationFrame(fn) {
-			const id = window.requestAnimationFrame((t) => { rt.rafs.delete(id); fn(t); });
+			const id = window.requestAnimationFrame((t) => {
+				rt.rafs.delete(id);
+				withCapture(rt, () => fn(t));
+			});
 			rt.rafs.add(id);
 			return id;
 		},
@@ -5358,8 +5482,9 @@ function makeBlockApi(rt, hot) {
 		state: _blockStates.get(rt.key),
 		onUpdate(fn) {
 			if (typeof fn !== 'function') return fn;
-			window._vrAnimations.push(fn);
-			return fn;
+			const wrapped = (t) => withCapture(rt, () => fn(t));
+			window._vrAnimations.push(wrapped);
+			return wrapped;
 		},
 		on(target, type, fn, opts) {
 			if (!target || typeof target.addEventListener !== 'function') return;
@@ -5488,6 +5613,7 @@ function restoreBlockState(snap, rt) {
 /** Undo everything one block run created, leaving every other block alone. */
 function teardownBlock(rt) {
 	if (!rt) return;
+	releaseRuntimeMedia(rt);
 	for (const fn of rt.disposers) { try { fn(); } catch (e) { console.warn('block dispose hook failed', e); } }
 	// Replacing this block (Code tab hot reload / new code) drops only its widgets.
 	try { gsDesktopUi.release(rt); } catch (e) { console.warn('desktop ui release failed', e); }
@@ -5548,9 +5674,12 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		_blockRuntimes.set(key, rt);
 	};
 	let run;
+	const prevCapture = _captureRt;
+	_captureRt = rt;
 	try {
 		run = Promise.resolve(fn(...args));
 	} catch (err) {
+		_captureRt = prevCapture;
 		finish();
 		stopCapture();
 		throw err;
@@ -5566,6 +5695,7 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		const r = await Promise.race([run, capped]);
 		if (r === 'timeout') run.finally(reanchorStrayObjects).catch(() => {});
 	} finally {
+		_captureRt = prevCapture;
 		window.clearTimeout(timer);
 		finish();
 	}
@@ -6518,6 +6648,7 @@ async function sendMessage(userMessage) {
 	// is drawn immediately — otherwise it only appears on the next render (which
 	// previously required a click/interaction to trigger).
 	isLoading = true;
+	syncRerunButton();
 	sendButton.disabled = true;
 	updateStatus('Sending...', '');
 	renderDomChat();
@@ -6593,6 +6724,7 @@ async function sendMessage(userMessage) {
 			sendButton.disabled = false;
 			renderDomChat();
 		}
+		syncRerunButton();
 	}
 }
 
@@ -6667,8 +6799,9 @@ GSMerge.initCommunityMerge({
 	parseVrExecBlocks: (text) => parseVrExecBlocks(text),
 	callChat: async (apiMessages) => {
 		isLoading = true;
+		syncRerunButton();
 		renderDomChat();
-		try { return await callSceneChatBackend(apiMessages); } finally { isLoading = false; renderDomChat(); }
+		try { return await callSceneChatBackend(apiMessages); } finally { isLoading = false; renderDomChat(); syncRerunButton(); }
 	},
 	// The merged scene replaces the active scene (and its chat); neither
 	// original is touched. Failing blocks go through the normal auto-fix
@@ -8425,6 +8558,72 @@ function renderSceneViewToggle() {
 		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
 		b.disabled = false;
 	}
+	syncRerunButton();
+}
+
+function sceneIsBuilding() {
+	const el = document.getElementById('gs-scene-view-status');
+	if (!el || el.hidden) return false;
+	return /^Building\b/.test(el.textContent || '');
+}
+
+function syncRerunButton() {
+	const btn = document.getElementById('gs-rerun-btn');
+	if (!btn) return;
+	const disabled = _rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode();
+	btn.disabled = disabled;
+	btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+}
+
+let _rerunBusy = false;
+
+async function rerunCurrentScene() {
+	if (_rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode()) return;
+	const sc = activeScene;
+	const sceneCodes = (sc?.codeBlocks || []).map((block) => String(block));
+	const sessionCodes = executedCodeBlocks.map((block) => String(block));
+	if (!sceneCodes.length && !sessionCodes.length) return;
+	const href = location.href;
+	_rerunBusy = true;
+	syncRerunButton();
+	try {
+		if (sc && sc.loadedFrom === 'community') {
+			const review = await reviewCommunityCode(sceneCodes, sc.communityId || sc.id);
+			if (!review.safe) {
+				await showSecurityDialog({
+					title: 'Scene blocked',
+					intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
+					findings: review.findings,
+					report: true,
+				});
+				return;
+			}
+		}
+		_rerunHoldMode = true;
+		clearUserObjects();
+		if (sc) {
+			for (let i = 0; i < sceneCodes.length; i++) {
+				await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
+			}
+		}
+		for (let i = 0; i < sessionCodes.length; i++) {
+			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
+		}
+		applyScene2dPresentation();
+		if (sceneEnv.dim === '2.5d') update25dCamera();
+		notifyCodeEditorExternalChange();
+		const btn = document.getElementById('gs-rerun-btn');
+		if (btn) btn.dataset.runs = String(Number(btn.dataset.runs || 0) + 1);
+		updateStatus('Scene re-run', 'connected');
+	} catch (err) {
+		console.error('Re-run failed:', err);
+		updateStatus(`Re-run failed: ${err.message || err}`, 'error');
+	} finally {
+		_rerunHoldMode = false;
+		_rerunBusy = false;
+		syncRerunButton();
+		if (location.href !== href) console.warn('Re-run changed the page URL');
+	}
 }
 
 function sceneHasCode() {
@@ -8479,6 +8678,7 @@ function setSceneViewStatus(text) {
 	el.hidden = !text;
 	el.textContent = text || '';
 	placeSceneViewStatus();
+	syncRerunButton();
 }
 
 window.addEventListener('resize', placeSceneViewStatus);
@@ -8538,6 +8738,7 @@ function applyPromptSceneMode(prompt) {
 function ensureScene25dFromCode() {
 	scene25dLive = true;
 	if (!gs25dApi) return;
+	if (_rerunHoldMode) return;
 	if (sceneEnv.dim === '2.5d' || sceneEnv.dim === '2d') return;
 	sceneEnv.dim = '2.5d';
 	applyScene2dPresentation();
@@ -8547,6 +8748,7 @@ function ensureScene25dFromCode() {
 function ensureScene2dFromCode() {
 	scene2dLive = true;
 	if (!scene2dRuntime) return;
+	if (_rerunHoldMode) return;
 	// Already showing this canvas (flat, in the 3D panel, or on the 2.5D
 	// board). An onUpdate that reads gs['2d'] must not snap the view back.
 	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') return;

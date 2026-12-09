@@ -264,6 +264,19 @@
 		}
 		#gs-dock #gs-exit-vr-btn:hover,
 		#gs-dock #gs-exit-vr-btn.gs-ray-hover { background: #b91c1c !important; }
+		/* Re-run: at least a 44px target on desktop and phone. The narrow-header
+		   rule shrinks the other dock buttons; this one stays a tap target. */
+		#gs-dock #gs-rerun-btn {
+			min-width: 44px !important;
+			min-height: 44px !important;
+			height: 44px !important;
+			padding: 0 12px !important;
+			--gs-dock-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 5a7 7 0 0 1 6.32 4H16v2h6V5h-2v2.27A9 9 0 1 0 21 13h-2a7 7 0 1 1-7-8z'/%3E%3C/svg%3E");
+		}
+		#gs-dock #gs-rerun-btn:disabled {
+			opacity: 0.4 !important;
+			cursor: default;
+		}
 
 		#gs-dock #XRButton::before,
 		#gs-dock .gs-dock-btn::before,
@@ -3515,7 +3528,7 @@
 			     before Exit VR) and, only inside a VR session (this window is
 			     the VR menu), a big red Exit VR button. Version and Cardboard
 			     VR are in the Meta Settings tab. -->
-			<div id="gs-dock" role="toolbar" aria-label="VR">
+			<div id="gs-dock" role="toolbar" aria-label="Scene view and VR">
 				<button type="button" id="gs-exit-vr-btn" class="gs-dock-btn" title="Leave the VR session" aria-label="Exit VR">Exit VR</button>
 			</div>
 			<div id="desktop-chat-header-buttons">
