@@ -59,6 +59,7 @@ export function createScene2dRuntime(doc = document) {
 		const flat = playing === '2d' && view === 'flat';
 		root.classList.toggle('gs-2d-flat', flat);
 		root.classList.toggle('gs-2d-window', playing === '2d' && view === 'window');
+		root.classList.toggle('gs-2d-board', playing === '2.5d');
 		root.classList.toggle('gs-2d-fixed', flat && !!fixed);
 		if (doc.body) doc.body.classList.toggle('gs-mode-2d-flat', flat);
 	}
@@ -115,6 +116,20 @@ export function createScene2dRuntime(doc = document) {
 
 	function fit() {
 		const dpr = cappedDpr(doc.defaultView);
+		// 2.5D shows this same canvas on a board. Keep the CSS pixel size of
+		// the flat page (safe area included) so the layout does not reflow.
+		if (playing === '2.5d') {
+			root.style.width = '';
+			root.style.height = '';
+			fillCanvasBox();
+			const box = root.getBoundingClientRect();
+			const logW = box.width > 1 ? box.width : logicalW;
+			const logH = box.height > 1 ? box.height : logicalH;
+			if (fixed) {
+				if (applyBuffer(fixed.w, fixed.h, dpr)) notifyResize();
+			} else if (applyBuffer(logW, logH, dpr)) notifyResize();
+			return;
+		}
 		if (view === 'window') {
 			// Keep the bitmap and the logical size. The offscreen box matches
 			// those CSS pixels so a raycast maps onto the same coordinates.
@@ -180,7 +195,7 @@ export function createScene2dRuntime(doc = document) {
 	}
 
 	function onPointer(e, down) {
-		if (playing !== '2d') return;
+		if (playing !== '2d' && playing !== '2.5d') return;
 		rememberPointer(e, down);
 	}
 
@@ -196,7 +211,7 @@ export function createScene2dRuntime(doc = document) {
 	}
 
 	function onKey(e, down) {
-		if (playing !== '2d' || typingTarget(e.target)) return;
+		if ((playing !== '2d' && playing !== '2.5d') || typingTarget(e.target)) return;
 		const code = e.code || e.key;
 		if (down) input.keys.add(code);
 		else input.keys.delete(code);
@@ -283,7 +298,7 @@ export function createScene2dRuntime(doc = document) {
 			return view;
 		},
 		setMode(next) {
-			playing = next === '2d' ? '2d' : '3d';
+			playing = next === '2.5d' ? '2.5d' : next === '2d' ? '2d' : '3d';
 			applyViewClass();
 			fit();
 			return playing;

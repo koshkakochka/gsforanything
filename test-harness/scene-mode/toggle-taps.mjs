@@ -155,8 +155,8 @@ try {
 	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d', { timeout: 4000 });
 	await page.waitForTimeout(400);
 	const halfState = await state(page);
-	const flatLook = halfState.fov >= 15 && halfState.fov <= 25 && halfState.pos[2] > 2 && Math.abs(halfState.pos[1] - 0.5) < 1.5;
-	ok('2.5D tap uses a flat side camera', flatLook, JSON.stringify(halfState));
+	const facing = halfState.checked === '2.5d' && halfState.fov >= 15 && halfState.fov <= 25 && halfState.pos[2] > 1 && Math.abs(halfState.pos[0]) < 0.2 && halfState.n > 0;
+	ok('2.5D tap keeps the 2D layout facing the camera', facing, JSON.stringify(halfState));
 	await page.screenshot({ path: join(shots, 'tap-25d-iphone.png') });
 	const desk = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 	const deskPage = await desk.newPage();

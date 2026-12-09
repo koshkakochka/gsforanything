@@ -3085,6 +3085,10 @@ function revertCodeEditor() {
 	setCodeEditorStatus('Reverted', '');
 }
 
+// True once scene code has touched gs['2d']. A 2.5D switch then keeps that
+// canvas instead of building a different scene.
+let scene2dLive = false;
+
 function clearUserObjects() {
 	// Full reset: stop every block's timers/listeners/dispose hooks and forget
 	// hot-reload state (scene objects are removed wholesale below).
@@ -3100,6 +3104,7 @@ function clearUserObjects() {
 	}
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
+	scene2dLive = false;
 	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
@@ -8005,21 +8010,13 @@ function playBounds25d() {
 	return { size: _25size, center: _25center };
 }
 
-function orientation25d() {
-	const b = playBounds25d();
-	if (!b) return 'side';
-	const s = b.size;
-	if (s.y <= Math.max(s.x, s.z) * 0.45 && s.z > s.y) return 'top';
-	return 'side';
-}
-
-function followTarget25d() {
-	let found = null;
-	gs25dRig?.traverse((obj) => {
-		if (found || !obj.name) return;
-		if (/player|hero|pawn/i.test(obj.name)) found = obj;
-	});
-	return found;
+// Look straight at the largest face. A side-scroller is thin along Z, so this
+// is a side view. A board is thin along its normal, so the whole grid faces
+// the camera. Never default to a view that turns the board edge-on.
+function viewAxis25d(size) {
+	if (size.x <= size.y && size.x <= size.z) return 'x';
+	if (size.y <= size.x && size.y <= size.z) return 'y';
+	return 'z';
 }
 
 function enter25dCamera() {
@@ -8048,10 +8045,16 @@ function leave25dCamera() {
 	}
 	gs25dLockCamera = false;
 	try { cameraControls.refreshEnabled(); } catch { /* controls not ready */ }
+	hide25dBoard();
 	release25dRig();
 }
 
+function hide25dBoard() {
+	if (gs25dBoard) gs25dBoard.group.visible = false;
+}
+
 function frame25dCamera() {
+	hide25dBoard();
 	adopt25dChildren();
 	if (gs25dDiorama && gs25dRig) {
 		gs25dRig.position.set(0, 0, 0);
@@ -8062,33 +8065,152 @@ function frame25dCamera() {
 	}
 	enter25dCamera();
 	const b = playBounds25d();
-	const orient = orientation25d();
 	const center = b ? b.center.clone() : new THREE.Vector3(0, 1, -2);
-	const follow = followTarget25d();
-	if (follow) {
-		follow.getWorldPosition(_25point);
-		if (orient === 'top') { center.x = _25point.x; center.z = _25point.z; }
-		else { center.x = _25point.x; center.y = _25point.y; }
-	}
 	const size = b ? b.size : new THREE.Vector3(4, 2, 0.4);
+	const axis = viewAxis25d(size);
 	const fov = THREE.MathUtils.degToRad(camera.fov || 18);
 	const aspect = Math.max(0.3, camera.aspect || 1);
 	const tan = Math.tan(fov / 2);
-	const halfW = Math.max(0.35, (orient === 'top' ? size.x : size.x) / 2);
-	const halfH = Math.max(0.35, (orient === 'top' ? size.z : size.y) / 2);
-	const dist = Math.max(halfH / tan, halfW / (tan * aspect)) * 1.12 + 0.4;
-	if (orient === 'top') {
+	const halfW = Math.max(0.05, (axis === 'x' ? size.z : size.x) / 2);
+	const halfH = Math.max(0.05, (axis === 'y' ? size.z : size.y) / 2);
+	const dist = Math.max(halfH / tan, halfW / (tan * aspect)) * 1.14;
+	if (axis === 'y') {
 		camera.up.set(0, 0, -1);
 		camera.position.set(center.x, center.y + dist, center.z);
+	} else if (axis === 'x') {
+		camera.up.set(0, 1, 0);
+		camera.position.set(center.x + dist, center.y, center.z);
 	} else {
 		camera.up.set(0, 1, 0);
 		camera.position.set(center.x, center.y, center.z + dist);
 	}
 	camera.lookAt(center);
-	const far = dist + Math.max(size.x, size.y, size.z) * 4 + 20;
 	camera.near = Math.max(0.01, dist / 80);
-	camera.far = Math.max(camera.near + 1, far);
+	camera.far = Math.max(camera.near + 1, dist + Math.max(size.x, size.y, size.z) * 6 + 20);
 	camera.updateProjectionMatrix();
+}
+
+// The live 2D canvas, extruded into a lit board and faced head-on. Same
+// pixels, same state, same taps (the plane is a canvas surface).
+let gs25dBoard = null;
+function ensure25dBoard() {
+	if (gs25dBoard) return gs25dBoard;
+	const surface = gsCreateCanvasSurface({
+		canvas: scene2dRuntime.canvas,
+		context: null,
+		widthMeters: 1.6,
+		name: 'gs-25d-board',
+		addToScene: false,
+	});
+	surface.persistent = true;
+	const previous = surface.mesh.material;
+	const face = new THREE.MeshStandardMaterial({
+		map: surface.texture,
+		emissiveMap: surface.texture,
+		emissive: new THREE.Color(0xffffff),
+		emissiveIntensity: 0.62,
+		roughness: 0.42,
+		metalness: 0,
+		side: THREE.FrontSide,
+		toneMapped: false,
+	});
+	surface.mesh.material = face;
+	previous.dispose();
+	const bevelMat = new THREE.MeshStandardMaterial({ color: 0xd7b56d, roughness: 0.38, metalness: 0.12 });
+	const bevel = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), bevelMat);
+	bevel.name = 'gs-25d-bevel';
+	const shadow = new THREE.Mesh(
+		new THREE.PlaneGeometry(1, 1),
+		new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false })
+	);
+	shadow.name = 'gs-25d-shadow';
+	const group = new THREE.Group();
+	group.name = 'gs-25d-board-root';
+	group.add(shadow);
+	group.add(bevel);
+	group.add(surface.mesh);
+	const amb = new THREE.AmbientLight(0xffffff, 0.55);
+	const key = new THREE.DirectionalLight(0xffffff, 1.35);
+	key.position.set(0.45, 1.1, 1.4);
+	group.add(amb);
+	group.add(key);
+	group.add(key.target);
+	scene.add(group);
+	systemObjectIds.add(group.uuid);
+	systemObjectIds.add(bevel.uuid);
+	systemObjectIds.add(shadow.uuid);
+	systemObjectIds.add(surface.mesh.uuid);
+	group.visible = false;
+	gs25dBoard = { group, bevel, shadow, surface, face };
+	return gs25dBoard;
+}
+
+function layout25dBoard() {
+	const board = ensure25dBoard();
+	const wPx = Math.max(1, scene2dRuntime.api.width);
+	const hPx = Math.max(1, scene2dRuntime.api.height);
+	const h = 1.8;
+	const w = h * (wPx / hPx);
+	const lip = Math.min(w, h) * 0.04;
+	const depth = lip;
+	board.surface.widthMeters = w;
+	board.surface._aspect = -1;
+	board.surface.update();
+	board.surface.mesh.position.set(0, 0, depth * 0.5 + 0.006);
+	board.bevel.scale.set(w + lip * 2, h + lip * 2, depth);
+	board.bevel.position.set(0, 0, 0);
+	board.shadow.scale.set(w + lip * 2.4, h + lip * 2.4, 1);
+	board.shadow.position.set(lip * 0.85, -lip * 0.7, -0.01);
+	board.group.visible = true;
+	board.surface.mesh.visible = true;
+	return { board, w: w + lip * 2.4, h: h + lip * 2.4 };
+}
+
+function frame25dBoard() {
+	const { w, h } = layout25dBoard();
+	const board = gs25dBoard;
+	if (gs25dDiorama) {
+		board.group.position.set(0, 0, 0);
+		board.group.quaternion.identity();
+		board.group.scale.set(1, 1, 1);
+		gs25dDiorama = false;
+	}
+	enter25dCamera();
+	const fov = THREE.MathUtils.degToRad(18);
+	camera.fov = 18;
+	const aspect = Math.max(0.3, camera.aspect || 1);
+	const tan = Math.tan(fov / 2);
+	const dist = Math.max((h / 2) / tan, (w / 2) / (tan * aspect)) * 1.1;
+	camera.up.set(0, 1, 0);
+	camera.position.set(0, 0, dist);
+	camera.lookAt(0, 0, 0);
+	camera.near = Math.max(0.01, dist / 80);
+	camera.far = dist + 30;
+	camera.updateProjectionMatrix();
+	board.surface.texture.needsUpdate = true;
+}
+
+function place25dBoardDiorama() {
+	layout25dBoard();
+	const group = gs25dBoard.group;
+	group.position.set(0, 0, 0);
+	group.quaternion.identity();
+	group.scale.set(1, 1, 1);
+	group.updateMatrixWorld(true);
+	const long = Math.max(gs25dBoard.bevel.scale.x, gs25dBoard.bevel.scale.y, 0.2);
+	const s = 1.4 / long;
+	group.scale.setScalar(s);
+	group.updateMatrixWorld(true);
+	camera.updateMatrixWorld();
+	const eye = camera.getWorldPosition(new THREE.Vector3());
+	const forward = new THREE.Vector3();
+	camera.getWorldDirection(forward);
+	forward.y = 0;
+	if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+	forward.normalize();
+	group.position.copy(eye).addScaledVector(forward, 1.8);
+	group.lookAt(eye.x, group.position.y, eye.z);
+	gs25dDiorama = true;
 }
 
 function place25dDiorama() {
@@ -8118,18 +8240,25 @@ function place25dDiorama() {
 }
 
 function update25dCamera() {
+	const board = scene2dLive;
 	if (renderer.xr.isPresenting) {
-		if (!gs25dDiorama) place25dDiorama();
+		if (board) {
+			if (!gs25dDiorama) place25dBoardDiorama();
+		} else if (!gs25dDiorama) place25dDiorama();
 		return;
 	}
-	frame25dCamera();
+	if (board) frame25dBoard();
+	else frame25dCamera();
 }
 
 function applyScene2dPresentation() {
 	if (!scene2dRuntime) return;
-	scene2dRuntime.api.setMode(sceneEnv.dim === '2d' ? '2d' : '3d');
-	scene2dRuntime.api.setView(scene2dView);
-	if (sceneEnv.dim === '2d' && scene2dView === 'window') {
+	const board = sceneEnv.dim === '2.5d' && scene2dLive;
+	scene2dRuntime.api.setMode(board ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d');
+	if (!board) scene2dRuntime.api.setView(scene2dView);
+	if (board) ensure25dBoard();
+	else hide25dBoard();
+	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window') {
 		const surface = ensureScene2dWindow();
 		const parent = getWorldContentParent();
 		if (surface.mesh.parent !== parent) parent.add(surface.mesh);
@@ -8153,7 +8282,7 @@ function renderSceneViewToggle() {
 	for (const b of root.querySelectorAll('button')) {
 		const id = b.dataset.sceneView;
 		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
-		const no2d = id === '2d' && sceneEnv.dim !== '2d' && !sceneVersionCache['2d'];
+		const no2d = id === '2d' && sceneEnv.dim !== '2d' && !sceneVersionCache['2d'] && !scene2dLive;
 		const noHalf = id === '2.5d' && sceneEnv.dim === '3d' && !sceneVersionCache['2.5d'] && !hasCode;
 		b.disabled = no2d || noHalf;
 	}
@@ -8210,10 +8339,11 @@ function applyPromptSceneMode(prompt) {
 // stayed on 3D (tic tac toe, or code that arrived from an external agent).
 // Coming from 3D opens the flat page. An already-windowed 2D scene stays put.
 function ensureScene2dFromCode() {
+	scene2dLive = true;
 	if (!scene2dRuntime) return;
-	// Already in 2D: an onUpdate that reads gs['2d'] must not snap the view
-	// back to the flat page after the user picked the 3D panel.
-	if (sceneEnv.dim === '2d') return;
+	// Already showing this canvas (flat, in the 3D panel, or on the 2.5D
+	// board). An onUpdate that reads gs['2d'] must not snap the view back.
+	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') return;
 	sceneEnv.dim = '2d';
 	scene2dView = 'flat';
 	applyScene2dPresentation();
@@ -8268,7 +8398,7 @@ async function restoreSceneVersion(mode) {
 
 function rebuildPrompt(target) {
 	if (target === '2.5d') {
-		return 'Rebuild the current game as 2.5D. Keep the same rules and carry the existing state over where you can. Gameplay stays on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows. Use a camera that follows the play area, orthographic or a slight angle, and set camera.aspect and renderer.setSize on resize. It must be playable with a mouse, with touch, and with VR controllers.';
+		return 'Rebuild the current game as 2.5D. Keep the same rules, the same layout, and the same state. Every cell, button and label that was visible in 2D stays visible and in the same place. Map that layout onto one plane and give the pieces thickness, bevel and light. Face the camera straight at that plane (side-on only for a side-scroller or platformer) with FOV about 18° so the whole play area fits, including portrait. A tap on a cell hits that same cell. Do not orbit.';
 	}
 	return 'Rebuild the current game as 2D. Keep the same rules and carry the existing state over where you can. Draw with gs[\'2d\'] on the full page. Lay out from gs[\'2d\'].width and height in CSS pixels, recompute in onResize, and stack the UI vertically on a portrait phone.';
 }
@@ -8276,6 +8406,27 @@ function rebuildPrompt(target) {
 async function chooseScenePresentation(id) {
 	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat'); return; }
 	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window'); return; }
+	// A live 2D canvas stays that game. 2.5D is the same picture on a board,
+	// not a newly generated scene, so the cells and the state do not change.
+	if (scene2dLive && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
+		if (id === '2.5d') {
+			sceneEnv.dim = '2.5d';
+			applyScene2dPresentation();
+			return;
+		}
+		if (id === '2d' && sceneEnv.dim === '2.5d') {
+			sceneEnv.dim = '2d';
+			scene2dView = 'flat';
+			applyScene2dPresentation();
+			return;
+		}
+		if (id === '3d' && sceneEnv.dim === '2.5d') {
+			sceneEnv.dim = '2d';
+			scene2dView = 'window';
+			applyScene2dPresentation();
+			return;
+		}
+	}
 	if (id === '2.5d' && sceneEnv.dim === '2.5d') {
 		applyScene2dPresentation();
 		return;
@@ -8684,7 +8835,7 @@ function buildGsSettingsNote() {
 	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
 	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
 	if (sceneEnv.dim === '2.5d') {
-		lines.push('This scene is 2.5D. Keep gameplay on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows. Do not move the camera yourself and do not add OrbitControls: the app holds a fixed flat camera (side-on or straight down, about 18° FOV) that fills the viewport and only pans on the plane to follow an object named player. Name the player "player" if it should be followed. In VR the app places the play plane as a diorama.');
+		lines.push('This scene is 2.5D. Keep the 2D layout exactly: same positions, proportions, text and buttons, on one plane, with thickness, bevel and light. Every element that is visible and tappable in 2D stays visible and tappable. Do not move the camera and do not add OrbitControls. The app faces the camera straight at the play plane (side-on only for a side-scroller or platformer; board, grid, card and UI games face the board) at about 18° so the whole play area fits, including portrait. A tap raycasts to the same cell. In VR the plane is a diorama.');
 	}
 	if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
@@ -10992,7 +11143,10 @@ renderer.xr.addEventListener('sessionstart', () => {
 	// panel at eye level; the game state stays.
 	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window');
 	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
-	if (sceneEnv.dim === '2.5d') place25dDiorama();
+	if (sceneEnv.dim === '2.5d') {
+		if (scene2dLive) place25dBoardDiorama();
+		else place25dDiorama();
+	}
 	requestAnimationFrame(() => {
 		if (sceneEnv.dim === '2d' && scene2dView === 'window' && scene2dSurface) placeScene2dPanel(scene2dSurface);
 	});
