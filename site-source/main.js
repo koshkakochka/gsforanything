@@ -8445,7 +8445,7 @@ async function restoreSceneVersion(mode) {
 
 function rebuildPrompt(target) {
 	if (target === '2.5d') {
-		return 'Rebuild the current game as 2.5D with gs[\'2.5d\'] only (setSize, raisedBox, raisedButton, raisedPanel, raisedText, token). Keep the same rules, layout and state. Every cell, button, label and piece stays in the same place and becomes a raised lit object. Do not move the camera.';
+		return 'Rebuild the current game as 2.5D with gs[\'2.5d\'] only (setSize, layer, raisedBox, raisedButton, raisedPanel, raisedText, token). Keep the same rules, layout and state. Every piece stays in place and becomes a raised object whose thickness follows its size. Put scenery on parallax layers. Do not pass a tiny depth and do not move the camera.';
 	}
 	return 'Rebuild the current game as 2D. Keep the same rules and carry the existing state over where you can. Draw with gs[\'2d\'] on the full page. Lay out from gs[\'2d\'].width and height in CSS pixels, recompute in onResize, and stack the UI vertically on a portrait phone.';
 }
@@ -8898,7 +8898,7 @@ function buildGsSettingsNote() {
 	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
 	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
 	if (sceneEnv.dim === '2.5d') {
-		lines.push('This scene is 2.5D. Build it only with gs[\'2.5d\']: setSize(w, h) in top-left pixels, then raisedBox, raisedButton, raisedPanel, raisedText and token. Do not add meshes by hand and do not move the camera. The helper keeps the oblique cabinet view, lighting, shadows, press-down and tap raycasts. On resize call setSize again so the whole play area fits, including portrait.');
+		lines.push('This scene is 2.5D. Build it only with gs[\'2.5d\']: setSize(w, h), then layer for scenery at different distances, and raisedBox, raisedButton, raisedPanel, raisedText and token for everything else. Do not pass a tiny depth and do not move the camera. Thickness, oblique walls, light, shadows and taps come from the helper. On resize call setSize again so the whole play area fits, including portrait.');
 	}
 	if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');

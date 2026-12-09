@@ -1,9 +1,11 @@
 // Shared 2.5D look: a 2D layout of raised, lit pieces under an oblique
 // cabinet camera. Generators call gs['2.5d'] instead of aiming a camera.
-// Depth is sheared up and to the right (~45°, scale ~0.4) so every piece
+// Depth is sheared up and to the right (~45°, scale ~0.6) so every piece
 // shows a darker left wall and a bottom wall, the same way anywhere on screen.
+// Thickness comes from the object's own size (a wide slab is about as deep
+// as it is tall; a coin has a real rim), never from a fixed pixel count.
 
-const SHEAR = 0.4;
+const SHEAR = 0.62;
 const ANGLE = Math.PI / 4;
 const SX = SHEAR * Math.cos(ANGLE);
 const SY = SHEAR * Math.sin(ANGLE);
@@ -26,9 +28,9 @@ export function createScene25d(THREE, scene, markSystem) {
 	scene.add(group);
 	markSystem(group);
 
-	const amb = new THREE.AmbientLight(0xffffff, 0.42);
-	const key = new THREE.DirectionalLight(0xffffff, 1.45);
-	key.position.set(1.1, 1.4, 1.6);
+	const amb = new THREE.AmbientLight(0xffffff, 0.28);
+	const key = new THREE.DirectionalLight(0xfff4e0, 2.15);
+	key.position.set(0.7, 1.8, 1.15);
 	group.add(amb, key, key.target);
 	markSystem(amb);
 	markSystem(key);
@@ -62,11 +64,11 @@ export function createScene25d(THREE, scene, markSystem) {
 	}
 
 	function bodyMaterials(color) {
-		const top = darken(color, 1.05);
-		const right = darken(color, 0.72);
-		const left = darken(color, 0.38);
-		const up = darken(color, 0.78);
-		const down = darken(color, 0.5);
+		const top = darken(color, 1.12);
+		const right = darken(color, 0.62);
+		const left = darken(color, 0.28);
+		const up = darken(color, 0.96);
+		const down = darken(color, 0.32);
 		const back = darken(color, 0.4);
 		const m = (col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.52, metalness: 0.05 });
 		// +x, -x, +y, -y, +z, -z
@@ -112,27 +114,43 @@ export function createScene25d(THREE, scene, markSystem) {
 		uv.needsUpdate = true;
 	}
 
+	// Thickness from the piece itself. A long low slab is about as deep as it
+	// is tall. A compact block stays near a quarter of its short side so a
+	// grid's walls fit in the gaps. A coin's rim is about half its diameter.
+	// Nothing uses a fixed pixel depth.
+	function depthPxFor(kind, wPx, hPx, explicit) {
+		if (explicit != null && Number.isFinite(Number(explicit))) return Math.max(4, Number(explicit));
+		const short = Math.min(wPx, hPx);
+		const long = Math.max(wPx, hPx);
+		const sceneShort = Math.min(sizeW, sizeH);
+		const sceneSlice = sceneShort * 0.05;
+		if (kind === 'token') return Math.max(short * 0.55, sceneSlice);
+		if (kind === 'text') return Math.max(short * 0.36, sceneShort * 0.028);
+		if (kind === 'layer') return Math.max(sceneShort * 0.018, short * 0.025);
+		if (kind === 'panel') return Math.min(short * 0.1, Math.max(sceneShort * 0.04, short * 0.06));
+		if (long >= short * 2.2) return Math.min(short, Math.max(sceneSlice, short * 0.92));
+		return Math.min(short * 0.55, Math.max(short * 0.24, sceneSlice * 0.7));
+	}
+
 	function buildPiece(opts) {
 		const color = parseColor(opts.color, opts.kind === 'button' ? 0x3d5afe : 0xf2c14e);
 		const wPx = Math.max(4, opts.w || opts.r * 2 || 40);
 		const hPx = Math.max(4, opts.h || opts.r * 2 || 40);
-		const depthRatio = opts.kind === 'text' ? 0.12 : 0.2;
-		const depthPx = opts.kind === 'panel'
-			? 6
-			: Math.max(6, opts.depth != null ? opts.depth : Math.min(wPx, hPx) * depthRatio);
+		// A small tall piece is a character (capsule). A card is wider, so it stays a block.
+		const tall = opts.kind === 'box' && hPx > wPx * 1.25 && wPx <= Math.min(sizeW, sizeH) * 0.14;
+		const depthPx = tall ? wPx : depthPxFor(opts.kind, wPx, hPx, opts.depth);
 		const scale = ppm();
 		const depthM = depthPx * scale;
 		const wM = wPx * scale;
 		const hM = hPx * scale;
 		const g = new THREE.Group();
 		g.name = 'gs-25d-piece';
-		const elevate = (opts.elevate || 0) * scale;
-
+		const drop = Math.max(depthM * 0.42, scale * Math.min(sizeW, sizeH) * 0.02);
 		const shadow = new THREE.Mesh(
-			new THREE.PlaneGeometry(wM * 1.12, hM * 1.12),
-			new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false })
+			new THREE.PlaneGeometry(wM * 1.4, hM * 1.28),
+			new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: opts.kind === 'layer' ? 0.16 : 0.45, depthWrite: false })
 		);
-		shadow.position.set(-depthM * 0.35, -depthM * 0.28, -0.004);
+		shadow.position.set(-drop, -drop * 0.82, -0.012);
 		shadow.renderOrder = 1;
 
 		let body;
@@ -140,12 +158,28 @@ export function createScene25d(THREE, scene, markSystem) {
 		if (opts.kind === 'token') {
 			const r = (opts.r || Math.min(wPx, hPx) / 2) * scale;
 			body = new THREE.Mesh(
-				new THREE.CylinderGeometry(r, r * 0.92, depthM, 20),
-				new THREE.MeshStandardMaterial({ color: darken(color, 0.45), roughness: 0.4, metalness: 0.08 })
+				new THREE.CylinderGeometry(r, r * 0.96, depthM, 28),
+				new THREE.MeshStandardMaterial({ color: darken(color, 0.38), roughness: 0.32, metalness: 0.22 })
 			);
 			body.geometry.rotateX(Math.PI / 2);
 			body.position.z = depthM / 2;
-			top = new THREE.Mesh(new THREE.CircleGeometry(r * 0.92, 20), makeTopMaterial(labelTexture(wPx, hPx, color, opts.label)));
+			top = new THREE.Mesh(new THREE.CircleGeometry(r * 0.72, 28), makeTopMaterial(labelTexture(wPx, hPx, color, opts.label)));
+			top.position.z = depthM + 0.002;
+		} else if (tall) {
+			const radius = wM / 2;
+			const length = Math.max(0.001, hM - wM);
+			body = new THREE.Mesh(
+				new THREE.CapsuleGeometry(radius, length, 6, 16),
+				new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.05 })
+			);
+			if (opts.label) {
+				top = new THREE.Mesh(new THREE.PlaneGeometry(wM * 0.7, hM * 0.32), makeTopMaterial(labelTexture(wPx, hPx * 0.4, color, opts.label)));
+				top.position.z = radius + 0.002;
+			}
+		} else if (opts.kind === 'layer') {
+			body = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, depthM), bodyMaterials(color));
+			body.position.z = depthM / 2;
+			top = new THREE.Mesh(new THREE.PlaneGeometry(wM, hM), makeTopMaterial(labelTexture(wPx, hPx, color, '')));
 			top.position.z = depthM + 0.001;
 		} else {
 			body = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, depthM), bodyMaterials(color));
@@ -158,7 +192,8 @@ export function createScene25d(THREE, scene, markSystem) {
 				setPlaneUv(top.geometry, r.x / sizeW, 1 - (r.y + r.h) / sizeH, (r.x + r.w) / sizeW, 1 - r.y / sizeH);
 			}
 		}
-		g.add(shadow, body, top);
+		g.add(shadow, body);
+		if (top) g.add(top);
 		g.userData.pieceId = opts.id;
 		group.add(g);
 		return {
@@ -172,7 +207,8 @@ export function createScene25d(THREE, scene, markSystem) {
 		const scale = ppm();
 		const cx = (opts.x || 0) + (opts.w || piece.w) / 2;
 		const cy = (opts.y || 0) + (opts.h || piece.h) / 2;
-		piece.group.position.set((cx - sizeW / 2) * scale, (sizeH / 2 - cy) * scale, (opts.elevate || 0) * scale);
+		const back = (opts.distance || 0) * Math.min(sizeW, sizeH);
+		piece.group.position.set((cx - sizeW / 2) * scale, (sizeH / 2 - cy) * scale, ((opts.elevate || 0) - back) * scale);
 		piece.x = opts.x || 0;
 		piece.y = opts.y || 0;
 		piece.spec = { ...opts, kind: piece.kind, id: piece.id, w: opts.w || piece.w, h: opts.h || piece.h };
@@ -346,6 +382,9 @@ export function createScene25d(THREE, scene, markSystem) {
 		raisedBox(opts = {}) { return upsert('box', opts); },
 		raisedButton(opts = {}) { return upsert('button', { color: 0x3d5afe, ...opts }); },
 		raisedPanel(opts = {}) { return upsert('panel', { color: 0x1c2430, label: '', ...opts }); },
+		// Scenery behind the play plane. distance is a fraction of the play
+		// area (0 close, 1 far) so the oblique camera shows parallax.
+		layer(opts = {}) { return upsert('layer', { distance: opts.distance == null ? 0.4 : opts.distance, label: '', ...opts }); },
 		raisedText(opts = {}) {
 			const text = String(opts.text || '');
 			const size = opts.size || 28;

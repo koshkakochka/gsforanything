@@ -32,24 +32,26 @@ const scenes = {
 		const d = gs['2.5d'];
 		d.setSize(640, 360);
 		window.gs25dHit = '';
-		d.raisedPanel({ id: 'sky', x: 0, y: 0, w: 640, h: 360, color: '#8ecae6' });
-		d.raisedBox({ id: 'ground', x: 0, y: 280, w: 640, h: 80, color: '#2a9d8f', label: '' });
-		d.raisedBox({ id: 'plat', x: 180, y: 180, w: 140, h: 28, color: '#e9c46a' });
-		d.raisedBox({ id: 'plat2', x: 400, y: 120, w: 120, h: 28, color: '#e9c46a' });
-		d.raisedBox({ id: 'player', x: 48, y: 200, w: 48, h: 72, color: '#e76f51', label: 'P', onTap() { window.gs25dHit = 'player'; } });
-		d.token({ id: 'coin', x: 250, y: 150, r: 14, color: '#ffd166', elevate: 20 });
+		d.layer({ id: 'sky', x: 0, y: 0, w: 640, h: 360, color: '#8ecae6', distance: 0.62 });
+		d.layer({ id: 'hills', x: -30, y: 140, w: 700, h: 230, color: '#95d5b2', distance: 0.34 });
+		d.layer({ id: 'ridge', x: 0, y: 200, w: 640, h: 170, color: '#40916c', distance: 0.16 });
+		const ground = d.raisedBox({ id: 'ground', x: 0, y: 280, w: 640, h: 80, color: '#2a9d8f', label: '' });
+		d.raisedBox({ id: 'plat', x: 180, y: 180, w: 140, h: 28, color: '#e9c46a', elevate: ground.depth * 0.35 });
+		d.raisedBox({ id: 'plat2', x: 400, y: 120, w: 120, h: 28, color: '#e9c46a', elevate: ground.depth * 0.35 });
+		d.raisedBox({ id: 'player', x: 48, y: 200, w: 48, h: 72, color: '#e76f51', label: 'P', elevate: ground.depth, onTap() { window.gs25dHit = 'player'; } });
+		d.token({ id: 'coin', x: 250, y: 150, r: 14, color: '#ffd166', elevate: ground.depth });
 	`,
 	menu: `
 		const d = gs['2.5d'];
 		d.setSize(480, 640);
 		window.gs25dHit = '';
-		d.raisedPanel({ id: 'table', x: 16, y: 16, w: 448, h: 608, color: '#1b4332' });
-		d.raisedText({ x: 40, y: 36, text: 'Card table', size: 32, w: 400, h: 48, color: '#d8f3dc' });
+		const table = d.raisedPanel({ id: 'table', x: 16, y: 16, w: 448, h: 608, color: '#1b4332' });
+		d.raisedText({ x: 40, y: 36, text: 'Card table', size: 32, w: 400, h: 48, color: '#d8f3dc', elevate: table.depth });
 		for (let i = 0; i < 3; i++) {
-			d.raisedBox({ id: 'card' + i, x: 48 + i * 130, y: 140, w: 110, h: 160, color: i === 1 ? '#f4f1e8' : '#ee6c4d', label: 'A' + (i + 1), onTap() { window.gs25dHit = 'card' + i; } });
+			d.raisedBox({ id: 'card' + i, x: 48 + i * 130, y: 140, w: 110, h: 160, color: i === 1 ? '#f4f1e8' : '#ee6c4d', label: 'A' + (i + 1), elevate: table.depth, onTap() { window.gs25dHit = 'card' + i; } });
 		}
-		d.token({ id: 'chip', x: 240, y: 420, r: 28, color: '#ffd60a', elevate: 8 });
-		d.raisedButton({ id: 'deal', x: 48, y: 520, w: 384, h: 56, label: 'Deal', onTap() { window.gs25dHit = 'deal'; } });
+		d.token({ id: 'chip', x: 240, y: 420, r: 28, color: '#ffd60a', elevate: table.depth });
+		d.raisedButton({ id: 'deal', x: 48, y: 520, w: 384, h: 56, label: 'Deal', elevate: table.depth, onTap() { window.gs25dHit = 'deal'; } });
 	`,
 };
 
@@ -84,10 +86,10 @@ async function inspect(page, id) {
 		const rect = renderer.domElement.getBoundingClientRect();
 		for (const g of groups) {
 			const top = g.children.find((c) => c.geometry && (c.geometry.type === 'PlaneGeometry' || c.geometry.type === 'CircleGeometry'));
-			const body = g.children.find((c) => c.geometry && (c.geometry.type === 'BoxGeometry' || c.geometry.type === 'CylinderGeometry'));
+			const body = g.children.find((c) => c.geometry && (c.geometry.type === 'BoxGeometry' || c.geometry.type === 'CylinderGeometry' || c.geometry.type === 'CapsuleGeometry'));
 			if (!top || !body) continue;
 			const topW = top.getWorldPosition(new THREE.Vector3());
-			const width = body.geometry.parameters.width || body.geometry.parameters.radiusTop * 2 || 0.1;
+			const width = body.geometry.parameters.width || ((body.geometry.parameters.radius || body.geometry.parameters.radiusTop || 0.05) * 2);
 			const left = g.localToWorld(new THREE.Vector3(-width / 2, 0, body.position.z || 0));
 			const a = read(topW);
 			const b = read(left);
