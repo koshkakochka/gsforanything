@@ -13,6 +13,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const HOME = process.env.GS_AGENT_HOME || path.join(os.homedir(), ".gsforanything");
 const CONFIG_PATH = path.join(HOME, "agent-session.json");
@@ -475,4 +476,12 @@ Local self-signed HTTPS: add --insecure
 	if (cmd !== "stream") process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 }
 
-main().catch((err) => fail(err.message));
+function isDirectRun() {
+	const entry = process.argv[1];
+	if (!entry) return false;
+	return import.meta.url === pathToFileURL(path.resolve(entry)).href;
+}
+
+if (isDirectRun()) main().catch((err) => fail(err.message));
+
+export { TOOLS };

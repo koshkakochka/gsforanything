@@ -10,12 +10,16 @@ import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
+import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
+import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
 
 // Used only when the AgentHub Durable Object binding is missing (local
 // experiments, or a deploy that has not picked up the migration yet).
 const memoryAgentHub = createAgentHub({ storeLabel: "memory" });
+const memoryMcpSessions = memoryMcpStore();
+const memoryMcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 
 const descriptionPatchLimit = createRateLimiter();
 
@@ -23,8 +27,8 @@ const descriptionPatchLimit = createRateLimiter();
 // binding from site-source/server.js are intentionally not included: Workers
 // terminates TLS and does not listen on a port.
 // Static client files are Workers static assets (ASSETS). This module only
-// handles /api/* plus the /s/:id and /e/:id share routes (and redirects the
-// retired /embed/:id route to /s/:id).
+// handles /api/*, /primaryMCP (hosted MCP), the /s/:id and /e/:id share
+// routes, and redirects the retired /embed/:id route to /s/:id.
 
 const LLM_BACKEND_DEFAULT = "openai-sol";
 const OPENAI_MODEL_DEFAULT = "gpt-6-astra";
@@ -945,10 +949,63 @@ async function serveShareRoute(request, env, kind, rawId) {
   return res;
 }
 
+async function routePrimaryMcp(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
+  const accept = request.headers.get("accept") || "";
+  const sse = method === "GET" && path === "/primaryMCP" && /text\/event-stream/i.test(accept) && !/text\/html/i.test(accept);
+  const needsHub = method === "POST" || method === "DELETE" || sse;
+  if (needsHub && env.AGENT_HUB) {
+    const id = env.AGENT_HUB.idFromName("gs-agent-hub");
+    return env.AGENT_HUB.get(id).fetch(request);
+  }
+  const headers = {};
+  request.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+  let body;
+  let rawLength = 0;
+  if (request.method === "POST") {
+    const text = await request.text();
+    rawLength = text.length;
+    try { body = text ? JSON.parse(text) : undefined; } catch { body = undefined; }
+  }
+  return mcpToWorkerResponse(await handlePrimaryMcp({
+    method: request.method,
+    path: url.pathname,
+    headers,
+    body,
+    rawLength,
+    origin: url.origin,
+    hub: memoryAgentHub,
+    store: memoryMcpSessions,
+    allow: memoryMcpLimit,
+    env,
+    prompts: async () => ({
+      systemPrompt: MCP_SYSTEM_PROMPT,
+      fixCodePrompt: MCP_FIX_PROMPT,
+      themePrompt: MCP_THEME_PROMPT,
+      chatPromptRequired: MCP_CHAT_REQUIRED,
+      maxCustomPromptChars: MCP_MAX_PROMPT,
+    }),
+    readFile: async (name) => {
+      if (!env.ASSETS || name.includes("/") || name.includes("..")) return null;
+      const assetUrl = new URL(request.url);
+      assetUrl.pathname = `/primaryMCP/files/${name}`;
+      assetUrl.search = "";
+      const res = await env.ASSETS.fetch(new Request(assetUrl, { method: "GET" }));
+      if (!res.ok) return null;
+      return new Uint8Array(await res.arrayBuffer());
+    },
+  }));
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/primaryMCP" || path.startsWith("/primaryMCP/")) {
+      return routePrimaryMcp(request, env);
+    }
     if (path === "/api" || path.startsWith("/api/")) {
       return handleApi(request, env);
     }

@@ -16,7 +16,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/s/*", "/e/*", "/embed/*"]
+    "run_worker_first": ["/api/*", "/primaryMCP", "/primaryMCP/*", "/s/*", "/e/*", "/embed/*"]
   },
   "kv_namespaces": [
     {

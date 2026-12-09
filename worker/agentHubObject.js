@@ -6,6 +6,9 @@
 
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
+import { durableMcpStore, handlePrimaryMcp, mcpToWorkerResponse } from "../site-source/primaryMcp.js";
+import { createRateLimiter } from "../site-source/sceneDescription.js";
+import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
 
 export class AgentHub {
 	constructor(ctx, env) {
@@ -13,6 +16,7 @@ export class AgentHub {
 		this.env = env;
 		this.hub = null;
 		this.saveChain = Promise.resolve();
+		this.mcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 		this.ready = ctx.blockConcurrencyWhile(() => this.load());
 	}
 
@@ -49,6 +53,62 @@ export class AgentHub {
 
 	async fetch(request) {
 		await this.ready;
+		const url = new URL(request.url);
+		const path = url.pathname.replace(/\/+$/, "") || "/";
+		if (path === "/primaryMCP" || path.startsWith("/primaryMCP/")) {
+			return mcpToWorkerResponse(await handlePrimaryMcp(await describePrimaryMcp(request, this.env, {
+				hub: this.hub,
+				store: durableMcpStore(this.ctx.storage),
+				allow: this.mcpLimit,
+			})));
+		}
 		return workerAgentResponse(this.hub, request, { env: this.env });
 	}
+}
+
+async function describePrimaryMcp(request, env, extra) {
+	const url = new URL(request.url);
+	const headers = {};
+	request.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+	let body;
+	let rawLength = 0;
+	if (request.method === "POST") {
+		const text = await request.text();
+		rawLength = text.length;
+		if (!text) body = undefined;
+		else {
+			try { body = JSON.parse(text); }
+			catch { body = undefined; }
+		}
+	}
+	return {
+		method: request.method,
+		path: url.pathname,
+		headers,
+		body,
+		rawLength,
+		origin: url.origin,
+		hub: extra.hub,
+		store: extra.store,
+		allow: extra.allow,
+		env,
+		prompts: async () => ({
+			systemPrompt: SYSTEM_PROMPT,
+			fixCodePrompt: FIX_CODE_PROMPT,
+			themePrompt: THEME_SYSTEM_PROMPT,
+			chatPromptRequired: CHAT_PROMPT_REQUIRED,
+			maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS,
+		}),
+		readFile: (name) => readAssetMcpFile(env, request, name),
+	};
+}
+
+async function readAssetMcpFile(env, request, name) {
+	if (!env.ASSETS || name.includes("/") || name.includes("..")) return null;
+	const url = new URL(request.url);
+	url.pathname = `/primaryMCP/files/${name}`;
+	url.search = "";
+	const res = await env.ASSETS.fetch(new Request(url, { method: "GET" }));
+	if (!res.ok) return null;
+	return new Uint8Array(await res.arrayBuffer());
 }

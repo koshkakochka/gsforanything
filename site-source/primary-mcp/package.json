@@ -1,0 +1,13 @@
+{
+  "name": "gsforanything-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "stdio MCP server for GS. The hosted Streamable HTTP endpoint is https://gsforanything.com/primaryMCP.",
+  "bin": {
+    "gs-agent": "./gs-agent.mjs"
+  },
+  "scripts": {
+    "start": "node gs-agent.mjs mcp"
+  }
+}

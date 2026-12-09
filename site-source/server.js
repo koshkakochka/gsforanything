@@ -17,6 +17,7 @@ import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
 import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
+import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 
 const descriptionPatchLimit = createRateLimiter();
@@ -633,6 +634,19 @@ app.get('/api/backends', (req, res) => {
 // them instead of a duplicated copy baked into main.js.
 app.get('/api/prompts', (req, res) => {
 	res.json({ systemPrompt: SYSTEM_PROMPT, fixCodePrompt: FIX_CODE_PROMPT, themePrompt: THEME_SYSTEM_PROMPT, chatPromptRequired: CHAT_PROMPT_REQUIRED, maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS });
+});
+
+// Hosted MCP (Streamable HTTP). Same tools as gs-agent.mjs mcp. The pairing
+// token stays on the MCP session in this process (the Worker stores it in the
+// AgentHub Durable Object). A scene call without a successful gs_pair is refused.
+attachPrimaryMcp(app, agentHub, {
+	prompts: () => ({
+		systemPrompt: SYSTEM_PROMPT,
+		fixCodePrompt: FIX_CODE_PROMPT,
+		themePrompt: THEME_SYSTEM_PROMPT,
+		chatPromptRequired: CHAT_PROMPT_REQUIRED,
+		maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS,
+	}),
 });
 
 // 3D model generators. The API key stays in the environment (TRIPO_API_KEY on
