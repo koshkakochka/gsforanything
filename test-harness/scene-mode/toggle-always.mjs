@@ -84,28 +84,30 @@ async function run(page, label, touch) {
 		playing: window.gsSceneMode.playing(),
 		pref: window.gsSceneMode.preference(),
 		flat: document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'),
-		hint: document.getElementById('gs-mode-hint').textContent,
+		hint: document.getElementById('gs-mode-hint'),
+		ask: /Ask for a 2D game|Ask for a 2\.5D game|Ask for a 3D game/.test(document.body.innerText),
 		stored: localStorage.getItem('gs.sceneModePreference'),
 		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
 	}));
-	ok(`${label} empty 2D is the flat page`, flat.playing === '2d' && flat.pref === '2d' && flat.flat && flat.hint === 'Ask for a 2D game' && flat.stored === '2d' && flat.checked === '2d', JSON.stringify(flat));
+	ok(`${label} empty 2D is the flat page`, flat.playing === '2d' && flat.pref === '2d' && flat.flat && !flat.hint && !flat.ask && flat.stored === '2d' && flat.checked === '2d', JSON.stringify(flat));
 	if (label === 'desktop') await page.screenshot({ path: join(shots, 'toggle-empty-2d-desktop.png') });
 	await clickMode(page, '2.5d', touch);
 	await page.waitForTimeout(300);
 	const half = await page.evaluate(() => ({
 		playing: window.gsSceneMode.playing(),
 		pref: window.gsSceneMode.preference(),
-		hint: document.getElementById('gs-mode-hint').textContent,
+		hint: document.getElementById('gs-mode-hint'),
+		ask: /Ask for a 2D game|Ask for a 2\.5D game|Ask for a 3D game/.test(document.body.innerText),
 		stage: !!scene.getObjectByName('gs-25d-root')?.visible,
 		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
 	}));
-	ok(`${label} empty 2.5D is the oblique stage`, half.playing === '2.5d' && half.pref === '2.5d' && half.hint === 'Ask for a 2.5D game' && half.stage && half.checked === '2.5d', JSON.stringify(half));
+	ok(`${label} empty 2.5D is the oblique stage`, half.playing === '2.5d' && half.pref === '2.5d' && !half.hint && !half.ask && half.stage && half.checked === '2.5d', JSON.stringify(half));
 	if (label === 'desktop') await page.screenshot({ path: join(shots, 'toggle-empty-25d-desktop.png') });
 	await clickMode(page, '3d', touch);
 	const back = await page.evaluate(() => ({
 		playing: window.gsSceneMode.playing(),
 		pref: window.gsSceneMode.preference(),
-		hint: document.getElementById('gs-mode-hint').hidden,
+		hint: !document.getElementById('gs-mode-hint'),
 		flat: document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'),
 	}));
 	ok(`${label} 3D returns to the world`, back.playing === '3d' && back.pref === '3d' && back.hint && !back.flat, JSON.stringify(back));

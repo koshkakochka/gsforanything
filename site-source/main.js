@@ -1028,10 +1028,6 @@ for (const [id, text, title] of [
 const sceneViewStatus = document.createElement('div');
 sceneViewStatus.id = 'gs-scene-view-status';
 sceneViewStatus.setAttribute('role', 'status');
-const modeHint = document.createElement('div');
-modeHint.id = 'gs-mode-hint';
-modeHint.hidden = true;
-document.body.appendChild(modeHint);
 sceneViewStatus.hidden = true;
 document.body.appendChild(sceneViewStatus);
 xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
@@ -8308,22 +8304,10 @@ function renderSceneViewToggle() {
 		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
 		b.disabled = false;
 	}
-	syncModeHint();
 }
 
 function sceneHasCode() {
 	return (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length > 0;
-}
-
-function syncModeHint() {
-	const hint = document.getElementById('gs-mode-hint');
-	if (!hint) return;
-	if (sceneHasCode() || sceneEnv.dim === '3d') {
-		hint.hidden = true;
-		return;
-	}
-	hint.hidden = false;
-	hint.textContent = sceneEnv.dim === '2d' ? 'Ask for a 2D game' : 'Ask for a 2.5D game';
 }
 
 function enterEmptyMode(id) {
@@ -8334,7 +8318,6 @@ function enterEmptyMode(id) {
 	if (sceneEnv.dim === '2.5d') gs25dApi?.presentEmpty();
 	else gs25dApi?.clearPlaceholders();
 	applyScene2dPresentation();
-	syncModeHint();
 	renderSceneViewToggle();
 }
 
@@ -8621,7 +8604,6 @@ window.gsSceneMode = {
 applyScene2dPresentation();
 if (!sceneHasCode() && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
 	if (sceneEnv.dim === '2.5d') gs25dApi?.presentEmpty();
-	syncModeHint();
 }
 
 // Canvas surfaces: a <canvas> shown on a plane in the 3D scene so 2D (p5 /
