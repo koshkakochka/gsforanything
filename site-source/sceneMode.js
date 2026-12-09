@@ -25,7 +25,7 @@ const LEAN_2D = [
 
 const LEAN_3D = [
 	[/\bvr\b|\bwebxr\b|\bheadset\b|\bquest\b/, 3],
-	[/walkthrough|first[- ]person|\bfps\b/, 3],
+	[/walk[- ]?through|first[- ]person|\bfps\b/, 3],
 	[/3d world|walk around|room-scale|explore the/, 2],
 ];
 

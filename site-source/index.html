@@ -33,6 +33,10 @@
 		   touch-action is intersected with ancestors, so `none` stays on #app and
 		   the canvas only — a none on html/body would also block chat scrolling.
 		   Mouse/desktop input is unaffected. */
+		#gs-2d-root { position: fixed; inset: 0; z-index: 2; display: none; background: #111; pointer-events: none; }
+		#gs-2d-root.gs-2d-flat { display: block; pointer-events: auto; }
+		#gs-2d-root.gs-2d-flat canvas { width: 100%; height: 100%; display: block; touch-action: none; background: #111; }
+		#gs-2d-root.gs-2d-window { display: block; position: fixed; left: 0; top: 0; width: 1280px; height: 720px; transform: translateX(-12000px); pointer-events: none; }
 		#app canvas {
 			display: block;
 			touch-action: none;
@@ -3554,9 +3558,14 @@
 			<div id="dchat-env">
 				<div id="dchat-dim">
 					<div class="dchat-section-label" style="margin-bottom:8px">2D / 3D</div>
-					<div id="dchat-dim-mode" class="dchat-seg" role="radiogroup" aria-label="Scene type">
+					<div id="dchat-dim-mode" class="dchat-seg" role="radiogroup" aria-label="Scene mode">
+						<button type="button" class="dchat-btn secondary" data-dim="auto" role="radio">Auto</button>
 						<button type="button" class="dchat-btn secondary" data-dim="2d" role="radio">2D</button>
 						<button type="button" class="dchat-btn secondary" data-dim="3d" role="radio">3D</button>
+					</div>
+					<div id="dchat-2d-view" class="dchat-seg" role="radiogroup" aria-label="2D view" hidden>
+						<button type="button" class="dchat-btn secondary" data-view="flat" role="radio">Flat page</button>
+						<button type="button" class="dchat-btn secondary" data-view="window" role="radio">In 3D</button>
 					</div>
 					<div id="dchat-dim-sub" class="dchat-seg" role="radiogroup" aria-label="Rendering library">
 						<button type="button" class="dchat-btn secondary" data-dim-lib="p5" data-for-dim="2d" role="radio">p5.js</button>

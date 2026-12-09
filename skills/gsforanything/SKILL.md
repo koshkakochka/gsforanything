@@ -106,6 +106,30 @@ scene.add(box);
 
 5. Read the scene again if you need to confirm what landed. Do not invent a second copy of an object that is already there; update it by `scene.getObjectByName`.
 
+## 2D or 3D
+
+`gs_scene` includes `sceneMode` (`2d` or `3d`) when the window has published it. Missing means 3D: keep writing THREE.js into `scene`.
+
+An explicit "2D" or "3D" in what they say wins over the Environment toggle (Auto / 2D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, or UI tool, and 3D for a VR world or walkthrough. Anything else stays 3D.
+
+In 2D, use `gs['2d']` inside `vr-exec`. It is a full-page canvas (no WebXR camera):
+
+```vr-exec
+const g = gs['2d'];
+g.ctx.fillStyle = '#1b2838';
+g.ctx.fillRect(0, 0, g.width, g.height);
+g.state.x = 80;
+g.onUpdate((dt) => {
+  if (g.input.isDown('ArrowRight')) g.state.x += 240 * dt;
+  g.ctx.fillStyle = '#1b2838';
+  g.ctx.fillRect(0, 0, g.width, g.height);
+  g.ctx.fillStyle = '#e8c547';
+  g.ctx.fillRect(g.state.x, 400, 48, 48);
+});
+```
+
+`g.input` also has `justPressed(code)`, `pointer` (`x`, `y`, `down`), `pointers`, and `gamepad` (`connected`, `axes`, `buttons`). Flat page and the in-world panel are the same canvas; do not start a second one.
+
 ## Screen UI
 
 When they ask for a HUD, panel, buttons, toast, or RPG dialogue, use `core.ui` inside `vr-exec` (the same templates are on `gs.ui`). Do not append a `position:fixed` div to `document.body` or `#overlay-root`. The overlay sits above the 3D view and stays up when the chat window is minimized.

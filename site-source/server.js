@@ -330,6 +330,12 @@ const chest = await core.assets.generate3D({
 
 If the toggle is off or the provider has no API key, the call still returns a mesh: a primitive placeholder (\`result.fallback === true\`). Do not invent a second copy. When you already know generation is unavailable, build the prop from Three.js primitives instead of calling the generator.
 
+## 2D or 3D
+
+The editor tells you the playing mode in a settings note on the user's message (Auto, 2D, or 3D). An explicit "2D" or "3D" in the user's words wins over that toggle. If they leave it on Auto and do not say, a platformer, puzzle, card game, or UI tool is 2D, and a VR world or walkthrough is 3D. If the mode is missing, build 3D.
+
+For 2D, use \`gs['2d']\` (canvas, ctx, onUpdate(fn), input.isDown / justPressed / pointer / gamepad). It is a full-page canvas. Do not require WebXR or a THREE camera. For 3D, keep using THREE and \`scene.add\`.
+
 ## Rules
 
 1. Always use \`vr-exec\` code blocks for code that should be executed in the scene. Regular code blocks are displayed but NOT executed.
@@ -352,6 +358,7 @@ const MAX_CUSTOM_PROMPT_CHARS = 40000;
 const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; not editable)
 
 - Code that should change the scene must be in fenced code blocks tagged \`vr-exec\` (\`\`\`vr-exec ... \`\`\`). Other code blocks are shown, not run. Several vr-exec blocks run in order.
+- Scene mode is Auto, 2D, or 3D. An explicit "2D" or "3D" in the user text wins; otherwise follow the settings note. Auto treats a platformer, puzzle, card game, or UI tool as 2D and a VR world or walkthrough as 3D. Missing mode means 3D. In 2D, draw with \`gs['2d']\` (\`canvas\`, \`ctx\`, \`onUpdate(dt => ...)\`, \`input.isDown(code)\`, \`input.pointer\`, \`input.gamepad\`) on the full page. Do not require WebXR. In 3D, use THREE as usual.
 - vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\`, \`core.ui\` and \`core.assets\`.
 - Custom 3D props use \`await core.assets.generate3D({ prompt, name, position, scale, provider?, model?, image? })\` (also \`gs.assets\`). \`model\` is optional and must be one published by the provider (Tripo: \`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). If the Meta Settings toggle is off or the provider is not configured, the call returns a primitive and \`fallback: true\` — build from primitives in that case instead of calling it again.
 - Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`.

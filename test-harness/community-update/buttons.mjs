@@ -20,11 +20,25 @@ const ok = (name, cond, extra = '') => {
 	console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
 };
 
+const mainSrc = readFileSync(join(repoRoot, 'site-source/main.js'), 'utf8');
+const imported = [...mainSrc.matchAll(/from '\.\/([^']+)'/g)].map((m) => m[1]);
+const syncSh = readFileSync(join(repoRoot, 'worker/sync-public.sh'), 'utf8');
+const vercel = readFileSync(join(repoRoot, 'vercel.json'), 'utf8');
+for (const rel of imported) {
+	const file = rel.split('/').pop();
+	const top = rel.includes('/') ? rel.split('/')[0] : '';
+	ok(`sync-public.sh ships ${rel}`, syncSh.includes(file) || (top && syncSh.includes(top)));
+	ok(`vercel.json ships ${rel}`, vercel.includes(`site-source/${file}`) || (top && vercel.includes(`site-source/${top}`)));
+}
+
 const sync = spawn('./sync-public.sh', { cwd: join(repoRoot, 'worker'), stdio: 'inherit' });
 const syncCode = await new Promise((resolve) => sync.on('exit', resolve));
 ok('sync-public.sh exits 0', syncCode === 0, String(syncCode));
+for (const rel of imported) {
+	if (rel.includes('/')) continue;
+	ok(`worker/public/${rel} was copied`, existsSync(join(publicDir, rel)));
+}
 ok('synced client includes sceneRevision.js', existsSync(join(publicDir, 'sceneRevision.js')));
-const vercel = readFileSync(join(repoRoot, 'vercel.json'), 'utf8');
 ok('Vercel include list has sceneRevision.js', vercel.includes('site-source/sceneRevision.js'));
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };

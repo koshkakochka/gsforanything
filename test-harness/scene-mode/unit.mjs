@@ -17,7 +17,7 @@ for (const prompt of ['a platformer like Mario', 'a puzzle', 'a UI tool', 'a car
 	const d = decideSceneMode({ prompt, preference: 'auto' });
 	ok(`auto → 2D: ${prompt}`, d.mode === '2d' && d.source === 'classifier', d.mode + ' ' + d.source);
 }
-for (const prompt of ['a VR world I can walk through', 'a museum walkthrough', 'a first person maze']) {
+for (const prompt of ['a VR world I can walk through', 'a museum walkthrough', 'a walk through of a house', 'a first person maze']) {
 	const d = decideSceneMode({ prompt, preference: 'auto' });
 	ok(`auto → 3D: ${prompt}`, d.mode === '3d' && (d.source === 'classifier' || d.source === 'prompt'), d.mode + ' ' + d.source);
 }

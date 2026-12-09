@@ -21,6 +21,8 @@ import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
 import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
 import { uploadVersionOf } from './sceneRevision.js';
+import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode } from './sceneMode.js';
+import { createScene2dRuntime } from './scene2d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
@@ -2541,6 +2543,7 @@ function refreshExportPermissionUi() {
 function snapshotSystemObjects() {
 	systemObjectIds.clear();
 	scene.traverse(obj => systemObjectIds.add(obj.uuid));
+	if (scene2dSurface?.mesh) systemObjectIds.add(scene2dSurface.mesh.uuid);
 	for (const helper of arGizmoHelpers) {
 		helper.traverse(obj => systemObjectIds.add(obj.uuid));
 	}
@@ -3047,6 +3050,7 @@ function clearUserObjects() {
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
+	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
 	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
@@ -3054,6 +3058,7 @@ function clearUserObjects() {
 	// Stop p5 sketches / drop canvas surfaces and scene-owned gamepad hooks
 	// before the meshes and _vrAnimations they live in are thrown away.
 	for (const surf of [...gsSurfaces]) {
+		if (surf.persistent) continue;
 		try { surf.dispose(); } catch (e) { console.error('surface dispose failed:', e); }
 	}
 	if (typeof gsGamepad !== 'undefined') gsGamepad._reset();
@@ -3212,6 +3217,9 @@ function buildSceneData(name) {
 	return {
 		version: 1,
 		name,
+		sceneMode: playbackSceneMode(sceneEnv.dim),
+		sceneModePreference: normalizeSceneModePreference(sceneModePreference),
+		scene2dView: normalizeScene2dView(scene2dView),
 		createdAt: new Date().toISOString(),
 		thumbnail: pendingExportThumbnail || '',
 		...environmentHdriForScene(), // { environmentHdri } when an HDRI is active (URL ones; files on upload)
@@ -3316,6 +3324,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 		...extra
 	};
 	setActiveScene(sc);
+	applyLoadedSceneMode(data);
 	const hdriApplied = applySceneEnvironmentHdri(data);
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
@@ -5122,6 +5131,12 @@ function liveUserRoots() {
 	return userContentRoots();
 }
 
+let scene2dApi = null;
+let scene2dRuntime = null;
+let scene2dSurface = null;
+let sceneModePreference = 'auto';
+let scene2dView = 'flat';
+
 function newBlockRuntime(key, code) {
 	return {
 		key, code, roots: [], anims: [], timeouts: new Set(), intervals: new Set(), rafs: new Set(),
@@ -5168,6 +5183,7 @@ function makeBlockApi(rt, hot) {
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
 		ui: gsDesktopUi.bind(rt),
 		assets: gsAssets.bind(rt),
+		'2d': scene2dApi,
 		...timers
 	};
 	return { gs, timers };
@@ -6261,6 +6277,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 // Claude API Integration (via proxy server)
 // ============================================================================
 async function sendMessage(userMessage) {
+	try { applyPromptSceneMode(typeof userMessage === 'string' ? userMessage : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 	if (isLoading) return;
 	if (!userMessage.trim() && pendingAttachments.length === 0) return;
 
@@ -7715,7 +7732,7 @@ function setSceneEnv(patch, { persist = true } = {}) {
 
 function renderSceneEnvUi() {
 	document.querySelectorAll('#dchat-dim-mode [data-dim]').forEach((btn) => {
-		const on = btn.dataset.dim === sceneEnv.dim;
+		const on = btn.dataset.dim === sceneModePreference;
 		btn.classList.toggle('active', on);
 		btn.setAttribute('aria-checked', on ? 'true' : 'false');
 	});
@@ -7726,17 +7743,33 @@ function renderSceneEnvUi() {
 		btn.classList.toggle('active', on);
 		btn.setAttribute('aria-checked', on ? 'true' : 'false');
 	});
+	const viewRow = document.getElementById('dchat-2d-view');
+	if (viewRow) viewRow.hidden = sceneEnv.dim !== '2d';
+	document.querySelectorAll('#dchat-2d-view [data-view]').forEach((btn) => {
+		const on = btn.dataset.view === scene2dView;
+		btn.classList.toggle('active', on);
+		btn.setAttribute('aria-checked', on ? 'true' : 'false');
+	});
 	const note = document.getElementById('dchat-dim-note');
-	if (note) note.textContent = SCENE_ENV_NOTES[lib] || '';
+	if (note) {
+		const playing = sceneEnv.dim === '2d' ? '2D' : '3D';
+		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[lib] || ''}`;
+		note.textContent = sceneModePreference === 'auto'
+			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game or UI tool is 2D, and a VR world or walkthrough is 3D.`
+			: how;
+	}
 }
 
 document.querySelectorAll('#dchat-dim-mode [data-dim]').forEach((btn) => {
-	btn.addEventListener('click', () => setSceneEnv({ dim: btn.dataset.dim }));
+	btn.addEventListener('click', () => setSceneModePreference(btn.dataset.dim));
 });
 document.querySelectorAll('#dchat-dim-sub [data-dim-lib]').forEach((btn) => {
 	btn.addEventListener('click', () => {
 		setSceneEnv(btn.dataset.forDim === '2d' ? { lib2d: btn.dataset.dimLib } : { lib3d: btn.dataset.dimLib });
 	});
+});
+document.querySelectorAll('#dchat-2d-view [data-view]').forEach((btn) => {
+	btn.addEventListener('click', () => setScene2dView(btn.dataset.view));
 });
 
 const DEP_STATUS_LABELS = { idle: 'Not loaded', loading: 'Loading…', loaded: 'Loaded', error: 'Failed to load' };
@@ -7788,6 +7821,106 @@ if (GS_DEPS) GS_DEPS.onChange(renderDependenciesUi);
 renderDependenciesUi();
 renderSceneEnvUi();
 if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
+
+try {
+	const savedPref = localStorage.getItem('gs.sceneModePreference');
+	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '3d') sceneModePreference = savedPref;
+	const savedView = localStorage.getItem('gs.scene2dView');
+	if (savedView === 'flat' || savedView === 'window') scene2dView = savedView;
+} catch { /* storage blocked */ }
+if (sceneModePreference === '2d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
+else sceneEnv.dim = '3d';
+
+function ensureScene2dWindow() {
+	if (scene2dSurface && scene2dSurface.mesh && scene2dSurface.mesh.geometry) return scene2dSurface;
+	scene2dSurface = gsCreateCanvasSurface({
+		canvas: scene2dRuntime.canvas,
+		context: null,
+		widthMeters: 1.8,
+		name: 'gs-2d-window',
+		addToScene: false,
+	});
+	const dir = new THREE.Vector3();
+	camera.updateMatrixWorld();
+	camera.getWorldDirection(dir);
+	const pos = camera.getWorldPosition(new THREE.Vector3()).addScaledVector(dir, 2.4);
+	scene2dSurface.mesh.position.copy(pos);
+	scene2dSurface.mesh.lookAt(camera.getWorldPosition(new THREE.Vector3()));
+	scene2dSurface.persistent = true;
+	scene2dSurface.mesh.visible = false;
+	systemObjectIds.add(scene2dSurface.mesh.uuid);
+	return scene2dSurface;
+}
+
+function applyScene2dPresentation() {
+	if (!scene2dRuntime) return;
+	scene2dRuntime.api.setMode(sceneEnv.dim === '2d' ? '2d' : '3d');
+	scene2dRuntime.api.setView(scene2dView);
+	if (sceneEnv.dim === '2d' && scene2dView === 'window') {
+		const surface = ensureScene2dWindow();
+		const parent = getWorldContentParent();
+		if (surface.mesh.parent !== parent) parent.add(surface.mesh);
+		surface.mesh.visible = true;
+	} else if (scene2dSurface) {
+		scene2dSurface.mesh.visible = false;
+	}
+	renderSceneEnvUi();
+}
+
+function setSceneModePreference(next, { persist = true } = {}) {
+	sceneModePreference = normalizeSceneModePreference(next);
+	if (sceneModePreference === '2d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
+	if (persist) {
+		try { localStorage.setItem('gs.sceneModePreference', sceneModePreference); } catch { /* storage blocked */ }
+	}
+	applyScene2dPresentation();
+}
+
+function setScene2dView(next, { persist = true } = {}) {
+	scene2dView = normalizeScene2dView(next);
+	if (persist) {
+		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
+	}
+	applyScene2dPresentation();
+}
+
+function applyLoadedSceneMode(data) {
+	const mode = playbackSceneMode(data && data.sceneMode);
+	sceneEnv.dim = mode;
+	if (data && (data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '3d')) {
+		sceneModePreference = data.sceneModePreference;
+	} else {
+		sceneModePreference = mode;
+	}
+	if (data && (data.scene2dView === 'flat' || data.scene2dView === 'window')) scene2dView = data.scene2dView;
+	try {
+		localStorage.setItem('gs.sceneModePreference', sceneModePreference);
+		localStorage.setItem('gs.scene2dView', scene2dView);
+	} catch { /* storage blocked */ }
+	applyScene2dPresentation();
+}
+
+function applyPromptSceneMode(prompt) {
+	const decision = decideSceneMode({ prompt, preference: sceneModePreference });
+	sceneEnv.dim = decision.mode;
+	applyScene2dPresentation();
+	return decision;
+}
+
+scene2dRuntime = createScene2dRuntime(document);
+scene2dApi = scene2dRuntime.api;
+window.gs2d = scene2dApi;
+scene2dRuntime.setOnFrame(() => { if (scene2dSurface) scene2dSurface.texture.needsUpdate = true; });
+window.gsSceneMode = {
+	decide: decideSceneMode,
+	preference: () => sceneModePreference,
+	playing: () => sceneEnv.dim,
+	view: () => scene2dView,
+	setPreference: (v) => setSceneModePreference(v),
+	setView: (v) => setScene2dView(v),
+	applyRecord: (data) => applyLoadedSceneMode(data),
+};
+applyScene2dPresentation();
 
 // Canvas surfaces: a <canvas> shown on a plane in the 3D scene so 2D (p5 /
 // canvas) and raw-WebGL content is visible on desktop, phone and in a
@@ -8134,6 +8267,14 @@ window.gsSessionCode = {
 
 function buildGsSettingsNote() {
 	const lines = ['[GS editor settings: chosen by the user in the editor. Follow them unless this message asks for something else. Do not mention this note.]'];
+	const playing = sceneEnv.dim === '2d' ? '2D' : '3D';
+	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. If the user explicitly says 2D or 3D, follow that. Otherwise a platformer, puzzle, card game or UI tool is 2D and a VR world or walkthrough is 3D. Missing mode means 3D.`);
+	if (sceneEnv.dim === '2d') {
+		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height, resize(w, h), onResize(fn), onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down}, pointers, gamepad). The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
+		lines.push(scene2dView === 'window'
+			? 'The same 2D canvas is also shown on a plane in the 3D world. Keep using gs[\'2d\']; do not create a second canvas.'
+			: 'The 2D scene is the full page. Do not build a THREE scene unless the user asks for 3D.');
+	}
 	const lib = currentSceneLib();
 	if (lib === 'three') {
 		lines.push('Environment: 3D, THREE.js (default). Build with THREE as usual.');
@@ -8721,6 +8862,8 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		omittedBlocks: fitted.omittedBlocks,
 		objects,
 		codeBlocks: fitted.codeBlocks,
+		sceneMode: playbackSceneMode(sceneEnv.dim),
+		scene2dView: normalizeScene2dView(scene2dView),
 		...(theme ? { theme } : {}),
 		modelGen: { ...readModelGenSettings(), providers: window.gsModelGenCatalog || [] },
 		chatTail
