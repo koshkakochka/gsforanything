@@ -16,6 +16,7 @@ import * as GSMerge from './communityMerge.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
+import { SECURITY_REVIEW_PROMPT, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
@@ -3367,6 +3368,81 @@ async function downloadVrsceneJson() {
 // links) as the one active scene: the old scene, its chat-built code and its
 // chat history are replaced, never stacked. Resolves once its code has run,
 // with the HDRI promise (a note when the scene's HDRI couldn't load).
+function showSecurityDialog({ title, intro, findings, report }) {
+	const body = document.createElement('div');
+	body.id = 'gs-security-findings';
+	const lead = document.createElement('p');
+	lead.textContent = intro || '';
+	body.appendChild(lead);
+	for (const finding of findings || []) {
+		const reason = document.createElement('p');
+		reason.textContent = finding.lines ? `${finding.reason} (lines ${finding.lines})` : finding.reason;
+		const pre = document.createElement('pre');
+		pre.textContent = finding.snippet || '';
+		body.append(reason, pre);
+	}
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (value) => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+		const handle = openGsModal({
+			id: 'gs-security-review',
+			title: title || 'Security review',
+			body,
+			closable: true,
+			closeOnBackdrop: false,
+			actions: [
+				{ id: 'gs-security-cancel', label: report ? 'Cancel' : 'OK', close: false, onClick: () => { handle.close(); finish(report ? 'cancel' : 'ok'); return false; } },
+				report ? { id: 'gs-security-report', label: 'Report', variant: 'danger', className: 'danger', close: false, onClick: () => { handle.close(); finish('report'); return false; } } : null,
+			].filter(Boolean),
+			onClose: () => finish(report ? 'cancel' : 'ok'),
+		});
+	});
+}
+
+async function reviewCommunityCode(codeBlocks, sceneId) {
+	const pre = scanSceneCode(codeBlocks);
+	if (!pre.safe) {
+		return { safe: false, findings: pre.findings, message: 'This community scene was blocked before it could run.' };
+	}
+	const code = sceneSource(codeBlocks).slice(0, 14000);
+	const ask = `GS_SECURITY_REVIEW\nReview this community scene. Reply with one JSON object only: {"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}. Do not include vr-exec.\n\n${code}`;
+	let text = '';
+	try {
+		if (selectedBackend === 'agent') {
+			if (!agentLink?.isPaired?.()) throw new Error('Pair an external agent before loading community code, or choose another model.');
+			text = await agentLink.waitForAssistant('user', ask, 45000);
+		} else if (selectedBackend === 'ollama') {
+			const data = await callOllamaDirect(SECURITY_REVIEW_PROMPT, [{ role: 'user', content: ask }], selectedOllamaModel);
+			text = data.content?.[0]?.text || '';
+		} else {
+			const response = await fetch('/api/chat', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					messages: [{ role: 'user', content: ask }],
+					backend: selectedBackend,
+					systemPrompt: SECURITY_REVIEW_PROMPT,
+				}),
+			});
+			const payload = await response.json().catch(() => ({}));
+			if (!response.ok) throw new Error(payload.error || 'The security review did not finish.');
+			text = payload.content?.[0]?.text || '';
+		}
+	} catch (err) {
+		return { safe: false, findings: [{ reason: err.message || 'Could not verify this scene. Try again.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.' };
+	}
+	const verdict = parseSecurityVerdict(text);
+	if (!verdict) {
+		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.' };
+	}
+	if (!verdict.safe) return { safe: false, findings: verdict.findings, message: 'This community scene was blocked before it could run.' };
+	return { safe: true, findings: [], sceneId };
+}
+
 async function loadSceneData(data, fallbackName, { key, source = 'file', extra = null } = {}) {
 	if (!data || !Array.isArray(data.codeBlocks)) {
 		throw new Error('Invalid scene data: missing codeBlocks');
@@ -3383,8 +3459,31 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 		...(Array.isArray(data.mergedFrom) ? { mergedFrom: data.mergedFrom } : {}),
 		...extra
 	};
+	if (source === 'community') {
+		const review = await reviewCommunityCode(data.codeBlocks, data.id || extra?.communityId);
+		if (!review.safe) {
+			const choice = await showSecurityDialog({
+				title: 'Scene blocked',
+				intro: review.message || 'This community scene was blocked before it could run.',
+				findings: review.findings,
+				report: true,
+			});
+			if (choice === 'report' && (data.id || extra?.communityId)) {
+				try {
+					await fetch(`/api/community-scenes/${encodeURIComponent(data.id || extra.communityId)}/report`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ findings: review.findings }),
+					});
+					updateStatus('Report filed. This scene is flagged for review.', 'connected');
+				} catch (err) {
+					updateStatus(`Report failed: ${err.message}`, 'error');
+				}
+			}
+			throw new Error('This community scene was blocked by a security review.');
+		}
+	}
 	setActiveScene(sc);
-	applyLoadedSceneMode(data);
 	const hdriApplied = applySceneEnvironmentHdri(data);
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
@@ -3710,8 +3809,18 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		method: updateId ? 'PUT' : 'POST',
 		headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
 		body: JSON.stringify(payload)
-	}).then(res => res.json().then(data => ({ ok: res.ok, data }))).then(async ({ ok, data }) => {
-		if (!ok || data.error) throw new Error(data.error || (updateId ? 'Update failed' : 'Upload failed'));
+	}).then(res => res.json().then(data => ({ ok: res.ok, status: res.status, data }))).then(async ({ ok, data }) => {
+		if (!ok || data.error) {
+			if (Array.isArray(data.findings) && data.findings.length) {
+				await showSecurityDialog({
+					title: 'Upload blocked',
+					intro: data.error || 'This scene was rejected by the security review.',
+					findings: data.findings,
+					report: false,
+				});
+			}
+			throw new Error(data.error || (updateId ? 'Update failed' : 'Upload failed'));
+		}
 		const sceneId = data.id || data.scene?.id || updateId;
 		rememberOwnerKey(sceneId, data.ownerKey);
 		const hdriNote = hdriFile && sceneId ? await uploadSceneHdriFile(sceneId, hdriFile.file) : '';

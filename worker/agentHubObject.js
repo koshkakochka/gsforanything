@@ -55,6 +55,15 @@ export class AgentHub {
 		await this.ready;
 		const url = new URL(request.url);
 		const path = url.pathname.replace(/\/+$/, "") || "/";
+		if (path === "/api/community-reports" && request.method.toUpperCase() === "POST") {
+			const incident = await request.json();
+			if (!incident?.id || !incident.sceneId) return new Response(JSON.stringify({ error: "Invalid report" }), { status: 400, headers: { "content-type": "application/json" } });
+			await this.ctx.storage.put(`incident:${incident.id}`, incident);
+			const index = (await this.ctx.storage.get("incident-index")) || [];
+			index.unshift(incident.id);
+			await this.ctx.storage.put("incident-index", index.slice(0, 200));
+			return new Response(JSON.stringify({ ok: true, id: incident.id }), { status: 201, headers: { "content-type": "application/json" } });
+		}
 		if (path === "/primaryMCP" || path.startsWith("/primaryMCP/")) {
 			return mcpToWorkerResponse(await handlePrimaryMcp(await describePrimaryMcp(request, this.env, {
 				hub: this.hub,

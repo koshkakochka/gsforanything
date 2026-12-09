@@ -19,6 +19,7 @@ import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
+import { reviewCommunityUpload } from '../worker/sceneReview.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -366,6 +367,10 @@ Never stretch a scene to fill the screen. Lay out from the real viewport.
 - HTML/DOM overlays: responsive CSS (\`flex\`, \`max-width: 100%\`, \`vw\` / \`dvh\`, \`aspect-ratio\`) and \`env(safe-area-inset-*)\`.
 - 3D: on resize set \`camera.aspect = width / height\`, \`camera.updateProjectionMatrix()\`, and \`renderer.setSize(width, height, false)\`. The main view already does this; do it again if your code replaces the camera or renderer size.
 
+## Community security review
+
+If the user message starts with \`GS_SECURITY_REVIEW\`, do not change the scene. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Snippets must be copied from the code. Ordinary Three.js is safe.
+
 ## Rules
 
 1. Always use \`vr-exec\` code blocks for code that should be executed in the scene. Regular code blocks are displayed but NOT executed.
@@ -398,6 +403,7 @@ const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; 
 - When the scene's own code drives the camera (third-person / follow / chase / top-down game camera), register a camera mode instead of moving the camera unconditionally: \`const cam = gsControls.registerCameraMode({ id: 'tps', label: 'Custom 3rd Person Controls', description, params?, sticks?, activate(m), update(dt, m), deactivate(m) })\`. It adds a button next to Orbit / Map / Fly / First person / Off and activates right away; the user can switch to a built-in mode and back at any time. Move the camera only in \`update\` (runs every frame after \`gs.onUpdate\`, only while the mode is active), check \`cam.active\` in your own mouse / pointer-lock listeners, release pointer lock in \`deactivate\`. \`params\` work like defineCustomScheme's (read \`cam.isDown(name)\`, \`cam.values\`); \`cam.sticks()\` → { lx, ly, rx, ry } combines on-screen joysticks (\`sticks: true\`, also takes the VR thumbsticks from locomotion), game controller sticks and VR thumbsticks: use it for move / look (the pad and headset equivalent of mouse drag). Label it "Custom 3rd Person Controls" for a third-person camera, otherwise "Custom <kind> Controls".
 - The whole scene must be visible at once. A sky / HDRI dome (inside-out sphere or GroundedSkybox) gets \`userData.gsHdriDome = true\` and must enclose every object: size it from the full scene bounds (radius × 1.5) and refit when the scene changes. \`camera.far\` must reach past everything, dome included (never a fixed small value), and fog must not hide objects. Call \`gsFitScene()\` after building or changing a scene: it fits domes, camera.far and fog to the scene bounds.
 - Never use native \`alert\` / \`confirm\` / \`prompt\` (not clickable in VR): use \`await gsAlert(msg)\`, \`await gsConfirm(msg, { okLabel, cancelLabel, danger })\` (true/false) and \`await gsPrompt(msg, defaultText)\` (text or null).
+- A user message that starts with \`GS_SECURITY_REVIEW\` is a community-scene security check. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Do not include vr-exec. Flag only clear abuse (exfiltration, eval of fetched strings, unknown-host network calls, miners, phishing redirects, credential inputs, obfuscated payloads, infinite loops, parent frames, pairing tokens). Ordinary Three.js and gs helpers are safe.
 - A user message may start with a "[GS editor settings: ...]" note. Follow it and don't mention it.`;
 
 // Returns the system prompt for a /api/chat request: the default, or the
@@ -1147,6 +1153,8 @@ app.post('/api/community-scenes', async (req, res) => {
 		if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
+		const review = await reviewCommunityUpload(process.env, sceneData.codeBlocks, requestClientIp(req));
+		if (review) return res.status(review.status).json(review.body);
 		const id = newSceneId();
 		const name = sanitizeSceneName(sceneData.name);
 		const now = new Date().toISOString();
@@ -1209,6 +1217,23 @@ app.post('/api/community-scenes', async (req, res) => {
 		console.error('Community upload error:', error);
 		res.status(500).json({ error: error.message });
 	}
+});
+
+const communityReports = [];
+app.post('/api/community-scenes/:id/report', async (req, res) => {
+	const id = req.params.id;
+	if (!SCENE_ID_RE.test(id)) return res.status(404).json({ error: 'Scene not found' });
+	const findings = req.body?.findings;
+	if (!Array.isArray(findings) || !findings.length) return res.status(400).json({ error: 'findings are required' });
+	const incident = {
+		id: `inc_${Date.now().toString(36)}`,
+		sceneId: id,
+		findings: findings.slice(0, 20),
+		reporter: requestClientIp(req),
+		createdAt: new Date().toISOString(),
+	};
+	communityReports.push(incident);
+	res.json({ ok: true, id: incident.id, reviewStatus: 'reported' });
 });
 
 app.get('/api/community-scenes', async (req, res) => {
@@ -1443,6 +1468,8 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		if (!body || !body.codeBlocks || !Array.isArray(body.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
+		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req));
+		if (review) return res.status(review.status).json(review.body);
 		const meta = await findCommunityBlob(id);
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });
 		const record = await readCommunitySceneRecord(meta);

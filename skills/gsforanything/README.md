@@ -32,6 +32,10 @@ Cursor / other clients (`mcp.json`):
 { "mcpServers": { "gsforanything": { "command": "node", "args": ["/path/to/gs-agent.mjs", "mcp"] } } }
 ```
 
+## Community scene security review
+
+Uploads are scanned on the server before they are stored. Loading a community scene scans it again with the model selected in GS (or the paired external agent) before any of that code runs. A message that starts with `GS_SECURITY_REVIEW` is that check. Answer it with `gs_security_verdict` and no `vr-exec`. A timeout or a bad reply blocks the load. The person can report the scene from the block dialog.
+
 ## 2.5D scenes
 
 A 2.5D scene uses `gs['2.5d']` (raised boxes, buttons, panels, text, tokens). The helper insets every piece by the oblique wall offset, depth times the shear plus a margin, so a side wall never covers the face or the label of the piece beside it. Leave cells tiled edge to edge. Labels stay on each piece's top face and are sized to fit. The camera frames the full sheared play area.

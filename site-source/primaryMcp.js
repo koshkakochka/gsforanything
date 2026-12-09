@@ -27,6 +27,7 @@ export const MCP_TOOLS = [
 	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list).", inputSchema: { type: "object", properties: {} } },
 	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). Pass targetSize in meters and axis (height, width, depth, or max): a person is about 1.7 tall, a chair about 0.9 tall, a car about 4.5 on its longest side. The vr-exec core.assets.generate3D call scales the GLB to that size, grounds its base, and returns dimensions. When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position, scale, targetSize, and axis are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" }, targetSize: { type: "number", description: "Meters along axis" }, axis: { type: "string", description: "height, width, depth, or max" } }, required: ["prompt"] } },
 	{ name: "gs_model_status", description: "Read a 3D generation task started with gs_generate_model. status is queued, running, success, failed, or cancelled. On success, glbUrl is a GS URL that can be loaded in the scene.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+	{ name: "gs_security_verdict", description: "Answer a GS_SECURITY_REVIEW message about community scene code. safe is true only when the code is not malicious. findings is {reason, lines, snippet} for each problem. Reply with this tool only. Do not include vr-exec.", inputSchema: { type: "object", properties: { safe: { type: "boolean" }, findings: { type: "array", items: { type: "object", properties: { reason: { type: "string" }, lines: { type: "string" }, snippet: { type: "string" } } } } }, required: ["safe"] } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -432,6 +433,11 @@ async function runTool(ctx, session, name, args) {
 		if (name === "gs_model_status") {
 			requirePair(session);
 			return toolOk(await agentCall(ctx, session, "GET", `/api/agent/sessions/${session.gsSessionId}/model-gen/${encodeURIComponent(input.id)}`));
+		}
+		if (name === "gs_security_verdict") {
+			requirePair(session);
+			const verdict = { safe: input.safe === true, findings: Array.isArray(input.findings) ? input.findings : [] };
+			return toolOk(await postMessage(ctx, session, "assistant", JSON.stringify(verdict), {}));
 		}
 		if (name === "gs_disconnect") {
 			requirePair(session);

@@ -11,6 +11,7 @@ import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
+import { reviewCommunityUpload, uploadClientIp, SERVER_SCAN_MODEL } from "./sceneReview.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -539,6 +540,7 @@ async function handleApi(request, env) {
   // declared environmentHdri.kind 'file'; stored as raw bytes under its own
   // KV key (KV values max 25 MiB; HDRI_FILE_MAX_BYTES is 20 MB).
   const sceneHdriMatch = path.match(/^\/api\/community-scenes\/([^/]+)\/hdri$/);
+  const sceneReportMatch = path.match(/^\/api\/community-scenes\/([^/]+)\/report$/);
   if (sceneHdriMatch && (method === "GET" || method === "HEAD")) {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -578,6 +580,45 @@ async function handleApi(request, env) {
     return json({ ok: true, size: body.byteLength, url: hdri.url });
   }
 
+  if (sceneReportMatch && method === "POST") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const sceneId = decodeURIComponent(sceneReportMatch[1]);
+    if (!SCENE_ID_RE.test(sceneId)) return json({ error: "Scene not found" }, 404);
+    const record = await kvGetJson(env, `cs:${sceneId}`);
+    if (!record) return json({ error: "Scene not found" }, 404);
+    const body = await readJsonBody(request);
+    if (body == null || !Array.isArray(body.findings) || !body.findings.length) {
+      return json({ error: "findings are required" }, 400);
+    }
+    const incident = {
+      id: `inc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      sceneId,
+      findings: body.findings.slice(0, 20).map((f) => ({
+        reason: String(f?.reason || "").slice(0, 400),
+        lines: String(f?.lines || "").slice(0, 40),
+        snippet: String(f?.snippet || "").slice(0, 240),
+      })),
+      reporter: uploadClientIp(request),
+      createdAt: new Date().toISOString(),
+    };
+    if (env.AGENT_HUB) {
+      const stub = env.AGENT_HUB.get(env.AGENT_HUB.idFromName("gs-agent-hub"));
+      const saved = await stub.fetch(new Request(new URL("/api/community-reports", request.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(incident),
+      }));
+      if (!saved.ok) return json({ error: "Could not verify this scene. Try again." }, 503);
+    } else {
+      await env.SCENES.put(`incident:${incident.id}`, JSON.stringify(incident));
+    }
+    record.reviewStatus = "reported";
+    record.reportedAt = incident.createdAt;
+    await env.SCENES.put(`cs:${sceneId}`, JSON.stringify(record));
+    return json({ ok: true, id: incident.id, reviewStatus: "reported" });
+  }
+
   if (path === "/api/community-scenes" && method === "POST") {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -585,6 +626,8 @@ async function handleApi(request, env) {
     if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
+    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), callLLM);
+    if (review) return json({ ...review.body, model: review.body.model || SERVER_SCAN_MODEL }, review.status);
     const id = newSceneId();
     const name = sanitizeSceneName(sceneData.name);
     const now = new Date().toISOString();
@@ -690,6 +733,8 @@ async function handleApi(request, env) {
     if (!body.codeBlocks || !Array.isArray(body.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), callLLM);
+    if (review) return json({ ...review.body, model: review.body.model || SERVER_SCAN_MODEL }, review.status);
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
     const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));

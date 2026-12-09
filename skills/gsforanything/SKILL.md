@@ -9,6 +9,8 @@ GS (https://gsforanything.com) is a WebXR app. The person is in a browser or a h
 
 Cloud models and Ollama stay available in the Model menu. This skill does not use them. Do not ask for an Anthropic, OpenAI, or xAI key.
 
+When a user message starts with `GS_SECURITY_REVIEW`, that is a community-scene security check, not a request to change the scene. Reply with `gs_security_verdict` only (`safe`, and `findings` of `{reason, lines, snippet}`). Do not include `vr-exec`. If you do not answer, GS blocks the load.
+
 The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP). Dev is `https://dev.gsforanything.com/primaryMCP`. A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. `gs_pair` still needs the code from the GS window. Downloads and a short page are on that URL.
 
 ## Install

@@ -1,0 +1,69 @@
+// Upload gate. A fast scanner always runs. When a model is configured (Workers
+// AI on gs-dev, otherwise an existing provider key), its verdict is required.
+// A model error rejects the upload. No model configured means the scanner alone
+// decides, so local tests without keys still accept ordinary scenes.
+
+import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
+import { SECURITY_REVIEW_PROMPT, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
+
+export const SERVER_SCAN_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const uploadLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8 });
+
+export function uploadClientIp(request) {
+	const headers = {};
+	request.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+	return clientIpFromHeaders(headers);
+}
+
+function hasProviderKey(env) {
+	return !!(env && (env.OPENAI_API_KEY || env.CLAUDE_API_KEY || env.XAI_API_KEY || env.AI));
+}
+
+async function askModel(env, code, callLLM) {
+	if (env.AI && typeof env.AI.run === "function") {
+		const out = await env.AI.run(SERVER_SCAN_MODEL, {
+			messages: [
+				{ role: "system", content: SECURITY_REVIEW_PROMPT },
+				{ role: "user", content: code },
+			],
+			max_tokens: 700,
+		});
+		const text = typeof out === "string" ? out : (out?.response || "");
+		if (text) return text;
+		throw new Error("Workers AI returned an empty review");
+	}
+	if (typeof callLLM === "function" && (env.OPENAI_API_KEY || env.CLAUDE_API_KEY || env.XAI_API_KEY)) {
+		const data = await callLLM(env, SECURITY_REVIEW_PROMPT, [{ role: "user", content: code }], 800, env.LLM_BACKEND || "openai-sol");
+		if (data?.error) throw new Error(data.data?.error?.message || "The review model failed");
+		const text = data?.data?.content?.[0]?.text || "";
+		if (!text) throw new Error("The review model returned nothing");
+		return text;
+	}
+	return null;
+}
+
+export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM) {
+	if (!uploadLimit(ip || "unknown")) {
+		return { status: 429, body: { error: "Too many uploads from this network. Wait a few minutes and try again.", code: "rate_limited" } };
+	}
+	const pre = scanSceneCode(codeBlocks);
+	if (!pre.safe) {
+		return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: pre.findings } };
+	}
+	const configured = !!(env?.AI || (typeof callLLM === "function" && hasProviderKey(env)));
+	if (!configured) return null;
+	let text;
+	try {
+		text = await askModel(env, sceneSource(codeBlocks).slice(0, 14000), callLLM);
+	} catch {
+		return { status: 503, body: { error: "Could not verify this scene. Try again.", code: "verify_failed" } };
+	}
+	if (text == null) return null;
+	const verdict = parseSecurityVerdict(text);
+	if (!verdict) return { status: 503, body: { error: "Could not verify this scene. Try again.", code: "verify_failed" } };
+	const grounded = groundedFindings(verdict.findings, codeBlocks);
+	if (!verdict.safe && grounded.length) {
+		return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: env.AI ? SERVER_SCAN_MODEL : (env.LLM_BACKEND || "provider") } };
+	}
+	return null;
+}
