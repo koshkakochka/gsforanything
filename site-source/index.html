@@ -3330,6 +3330,8 @@
 			box-sizing: border-box; height: 32px;
 			border-radius: 10px; background: rgba(255, 255, 255, 0.06);
 			border: 1px solid rgba(255, 255, 255, 0.14); flex-shrink: 0;
+			position: relative; z-index: 3; touch-action: manipulation;
+			pointer-events: auto;
 		}
 		body.gs-xr-presenting #gs-dock #gs-scene-view { height: 36px; }
 		body.gs-xr-presenting #gs-dock #gs-scene-view button { height: 30px; min-width: 44px; font-size: 13px; }
@@ -3350,9 +3352,11 @@
 		}
 		#gs-scene-view-status[hidden] { display: none !important; }
 		@media (pointer: coarse) {
-			#gs-scene-view { height: 44px; }
-			#gs-scene-view button { height: 38px; min-width: 44px; font-size: 12px; }
+			#gs-scene-view { height: 48px; }
+			#gs-scene-view button { height: 44px; min-width: 44px; min-height: 44px; font-size: 13px; padding: 0 10px; }
 		}
+		html.gs-phone #gs-scene-view { height: 48px; }
+		html.gs-phone #gs-scene-view button { height: 44px; min-width: 44px; min-height: 44px; font-size: 13px; }
 		/* The toggle takes ~70px of the top bar: go compact (no icons, smaller
 		   text) earlier, and only take a row of its own at the narrowest. */
 		@container gs-chat-header (max-width: 440px) {

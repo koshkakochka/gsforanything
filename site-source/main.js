@@ -998,9 +998,28 @@ for (const [id, text, title] of [
 	b.setAttribute('role', 'radio');
 	b.textContent = text;
 	b.title = title;
+	// iOS Safari often skips click unless the gesture is a pointerup on the
+	// button itself. pointerup handles the tap; the later click is ignored.
+	let armed = false;
+	b.addEventListener('pointerdown', (e) => {
+		if (e.button && e.button !== 0) return;
+		armed = true;
+		e.stopPropagation();
+	});
+	b.addEventListener('pointerup', (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (!armed || b.disabled) { armed = false; return; }
+		armed = false;
+		b.dataset.gsTap = String(Date.now());
+		chooseScenePresentation(id);
+	});
 	b.addEventListener('click', (e) => {
 		e.preventDefault();
 		e.stopPropagation();
+		const tap = Number(b.dataset.gsTap || 0);
+		if (Date.now() - tap < 700) return;
+		if (b.disabled) return;
 		chooseScenePresentation(id);
 	});
 	sceneViewToggle.appendChild(b);
@@ -6326,6 +6345,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	} else {
 		updateStatus('Connected', 'connected');
 	}
+	renderSceneViewToggle();
 }
 
 // ============================================================================
@@ -6974,8 +6994,11 @@ let modelTransformDragging = false;
 	}
 }
 
+// Set once 2.5D owns the camera. sceneEnv is declared later, so this flag is
+// what the control setup can read while the module is still starting.
+let gs25dLockCamera = false;
 function cameraControlsSuspended() {
-	return !!(renderer.xr.isPresenting || mobileXRMode || modelTransformDragging);
+	return !!(renderer.xr.isPresenting || mobileXRMode || modelTransformDragging || gs25dLockCamera);
 }
 
 const cameraControls = createCameraControls({
@@ -7929,6 +7952,179 @@ function placeScene2dPanel(surface) {
 	surface.update();
 }
 
+// 2.5D looks like a flat game. Meshes keep their depth, but the camera is
+// fixed: side-on or straight down, narrow field of view, fitted to the
+// viewport. It pans with a player on that plane only. In VR the same meshes
+// become a diorama in front of the headset instead of this flat view.
+let gs25dRig = null;
+let gs25dSavedCam = null;
+let gs25dDiorama = false;
+const _25box = new THREE.Box3();
+const _25size = new THREE.Vector3();
+const _25center = new THREE.Vector3();
+const _25point = new THREE.Vector3();
+
+function ensure25dRig() {
+	if (gs25dRig) return gs25dRig;
+	gs25dRig = new THREE.Group();
+	gs25dRig.name = 'gs-25d-rig';
+	scene.add(gs25dRig);
+	systemObjectIds.add(gs25dRig.uuid);
+	return gs25dRig;
+}
+
+function adopt25dChildren() {
+	const rig = ensure25dRig();
+	for (const child of [...scene.children]) {
+		if (child === rig || child === camera) continue;
+		if (systemObjectIds.has(child.uuid)) continue;
+		rig.attach(child);
+	}
+}
+
+function release25dRig() {
+	if (!gs25dRig) return;
+	gs25dRig.position.set(0, 0, 0);
+	gs25dRig.quaternion.identity();
+	gs25dRig.scale.set(1, 1, 1);
+	gs25dRig.updateMatrixWorld(true);
+	for (const child of [...gs25dRig.children]) scene.attach(child);
+	scene.remove(gs25dRig);
+	systemObjectIds.delete(gs25dRig.uuid);
+	gs25dRig = null;
+	gs25dDiorama = false;
+}
+
+function playBounds25d() {
+	if (!gs25dRig || !gs25dRig.children.length) return null;
+	_25box.setFromObject(gs25dRig);
+	if (_25box.isEmpty()) return null;
+	_25box.getSize(_25size);
+	_25box.getCenter(_25center);
+	if (!Number.isFinite(_25size.x)) return null;
+	return { size: _25size, center: _25center };
+}
+
+function orientation25d() {
+	const b = playBounds25d();
+	if (!b) return 'side';
+	const s = b.size;
+	if (s.y <= Math.max(s.x, s.z) * 0.45 && s.z > s.y) return 'top';
+	return 'side';
+}
+
+function followTarget25d() {
+	let found = null;
+	gs25dRig?.traverse((obj) => {
+		if (found || !obj.name) return;
+		if (/player|hero|pawn/i.test(obj.name)) found = obj;
+	});
+	return found;
+}
+
+function enter25dCamera() {
+	if (gs25dSavedCam) return;
+	gs25dSavedCam = {
+		fov: camera.fov,
+		pos: camera.position.clone(),
+		quat: camera.quaternion.clone(),
+		up: camera.up.clone(),
+	};
+	camera.fov = 18;
+	camera.updateProjectionMatrix();
+	gs25dLockCamera = true;
+	try { cameraControls.refreshEnabled(); } catch { /* controls not ready */ }
+}
+
+function leave25dCamera() {
+	if (!gs25dSavedCam && !gs25dRig) return;
+	if (gs25dSavedCam) {
+		camera.fov = gs25dSavedCam.fov;
+		camera.position.copy(gs25dSavedCam.pos);
+		camera.quaternion.copy(gs25dSavedCam.quat);
+		camera.up.copy(gs25dSavedCam.up);
+		camera.updateProjectionMatrix();
+		gs25dSavedCam = null;
+	}
+	gs25dLockCamera = false;
+	try { cameraControls.refreshEnabled(); } catch { /* controls not ready */ }
+	release25dRig();
+}
+
+function frame25dCamera() {
+	adopt25dChildren();
+	if (gs25dDiorama && gs25dRig) {
+		gs25dRig.position.set(0, 0, 0);
+		gs25dRig.quaternion.identity();
+		gs25dRig.scale.set(1, 1, 1);
+		gs25dRig.updateMatrixWorld(true);
+		gs25dDiorama = false;
+	}
+	enter25dCamera();
+	const b = playBounds25d();
+	const orient = orientation25d();
+	const center = b ? b.center.clone() : new THREE.Vector3(0, 1, -2);
+	const follow = followTarget25d();
+	if (follow) {
+		follow.getWorldPosition(_25point);
+		if (orient === 'top') { center.x = _25point.x; center.z = _25point.z; }
+		else { center.x = _25point.x; center.y = _25point.y; }
+	}
+	const size = b ? b.size : new THREE.Vector3(4, 2, 0.4);
+	const fov = THREE.MathUtils.degToRad(camera.fov || 18);
+	const aspect = Math.max(0.3, camera.aspect || 1);
+	const tan = Math.tan(fov / 2);
+	const halfW = Math.max(0.35, (orient === 'top' ? size.x : size.x) / 2);
+	const halfH = Math.max(0.35, (orient === 'top' ? size.z : size.y) / 2);
+	const dist = Math.max(halfH / tan, halfW / (tan * aspect)) * 1.12 + 0.4;
+	if (orient === 'top') {
+		camera.up.set(0, 0, -1);
+		camera.position.set(center.x, center.y + dist, center.z);
+	} else {
+		camera.up.set(0, 1, 0);
+		camera.position.set(center.x, center.y, center.z + dist);
+	}
+	camera.lookAt(center);
+	const far = dist + Math.max(size.x, size.y, size.z) * 4 + 20;
+	camera.near = Math.max(0.01, dist / 80);
+	camera.far = Math.max(camera.near + 1, far);
+	camera.updateProjectionMatrix();
+}
+
+function place25dDiorama() {
+	adopt25dChildren();
+	if (!gs25dRig || !gs25dRig.children.length) return;
+	gs25dRig.position.set(0, 0, 0);
+	gs25dRig.quaternion.identity();
+	gs25dRig.scale.set(1, 1, 1);
+	gs25dRig.updateMatrixWorld(true);
+	const b = playBounds25d();
+	if (!b) return;
+	const long = Math.max(b.size.x, b.size.y, b.size.z, 0.2);
+	const s = 1.4 / long;
+	gs25dRig.scale.setScalar(s);
+	gs25dRig.updateMatrixWorld(true);
+	const center = playBounds25d().center.clone();
+	camera.updateMatrixWorld();
+	const eye = camera.getWorldPosition(new THREE.Vector3());
+	const forward = new THREE.Vector3();
+	camera.getWorldDirection(forward);
+	forward.y = 0;
+	if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+	forward.normalize();
+	const pos = eye.clone().addScaledVector(forward, 1.8);
+	gs25dRig.position.copy(pos).sub(center);
+	gs25dDiorama = true;
+}
+
+function update25dCamera() {
+	if (renderer.xr.isPresenting) {
+		if (!gs25dDiorama) place25dDiorama();
+		return;
+	}
+	frame25dCamera();
+}
+
 function applyScene2dPresentation() {
 	if (!scene2dRuntime) return;
 	scene2dRuntime.api.setMode(sceneEnv.dim === '2d' ? '2d' : '3d');
@@ -7958,7 +8154,7 @@ function renderSceneViewToggle() {
 		const id = b.dataset.sceneView;
 		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
 		const no2d = id === '2d' && sceneEnv.dim !== '2d' && !sceneVersionCache['2d'];
-		const noHalf = id === '2.5d' && sceneEnv.dim !== '2.5d' && !sceneVersionCache['2.5d'] && !hasCode;
+		const noHalf = id === '2.5d' && sceneEnv.dim === '3d' && !sceneVersionCache['2.5d'] && !hasCode;
 		b.disabled = no2d || noHalf;
 	}
 }
@@ -8015,11 +8211,13 @@ function applyPromptSceneMode(prompt) {
 // Coming from 3D opens the flat page. An already-windowed 2D scene stays put.
 function ensureScene2dFromCode() {
 	if (!scene2dRuntime) return;
-	if (sceneEnv.dim !== '2d') {
-		sceneEnv.dim = '2d';
-		scene2dView = 'flat';
-	}
+	// Already in 2D: an onUpdate that reads gs['2d'] must not snap the view
+	// back to the flat page after the user picked the 3D panel.
+	if (sceneEnv.dim === '2d') return;
+	sceneEnv.dim = '2d';
+	scene2dView = 'flat';
 	applyScene2dPresentation();
+	renderSceneViewToggle();
 }
 
 scene2dRuntime = createScene2dRuntime(document);
@@ -8432,6 +8630,7 @@ window.gsSessionCode = {
 	async add(code) {
 		await executeVrCode(code, sessionBlockKey(executedCodeBlocks.length));
 		executedCodeBlocks.push(code);
+		renderSceneViewToggle();
 		notifyCodeEditorExternalChange();
 		renderDomSceneList();
 	},
@@ -8485,7 +8684,7 @@ function buildGsSettingsNote() {
 	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
 	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
 	if (sceneEnv.dim === '2.5d') {
-		lines.push('This scene is 2.5D. Keep gameplay on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows, and a camera that follows the play area (orthographic or a slight angle). On resize set camera.aspect and renderer.setSize(w, h, false). It must work with a mouse, touch, and VR controllers.');
+		lines.push('This scene is 2.5D. Keep gameplay on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows. Do not move the camera yourself and do not add OrbitControls: the app holds a fixed flat camera (side-on or straight down, about 18° FOV) that fills the viewport and only pans on the plane to follow an object named player. Name the player "player" if it should be followed. In VR the app places the play plane as a diorama.');
 	}
 	if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
@@ -10793,6 +10992,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 	// panel at eye level; the game state stays.
 	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window');
 	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	if (sceneEnv.dim === '2.5d') place25dDiorama();
 	requestAnimationFrame(() => {
 		if (sceneEnv.dim === '2d' && scene2dView === 'window' && scene2dSurface) placeScene2dPanel(scene2dSurface);
 	});
@@ -11466,6 +11666,7 @@ renderer.setAnimationLoop((time) => {
 		window.gsPerf._end(_gsPerfT0);
 		return;
 	}
+	if (sceneEnv.dim === '2.5d' && renderer.xr.isPresenting) update25dCamera();
 
 	// Voice-activity detection for always-on mic. Driven here (not via
 	// window.requestAnimationFrame, which is paused during immersive sessions) so
@@ -11643,8 +11844,12 @@ renderer.setAnimationLoop((time) => {
 		// Hide reticles outside XR
 		for (const r of reticles) if (r) r.visible = false;
 		if (gsXrInput.presenting) { gsXrInput.presenting = false; gsXrInput._resetHands(); }
-		// Desktop / phone camera: the active stock three.js control.
-		cameraControls.update(dt);
+		// Desktop / phone camera. 2.5D does not orbit; its flat camera is
+		// applied after scene code so a block cannot yank it into 3D.
+		if (sceneEnv.dim !== '2.5d') {
+			leave25dCamera();
+			cameraControls.update(dt);
+		}
 	}
 
 	// Game controllers (Gamepad API): poll once per frame before scene code
@@ -11663,7 +11868,8 @@ renderer.setAnimationLoop((time) => {
 	}
 	// A custom camera mode (scene code) steers the windowed camera after the
 	// scene moved its player this frame, so a follow camera doesn't lag.
-	if (!renderer.xr.isPresenting && !mobileXRMode) customCameraModes.update(dt);
+	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d') customCameraModes.update(dt);
+	if (!renderer.xr.isPresenting && sceneEnv.dim === '2.5d') update25dCamera();
 
 	// Rotated origin: pull anything scene code added to `scene` this frame into
 	// the origin root, and repaint the Environment gizmo if the view turned.

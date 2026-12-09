@@ -112,7 +112,7 @@ scene.add(box);
 
 An explicit "2D", "2.5D" or "3D" wins over the Environment toggle (Auto / 2D / 2.5D / 3D). Auto, with no explicit word, is 2D for a platformer, puzzle, card game, tic tac toe, or UI tool; 2.5D for isometric or a side-scroller with 3D graphics; and 3D for a VR world or walkthrough. Anything else stays 3D. A vr-exec block that reads `gs['2d']` is shown on the full page even if the prompt decision was 3D.
 
-2.5D keeps the rules on one plane (side view or top-down): 2D positions, input and collision. Render that plane with THREE.js meshes, lights and shadows, and a camera that follows it (orthographic or a slight angle). Update `camera.aspect` and `renderer.setSize` on resize. Mouse, touch and VR controllers must all be able to play.
+2.5D keeps the rules on one plane (side view or top-down): 2D positions, input and collision. Render with THREE.js meshes, lights and shadows so the pieces have thickness, but the picture must still look 2D. The camera is fixed and looks straight at the plane: side-on for a side-scroller, straight down for a board or top-down game. Use an orthographic camera or a perspective camera with FOV about 15–25° far enough away that the plane fills the viewport. Do not orbit or fly. Pan only on the plane to follow the player, and refit on resize (portrait included). Outside VR that flat view stays. In VR the same plane is a diorama in front of the player. Mouse, touch and VR controllers must all be able to play.
 
 In 2D, use `gs['2d']` inside `vr-exec`. It is a full-page canvas (no WebXR camera):
 
