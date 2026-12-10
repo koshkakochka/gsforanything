@@ -26,6 +26,20 @@ test('group view is chronological across bots', () => {
 	assert.equal(rows[2].botName, 'Mira');
 });
 
+test('a chatbot turn with no model uses GPT 6.1 Sol, not the scene default', async () => {
+	let seen = null;
+	const result = await handleChatbotTurn({ LLM_BACKEND: 'claude-haiku-55' }, {
+		systemPrompt: 'Be brief.',
+		messages: [{ role: 'user', content: 'Say pear.' }],
+	}, '1.2.3.4', async (_env, _system, _messages, _max, backend) => {
+		seen = backend;
+		return { data: { content: [{ text: 'Pear.' }] } };
+	});
+	assert.equal(result.status, 200);
+	assert.equal(seen, 'openai-sol');
+	assert.equal(result.body.model, 'openai-sol');
+});
+
 test('a chatbot turn uses the server model and not a secret', async () => {
 	let seen = null;
 	const result = await handleChatbotTurn({ LLM_BACKEND: 'openai-sol' }, {

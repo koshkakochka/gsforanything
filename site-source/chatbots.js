@@ -3,6 +3,7 @@
 // tab is one subtab per bot plus a Group view of every message.
 
 const COLORS = ["#f472b6", "#38bdf8", "#a3e635", "#fbbf24", "#c4b5fd", "#fb7185", "#2dd4bf", "#fdba74"];
+const CHATBOT_MODEL_DEFAULT = "openai-sol";
 const GENERATED = ["Nova", "Pip", "Lumen", "Moss", "Quinn", "Wren", "Sable", "Indy"];
 
 export function splitEmotion(raw) {
@@ -155,11 +156,11 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 
 	function selectedModel() {
 		const chosen = document.getElementById("gs-chatbots-model")?.value || "";
-		return chosen || (typeof getBackend === "function" ? getBackend() : "") || "";
+		return chosen || CHATBOT_MODEL_DEFAULT;
 	}
 
 	async function askModel(bot) {
-		const backend = selectedModel();
+		const backend = bot.pinnedModel || selectedModel();
 		const response = await fetch("/api/chatbots", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -236,6 +237,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			name,
 			color: COLORS[(seq - 1) % COLORS.length],
 			model: opts.model ? String(opts.model).slice(0, 80) : "",
+			pinnedModel: opts.model ? String(opts.model).slice(0, 80) : "",
 			systemPrompt: String(opts.systemPrompt || opts.prompt || "You are a character in this GS scene. Stay in character and answer in a few sentences.").slice(0, 4000),
 			messages: [],
 			listeners: { reply: new Set(), thinking: new Set() },
@@ -354,8 +356,8 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				if (!first && info.available) first = id;
 				modelSel.appendChild(opt);
 			}
-			const usable = [...modelSel.options].some((opt) => opt.value === saved && !opt.disabled);
-			modelSel.value = usable ? saved : (first || data.default || "");
+			const usable = (id) => [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
+			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || data.default || ""));
 		}).catch(() => {});
 		modelSel.addEventListener("change", () => {
 			try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }

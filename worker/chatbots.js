@@ -62,7 +62,7 @@ export async function handleChatbotTurn(env, body, ip, callLLM) {
 			return { status: 502, body: { error: err?.message || "The chatbot model failed." } };
 		}
 	}
-	let backend = (requested || env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
+	let backend = (requested || FALLBACK_BACKEND).toLowerCase();
 	if (backend === "agent" || backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
 	if (backend === "agent" || backend === "ollama") backend = FALLBACK_BACKEND;
 	if (typeof callLLM !== "function") {
