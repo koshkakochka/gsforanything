@@ -35,13 +35,13 @@ page.on('pageerror', (err) => pageErrors.push(String(err)));
 try {
 	await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
 	await page.waitForFunction(() => window.gsSceneMode && window.gs2d && window.gsSessionCode, { timeout: 20000 });
-	ok('mode toggle defaults to Auto', await page.evaluate(() => window.gsSceneMode.preference() === 'auto' && window.gsSceneMode.playing() === '3d'));
-	ok('top bar shows 3D and keeps 2D and 2.5D clickable', await page.evaluate(() => {
+	ok('mode toggle defaults to 2D flat page', await page.evaluate(() => window.gsSceneMode.preference() === '2d' && window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'flat' && document.getElementById('gs-2d-root').classList.contains('gs-2d-flat') && document.querySelector('#dchat-dim-mode [data-dim="2d"]').getAttribute('aria-checked') === 'true' && document.querySelector('#dchat-2d-view [data-view="flat"]').getAttribute('aria-checked') === 'true'));
+	ok('top bar shows 2D and keeps 2.5D and 3D clickable', await page.evaluate(() => {
 		const bar = document.getElementById('gs-scene-view');
 		const buttons = [...bar.querySelectorAll('button')];
-		const three = bar.querySelector('[data-scene-view="3d"]');
+		const two = bar.querySelector('[data-scene-view="2d"]');
 		const r = bar.getBoundingClientRect();
-		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && buttons.every((b) => !b.disabled) && three.getAttribute('aria-checked') === 'true';
+		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && buttons.every((b) => !b.disabled) && two.getAttribute('aria-checked') === 'true';
 	}));
 
 	await page.evaluate(() => window.gsSceneMode.setPreference('2d'));

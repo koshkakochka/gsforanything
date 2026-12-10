@@ -5369,7 +5369,7 @@ function liveUserRoots() {
 let scene2dApi = null;
 let scene2dRuntime = null;
 let scene2dSurface = null;
-let sceneModePreference = 'auto';
+let sceneModePreference = '2d';
 let scene2dView = 'flat';
 // Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
 // top-bar toggle can switch back without asking the model again.
@@ -8177,10 +8177,6 @@ document.getElementById('dchat-deps-list')?.addEventListener('change', (e) => {
 	GS_DEPS.setEnabled(input.dataset.depToggle, input.checked);
 });
 if (GS_DEPS) GS_DEPS.onChange(renderDependenciesUi);
-renderDependenciesUi();
-renderSceneEnvUi();
-if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
-
 try {
 	const savedPref = localStorage.getItem('gs.sceneModePreference');
 	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') sceneModePreference = savedPref;
@@ -8189,6 +8185,9 @@ try {
 } catch { /* storage blocked */ }
 if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 else sceneEnv.dim = '3d';
+renderDependenciesUi();
+renderSceneEnvUi();
+if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
 
 function ensureScene2dWindow() {
 	if (scene2dSurface && scene2dSurface.mesh && scene2dSurface.mesh.geometry) return scene2dSurface;
