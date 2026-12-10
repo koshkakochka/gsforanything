@@ -1,12 +1,20 @@
 # Mic (speech-to-text)
 
-Always-on voice uses the Web Speech API only. `test.mjs` installs a mock
-`SpeechRecognition` (continuous, interim results, final text sent to chat,
-`no-speech` restarts, `not-allowed` stops) and a second page with the API
-removed (the Firefox case). Nothing may request Whisper, transformers.js,
-or huggingface.co.
+Web Speech API is the primary engine. Whisper Tiny (transformers.js) is the
+fallback when `SpeechRecognition` is missing or fails with `network` /
+`service-not-allowed`.
 
-    node test.mjs
+`webspeech.mjs` mocks `SpeechRecognition` and asserts that a final phrase is
+sent, `no-speech` restarts, `not-allowed` stops, and no Whisper or Hugging
+Face request is made. A second page removes the API.
 
-`vr.mjs` is retired. A headset browser without `SpeechRecognition` disables
-the mic; that path is the second page in `test.mjs`.
+`test.mjs` is the restored Whisper suite. `common.mjs` hides
+`SpeechRecognition` so Chrome takes the fallback, then checks download
+progress, listening, transcription, VAD, and permission errors. It needs the
+fixtures from `make-fixtures.py` and a local GS server:
+
+    python3 make-fixtures.py
+    BASE=http://127.0.0.1:3694 node test.mjs
+
+`vr.mjs` is the restored Quest push-to-talk harness (IWER). It also hides
+`SpeechRecognition`, so A/X uses Whisper.

@@ -1760,7 +1760,23 @@ function micInXr() {
 }
 
 function micSteadyStatus() {
-	if (!speechSupported) return { state: 'unsupported', text: VOICE_UNSUPPORTED, hud: 'No voice' };
+	if (voiceEngine === 'unsupported') return { state: 'unsupported', text: VOICE_UNSUPPORTED, hud: 'No voice' };
+	if (voiceEngine === 'whisper') {
+		const loading = !sttModelReady && (micMode !== 'off' || sttWaiting > 0);
+		const loadText = `Loading speech model… ${sttPct}%` + (sttTotalMb() ? ` of ${sttTotalMb()} MB` : '') + ' (first time only)';
+		if (micMode === 'always') {
+			if (micListening) return { state: 'listening', text: 'Listening — speak, then pause to send', hud: 'Listening' };
+			if (loading) return { state: 'loading', text: loadText, hud: `Loading ${sttPct}%` };
+			return { state: 'starting', text: 'Starting microphone…', hud: 'Starting…' };
+		}
+		if (micMode === 'ptt') {
+			if (micListening && sttModelReady) return { state: 'listening', text: 'Listening — release to send', hud: 'Listening' };
+			if (micListening) return { state: 'loading', text: loadText + ' — keep holding, then release', hud: `Loading ${sttPct}%` };
+			return { state: 'starting', text: 'Starting microphone…', hud: 'Starting…' };
+		}
+		if (loading) return { state: 'loading', text: loadText, hud: `Loading ${sttPct}%` };
+		return { state: 'idle', text: '', hud: '' };
+	}
 	if (micMode === 'always') {
 		if (micListening) return { state: 'listening', text: 'Listening — speak, then pause to send', hud: 'Listening' };
 		return { state: 'starting', text: 'Starting voice input…', hud: 'Starting…' };
@@ -1816,6 +1832,31 @@ let voicePttText = '';
 let voicePttSend = false;
 let voiceLastSent = '';
 let voiceLastSentAt = 0;
+// Whisper fallback state. Nothing here is loaded until the fallback is chosen.
+let sttPipelinePromise = null;
+let sttModelReady = false;
+let sttRun = null;
+let sttWorker = null;
+let sttWorkerBroken = false;
+let sttFiles = {};
+let sttPct = 0;
+let sttWaiting = 0;
+let sttQueue = Promise.resolve();
+let sttBusy = false;
+let micStream = null;
+let mediaRecorder = null;
+let micReleaseTimer = null;
+let vadContext = null;
+let vadAnalyser = null;
+let vadData = null;
+let vadSpeaking = false;
+let vadSilenceMs = 0;
+let vadLastTime = 0;
+let vadNoise = null;
+let vadSpeechMs = 0;
+let vadSegStart = 0;
+let vadRaf = 0;
+const micStats = { segments: 0, rotations: 0, lastSegmentMs: 0, dropped: 0 };
 
 function speechRecognitionCtor() {
 	if (typeof window === 'undefined') return null;
@@ -1857,34 +1898,44 @@ function hookSpeechSynthesis() {
 	synth.__gsHooked = true;
 }
 
+function whisperCaptureOk() {
+	return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+}
+
 function initSpeech() {
-	const Ctor = speechRecognitionCtor();
-	speechSupported = !!Ctor;
-	voiceEngine = speechSupported ? 'web-speech' : 'unsupported';
+	const web = !!speechRecognitionCtor();
+	const whisper = whisperCaptureOk();
+	speechSupported = web || whisper;
+	voiceEngine = web ? 'web-speech' : (whisper ? 'whisper' : 'unsupported');
 	console.info('[GS] voice engine: ' + voiceEngine);
-	if (speechSupported) hookSpeechSynthesis();
+	if (web) hookSpeechSynthesis();
 	document.addEventListener('visibilitychange', onVoiceVisibility);
 	applyVoiceAvailability();
 }
 
+function voiceEngineLabel() {
+	if (voiceEngine === 'web-speech') return 'Voice input: Web Speech API (' + voiceLang() + ').';
+	if (voiceEngine === 'whisper') return 'Voice input: Whisper (in-browser fallback).';
+	return VOICE_UNSUPPORTED + '.';
+}
+
 function applyVoiceAvailability() {
-	const ok = speechSupported;
+	const ok = voiceEngine !== 'unsupported';
 	for (const btn of [document.getElementById('mic-button'), document.getElementById('desktop-mic-button')]) {
 		if (!btn) continue;
 		btn.disabled = !ok;
 		btn.title = ok ? 'Toggle always-on voice input' : VOICE_UNSUPPORTED;
 	}
 	const note = document.getElementById('gs-voice-engine');
-	if (note) {
-		note.textContent = ok
-			? 'Voice input: Web Speech API (' + voiceLang() + ').'
-			: VOICE_UNSUPPORTED + '.';
-	}
+	if (note) note.textContent = voiceEngineLabel();
 	if (!ok) setMicStatus('unsupported', VOICE_UNSUPPORTED, { hud: 'No voice' });
 }
 
 function cleanTranscript(text) {
-	const t = String(text || '').replace(/\s+/g, ' ').trim();
+	const t = String(text || '')
+		.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|<[^>]*>|[♪♫♩♬]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
 	return /[\p{L}\p{N}]/u.test(t) ? t : '';
 }
 
@@ -1951,13 +2002,18 @@ function ensureRecognition() {
 	rec.onerror = (ev) => {
 		const err = (ev && ev.error) || '';
 		if (err === 'no-speech' || err === 'aborted') return;
-		if (err === 'not-allowed' || err === 'service-not-allowed') {
+		if (err === 'not-allowed') {
 			voiceSuppressRestart = true;
 			micMode = 'off';
 			micListening = false;
 			pttHand = null;
 			updateMicButtonDOM();
 			setMicStatus('blocked', 'Microphone blocked. Allow it for this site, then press the mic button again.', { hud: 'Mic blocked' });
+			return;
+		}
+		if (err === 'service-not-allowed' || err === 'network') {
+			voiceSuppressRestart = true;
+			fallBackToWhisper(err);
 			return;
 		}
 		console.warn('[GS] speech recognition:', err || 'error');
@@ -2036,12 +2092,13 @@ function onVoiceVisibility() {
 }
 
 async function toggleMicAlwaysOn() {
-	if (!speechSupported) {
+	if (voiceEngine === 'unsupported') {
 		setMicStatus('unsupported', VOICE_UNSUPPORTED, { hud: 'No voice' });
 		return;
 	}
 	if (micMode === 'always') { stopAlwaysOn(); return; }
 	if (micMode === 'ptt') return;
+	if (voiceEngine === 'whisper') { await beginWhisperAlways(); return; }
 	voiceSuppressRestart = false;
 	voiceHidden = false;
 	voicePausedForTts = false;
@@ -2061,12 +2118,18 @@ function stopMicCapture() {
 	voiceSuppressRestart = true;
 	voicePttSend = false;
 	clearTimeout(voiceRestartTimer);
+	whisperVadStop();
 	micMode = 'off';
 	micListening = false;
 	pttHand = null;
 	voiceInterim = '';
 	voicePttText = '';
 	if (recognition) { try { recognition.stop(); } catch { /* ignore */ } }
+	if (typeof stopVad === 'function') stopVad();
+	const rec = mediaRecorder;
+	mediaRecorder = null;
+	if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch { /* ignore */ } }
+	if (typeof releaseMicStream === 'function') releaseMicStream();
 	updateMicButtonDOM();
 }
 
@@ -2076,10 +2139,11 @@ function stopAlwaysOn() {
 }
 
 async function startPTT(hand) {
-	if (!speechSupported) {
+	if (voiceEngine === 'unsupported') {
 		setMicStatus('unsupported', VOICE_UNSUPPORTED, { hud: 'No voice' });
 		return;
 	}
+	if (voiceEngine === 'whisper') { await startWhisperPTT(hand); return; }
 	if (micMode !== 'off') return;
 	micMode = 'ptt';
 	pttHand = hand;
@@ -2114,6 +2178,7 @@ function finishPushToTalk() {
 
 async function stopPTT(hand) {
 	if (micMode !== 'ptt' || hand !== pttHand) return;
+	if (voiceEngine === 'whisper') { await stopWhisperPTT(hand); return; }
 	voicePttSend = true;
 	voiceSuppressRestart = true;
 	if (recognition) {
@@ -2132,6 +2197,547 @@ function updateMicButtonDOM() {
 		btn.setAttribute('aria-pressed', String(on));
 	}
 	renderMicStatus();
+}
+
+const STT_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm';
+const STT_MODEL = 'Xenova/whisper-tiny.en';
+// Adaptive voice-activity detection: speech is energy well above a running
+// noise floor, so a fan / headset hiss neither counts as speech nor keeps a
+// segment open forever.
+const VAD_MIN_THRESHOLD = 0.008;   // never treat less than this RMS as speech
+const VAD_FLOOR_FACTOR = 2.0;      // speech threshold = floor * factor + margin
+const VAD_FLOOR_MARGIN = 0.004;
+const VAD_HOLD_RATIO = 0.7;        // once speaking, stay "speaking" down to 70% of the threshold
+const VAD_SILENCE_MS = 800;        // trailing silence that ends an utterance
+const VAD_MIN_SPEECH_MS = 200;     // shorter bursts (clicks, bumps) are dropped
+const VAD_MAX_SEGMENT_MS = 15000;  // a segment is cut and sent after this long
+const VAD_IDLE_ROTATE_MS = 5000;   // silent recording is restarted so segments stay short
+const MIC_USED_KEY = 'gs.micUsed'; // set once the mic has worked; gates the Enter VR permission ask
+const MIC_RELEASE_MS = 30000;      // keep the stream this long after push-to-talk for quick re-press
+const MIC_PROMPT_HINT_MS = 7000;   // no answer to the permission ask by then: explain where to look
+const IS_QUEST_BROWSER = /OculusBrowser|Quest/i.test(navigator.userAgent || '');
+
+function sttTotalMb() {
+	let t = 0;
+	for (const f of Object.values(sttFiles)) t += f.total || 0;
+	return t ? Math.round(t / 1048576) : 0;
+}
+
+function onSttProgress(p) {
+	if (!p || !p.file) return;
+	if (p.status === 'progress' && p.total) sttFiles[p.file] = { loaded: p.loaded || 0, total: p.total };
+	else if (p.status === 'done' && sttFiles[p.file]) sttFiles[p.file].loaded = sttFiles[p.file].total;
+	let l = 0, t = 0;
+	for (const f of Object.values(sttFiles)) { l += f.loaded; t += f.total; }
+	const pct = t ? Math.min(99, Math.floor((l / t) * 100)) : 0;
+	if (pct !== sttPct) { sttPct = pct; if (!micTransient) renderMicStatus(); }
+}
+
+// ---- Whisper (worker first, main thread fallback) ---------------------------
+const STT_WORKER_SRC = `
+let asr = null;
+self.onmessage = async (e) => {
+	const m = e.data;
+	try {
+		if (m.type === 'load') {
+			const { pipeline, env } = await import(m.cdn);
+			env.allowLocalModels = false;
+			asr = await pipeline('automatic-speech-recognition', m.model, {
+				progress_callback: (p) => { try { self.postMessage({ type: 'progress', p: { status: p.status, file: p.file, loaded: p.loaded, total: p.total } }); } catch (err) {} }
+			});
+			self.postMessage({ type: 'ready' });
+		} else if (m.type === 'run') {
+			const out = await asr(m.audio);
+			self.postMessage({ type: 'result', id: m.id, text: out && out.text ? out.text : '' });
+		}
+	} catch (err) {
+		self.postMessage({ type: 'error', id: m.id, name: err && err.name, message: String((err && err.message) || err) });
+	}
+};`;
+
+const STT_WORKER_STALL_MS = 45000;
+
+function loadSttInWorker() {
+	return new Promise((resolve, reject) => {
+		let w;
+		try {
+			const url = URL.createObjectURL(new Blob([STT_WORKER_SRC], { type: 'text/javascript' }));
+			w = new Worker(url, { type: 'module' });
+			URL.revokeObjectURL(url);
+		} catch (e) { reject(e); return; }
+		const pending = new Map();
+		let nextId = 1;
+		let ready = false;
+		// Watchdog: if the worker goes quiet while loading (no progress or ready
+		// for STT_WORKER_STALL_MS), give up on it and fall back to the main thread
+		// rather than sitting at "Loading… 99%" forever.
+		let stall = 0;
+		const armStall = () => {
+			clearTimeout(stall);
+			if (!ready) stall = setTimeout(() => fail(new Error('speech worker stalled while loading')), STT_WORKER_STALL_MS);
+		};
+		const fail = (err) => {
+			clearTimeout(stall);
+			for (const p of pending.values()) p.reject(err);
+			pending.clear();
+			if (!ready) reject(err);
+		};
+		w.onerror = (ev) => { ev.preventDefault?.(); fail(new Error(ev.message || 'speech worker failed')); };
+		w.onmessage = (ev) => {
+			const m = ev.data || {};
+			if (m.type === 'progress') { onSttProgress(m.p); armStall(); }
+			else if (m.type === 'ready') {
+				ready = true;
+				clearTimeout(stall);
+				resolve((audio) => new Promise((res, rej) => {
+					const id = nextId++;
+					pending.set(id, { resolve: res, reject: rej });
+					w.postMessage({ type: 'run', id, audio }, [audio.buffer]);
+				}));
+			} else if (m.type === 'result') {
+				const p = pending.get(m.id); pending.delete(m.id); if (p) p.resolve(m.text);
+			} else if (m.type === 'error') {
+				const err = Object.assign(new Error(m.message), { sttName: m.name });
+				if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); p.reject(err); }
+				else fail(err);
+			}
+		};
+		sttWorker = w;
+		armStall();
+		w.postMessage({ type: 'load', cdn: STT_CDN, model: STT_MODEL });
+	});
+}
+
+async function loadSttOnMainThread() {
+	const { pipeline, env } = await import(/* @vite-ignore */ STT_CDN);
+	env.allowLocalModels = false; // fetch from the HF hub, not a local path
+	const asr = await pipeline('automatic-speech-recognition', STT_MODEL, { progress_callback: onSttProgress });
+	return async (audio) => {
+		const out = await asr(audio);
+		return out && out.text ? out.text : '';
+	};
+}
+
+// Lazily download + build the Whisper pipeline (cached in the browser after the
+// first run). Returned promise is memoized; on failure it resets so we can retry.
+function loadSttPipeline() {
+	if (!sttPipelinePromise) {
+		sttFiles = {};
+		sttPct = 0;
+		renderMicStatus();
+		const viaWorker = sttWorkerBroken ? Promise.reject(new Error('worker disabled')) : loadSttInWorker();
+		sttPipelinePromise = viaWorker
+			.catch((e) => {
+				if (!sttWorkerBroken) console.warn('Speech worker unavailable, transcribing on the main thread:', e && e.message);
+				sttWorkerBroken = true;
+				if (sttWorker) { try { sttWorker.terminate(); } catch (err) { /* ignore */ } sttWorker = null; }
+				sttFiles = {};
+				return loadSttOnMainThread();
+			})
+			.then((run) => {
+				sttRun = run;
+				sttModelReady = true;
+				sttPct = 100;
+				renderMicStatus();
+				return run;
+			})
+			.catch((e) => {
+				sttPipelinePromise = null; // allow a later retry
+				e.sttModelLoad = true;
+				throw e;
+			});
+	}
+	return sttPipelinePromise;
+}
+
+// ---- microphone -----------------------------------------------------------
+async function micPermissionState() {
+	try {
+		if (!navigator.permissions || !navigator.permissions.query) return 'unknown';
+		const r = await navigator.permissions.query({ name: 'microphone' });
+		return r.state; // 'granted' | 'denied' | 'prompt'
+	} catch (e) {
+		return 'unknown';
+	}
+}
+
+function micStreamLive() {
+	return !!(micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live'));
+}
+
+async function ensureMicStream() {
+	clearTimeout(micReleaseTimer);
+	if (micStreamLive()) return micStream;
+	micStream = null;
+	// A permission ask nobody answers (or that a headset never shows) would
+	// otherwise look like a dead button: say where to look after a few seconds.
+	const hint = setTimeout(() => {
+		if (micMode === 'off' || micListening) return;
+		setMicStatus('starting', micInXr() || IS_QUEST_BROWSER
+			? 'Waiting for microphone permission. No prompt? Exit VR, press 🎤 once and allow it, then come back.'
+			: 'Waiting for microphone permission — allow it in the browser prompt.', { hud: 'Allow mic…' });
+	}, MIC_PROMPT_HINT_MS);
+	try {
+		const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		micStream = stream;
+	} finally {
+		clearTimeout(hint);
+	}
+	try { localStorage.setItem(MIC_USED_KEY, '1'); } catch (e) { /* ignore */ }
+	for (const t of micStream.getAudioTracks()) {
+		t.addEventListener('ended', () => {
+			if (micMode === 'off') return;
+			stopMicCapture();
+			setMicStatus('error', 'Microphone disconnected. Plug it back in and press 🎤 again.', { hud: 'Mic disconnected', autoHideMs: 15000 });
+		});
+	}
+	return micStream;
+}
+
+function releaseMicStream() {
+	clearTimeout(micReleaseTimer);
+	if (micStream) { for (const t of micStream.getTracks()) { try { t.stop(); } catch (e) { /* ignore */ } } }
+	micStream = null;
+}
+
+function scheduleMicRelease(ms) {
+	clearTimeout(micReleaseTimer);
+	micReleaseTimer = setTimeout(() => { if (micMode === 'off') releaseMicStream(); }, ms);
+}
+
+// Decode an encoded audio blob (webm/ogg/mp4) to a mono 16 kHz Float32Array,
+// which is what Whisper expects.
+async function decodeTo16kMono(blob) {
+	const AC = window.AudioContext || window.webkitAudioContext;
+	const buf = await blob.arrayBuffer();
+	const tmp = new AC();
+	let decoded;
+	try {
+		decoded = await tmp.decodeAudioData(buf);
+	} finally {
+		tmp.close();
+	}
+	const rate = 16000;
+	const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+	const src = offline.createBufferSource();
+	src.buffer = decoded;
+	src.connect(offline.destination);
+	src.start(0);
+	const rendered = await offline.startRendering();
+	return rendered.getChannelData(0);
+}
+
+async function transcribeBlob(blob) {
+	if (!blob || blob.size < 1200) return ''; // effectively empty
+	const run = await loadSttPipeline();
+	const audio = await decodeTo16kMono(blob);
+	if (!audio || audio.length < 1600) return ''; // < ~0.1s
+	// Copy: the worker takes ownership of the buffer it is sent.
+	return (await run(new Float32Array(audio))).trim();
+}
+
+// One MediaRecorder per utterance; each keeps its own chunks so a new one can
+// start before the old one has flushed (no gap between segments).
+function startUtterance() {
+	const rec = new MediaRecorder(micStream);
+	const chunks = [];
+	rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+	rec._gsChunks = chunks;
+	rec.start();
+	mediaRecorder = rec;
+	vadSegStart = performance.now();
+	return rec;
+}
+
+function stopRecorder(rec) {
+	return new Promise((resolve) => {
+		if (!rec || rec.state === 'inactive') { resolve(null); return; }
+		rec.onstop = () => {
+			const c = rec._gsChunks || [];
+			resolve(c.length ? new Blob(c, { type: c[0].type || 'audio/webm' }) : null);
+		};
+		try { rec.stop(); } catch (e) { resolve(null); }
+	});
+}
+
+function stopUtterance() {
+	const rec = mediaRecorder;
+	mediaRecorder = null;
+	return stopRecorder(rec);
+}
+
+// Transcriptions run one at a time, in order.
+function transcribeAndDeliver(blob, autoSend) {
+	if (!blob) return Promise.resolve();
+	sttWaiting++;
+	const job = sttQueue.then(() => deliverOne(blob, autoSend)).finally(() => { sttWaiting--; renderMicStatus(); });
+	sttQueue = job.catch(() => {});
+	return job;
+}
+
+async function deliverOne(blob, autoSend) {
+	sttBusy = true;
+	if (sttModelReady) setMicStatus('transcribing', 'Transcribing…');
+	else renderMicStatus(); // model still loading: show its progress
+	try {
+		const raw = await transcribeBlob(blob);
+		const text = cleanTranscript(raw);
+		if (!text) {
+			micStats.dropped++;
+			setMicStatus('info', raw ? 'Heard only noise — nothing sent' : 'No speech heard — nothing sent', { hud: 'Nothing heard', autoHideMs: 2500 });
+			return;
+		}
+		setInputText(text);
+		if (autoSend && !isLoading) {
+			sendActiveChatField();
+			setMicStatus('sent', `Sent: “${text.length > 60 ? text.slice(0, 57) + '…' : text}”`, { hud: 'Sent', autoHideMs: 2500 });
+		} else {
+			setMicStatus('info', 'Transcribed into the message box — press Send when the reply is done', { hud: 'Transcribed', autoHideMs: 6000 });
+		}
+	} catch (e) {
+		micError(e);
+	} finally {
+		sttBusy = false;
+	}
+}
+
+function micError(e) {
+	console.error('Speech error:', e);
+	const name = (e && (e.name || e.sttName)) || '';
+	const msg = e && e.message ? e.message : '';
+	const quest = micInXr() || IS_QUEST_BROWSER;
+	if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+		setMicStatus('blocked', quest
+			? 'Microphone blocked. On Quest: Settings › Apps › Browser › Microphone on, and allow it for this site in Browser › Settings › Site permissions. Then press 🎤 again.'
+			: 'Microphone blocked. Allow it for this site (the icon left of the address bar › Microphone), then press 🎤 again.',
+		{ hud: 'Mic blocked — see menu' });
+	} else if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+		setMicStatus('nomic', 'No microphone found. Connect one (or check your system sound input), then press 🎤 again.', { hud: 'No mic found' });
+	} else if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+		setMicStatus('error', 'The microphone is busy or failed to start (another app may be using it).', { hud: 'Mic busy' });
+	} else if (e && e.sttModelLoad) {
+		setMicStatus('error', 'Couldn’t load the speech model (needs internet the first time): ' + (msg || name || 'unknown error'), { hud: 'Speech model failed' });
+	} else {
+		setMicStatus('error', 'Speech error: ' + (msg || name || 'unknown'), { hud: 'Speech error' });
+	}
+	updateMicButtonDOM();
+}
+
+// --- Voice-activity detection (always-on mode) ---
+// IMPORTANT: this is pumped from the main XR animation loop (pumpVad), NOT from
+// window.requestAnimationFrame — the latter does not fire during an immersive
+// WebXR session, which is why always-on transcription was dead in MR.
+function startVad() {
+	const AC = window.AudioContext || window.webkitAudioContext;
+	vadContext = new AC();
+	const source = vadContext.createMediaStreamSource(micStream);
+	vadAnalyser = vadContext.createAnalyser();
+	vadAnalyser.fftSize = 1024;
+	source.connect(vadAnalyser);
+	vadData = new Float32Array(vadAnalyser.fftSize);
+	vadSpeaking = false;
+	vadSilenceMs = 0;
+	vadSpeechMs = 0;
+	vadNoise = null;
+	vadLastTime = performance.now();
+}
+
+function vadThreshold() {
+	return Math.max(VAD_MIN_THRESHOLD, (vadNoise || 0) * VAD_FLOOR_FACTOR + VAD_FLOOR_MARGIN);
+}
+
+// One VAD step. Called every frame from renderer.setAnimationLoop so it runs in
+// both the windowed view and immersive MR.
+function pumpVad() {
+	if (micMode !== 'always' || !micListening || !vadAnalyser) return;
+	vadAnalyser.getFloatTimeDomainData(vadData);
+	let sum = 0;
+	for (let i = 0; i < vadData.length; i++) sum += vadData[i] * vadData[i];
+	const rms = Math.sqrt(sum / vadData.length);
+	const now = performance.now();
+	const dt = Math.min(100, now - vadLastTime);
+	vadLastTime = now;
+	if (vadNoise == null) vadNoise = rms;
+	const thr = vadThreshold();
+	if (rms > (vadSpeaking ? thr * VAD_HOLD_RATIO : thr)) {
+		vadSpeaking = true;
+		vadSpeechMs += dt;
+		vadSilenceMs = 0;
+	} else if (vadSpeaking) {
+		vadSilenceMs += dt;
+	} else {
+		// Noise floor: falls fast, rises slowly (a steady fan becomes "silence").
+		const k = rms < vadNoise ? Math.min(1, dt / 300) : Math.min(1, dt / 3000);
+		vadNoise += (rms - vadNoise) * k;
+	}
+	if (sttBusy) return;
+	const age = now - vadSegStart;
+	if (vadSpeaking && vadSilenceMs >= VAD_SILENCE_MS) {
+		if (vadSpeechMs >= VAD_MIN_SPEECH_MS) segmentUtterance(); else rotateIdleUtterance();
+	} else if (vadSpeaking && age >= VAD_MAX_SEGMENT_MS) {
+		segmentUtterance();
+	} else if (!vadSpeaking && age >= VAD_IDLE_ROTATE_MS) {
+		rotateIdleUtterance();
+	}
+}
+
+function resetVadSegment() {
+	vadSpeaking = false;
+	vadSilenceMs = 0;
+	vadSpeechMs = 0;
+}
+
+function stopVad() {
+	if (vadContext) { try { vadContext.close(); } catch (e) { /* ignore */ } vadContext = null; }
+	vadAnalyser = null;
+	vadData = null;
+	resetVadSegment();
+}
+
+// End the current utterance, immediately begin capturing the next, and transcribe
+// the finished one in the background.
+async function segmentUtterance() {
+	micStats.segments++;
+	micStats.lastSegmentMs = Math.round(performance.now() - vadSegStart);
+	resetVadSegment();
+	const old = mediaRecorder;
+	if (micMode === 'always' && micStreamLive()) startUtterance(); else mediaRecorder = null;
+	const blob = await stopRecorder(old);
+	await transcribeAndDeliver(blob, true);
+}
+
+// Nothing (or only a blip) was said: start a fresh recording and drop the old one.
+function rotateIdleUtterance() {
+	micStats.rotations++;
+	resetVadSegment();
+	const old = mediaRecorder;
+	if (micMode === 'always' && micStreamLive()) startUtterance(); else mediaRecorder = null;
+	stopRecorder(old);
+}
+
+
+// Windowed Whisper listening uses its own animation frame. The WebGL loop
+// only pumps the meter during an immersive session (rAF is paused there).
+function whisperVadActive() {
+	return voiceEngine === 'whisper' && micMode === 'always' && micListening && vadAnalyser;
+}
+function whisperVadKick() {
+	if (vadRaf || (renderer && renderer.xr && renderer.xr.isPresenting)) return;
+	if (!whisperVadActive()) return;
+	vadRaf = requestAnimationFrame(function whisperVadStep() {
+		vadRaf = 0;
+		if (!whisperVadActive() || (renderer && renderer.xr && renderer.xr.isPresenting)) return;
+		pumpVad();
+		whisperVadKick();
+	});
+}
+function whisperVadStop() {
+	if (!vadRaf) return;
+	cancelAnimationFrame(vadRaf);
+	vadRaf = 0;
+}
+
+async function beginWhisperAlways() {
+	micMode = 'always';
+	micListening = false;
+	clearMicTransient();
+	updateMicButtonDOM();
+	try {
+		await ensureMicStream();
+		if (micMode !== 'always' || voiceEngine !== 'whisper') return;
+		clearMicTransient();
+		await loadSttPipeline();
+		if (micMode !== 'always' || voiceEngine !== 'whisper') return;
+		startVad();
+		startUtterance();
+		micListening = true;
+		whisperVadKick();
+		clearMicTransient();
+		updateMicButtonDOM();
+	} catch (e) {
+		stopMicCapture();
+		micError(e);
+	}
+}
+
+async function fallBackToWhisper(reason) {
+	if (voiceEngine === 'whisper') return;
+	if (!whisperCaptureOk()) {
+		voiceSuppressRestart = true;
+		stopMicCapture();
+		setMicStatus('error', 'Voice input failed and this browser has no microphone capture for the offline model.', { hud: 'Voice failed' });
+		return;
+	}
+	console.info('[GS] voice engine: whisper (' + reason + ')');
+	voiceEngine = 'whisper';
+	voiceSuppressRestart = true;
+	clearTimeout(voiceRestartTimer);
+	if (recognition) {
+		const rec = recognition;
+		recognition = null;
+		try { rec.onend = null; rec.onerror = null; rec.onresult = null; rec.stop(); } catch { /* ignore */ }
+	}
+	applyVoiceAvailability();
+	await beginWhisperAlways();
+}
+
+async function startWhisperPTT(hand) {
+	if (micMode !== 'off') return;
+	micMode = 'ptt';
+	pttHand = hand;
+	micListening = false;
+	clearMicTransient();
+	updateMicButtonDOM();
+	const perm = await micPermissionState();
+	if (micMode !== 'ptt' || pttHand !== hand) return;
+	if (perm === 'denied') {
+		stopMicCapture();
+		micError({ name: 'NotAllowedError', message: 'Permission denied' });
+		return;
+	}
+	if (perm === 'prompt' && !micStreamLive()) {
+		setMicStatus('starting', 'Push-to-talk needs microphone permission: allow it if asked, or press the mic button once.', { hud: 'Allow mic…' });
+	}
+	try {
+		await ensureMicStream();
+		if (micMode !== 'ptt' || pttHand !== hand) { if (micMode === 'off') scheduleMicRelease(MIC_RELEASE_MS); return; }
+		startUtterance();
+		micListening = true;
+		clearMicTransient();
+		updateMicButtonDOM();
+		loadSttPipeline().catch(() => {});
+	} catch (e) {
+		stopMicCapture();
+		micError(e);
+	}
+}
+
+async function stopWhisperPTT(hand) {
+	if (micMode !== 'ptt' || hand !== pttHand) return;
+	const wasListening = micListening;
+	micMode = 'off';
+	micListening = false;
+	pttHand = null;
+	updateMicButtonDOM();
+	const blob = await stopUtterance();
+	scheduleMicRelease(MIC_RELEASE_MS);
+	if (!wasListening) { renderMicStatus(); return; }
+	await transcribeAndDeliver(blob, true);
+}
+
+function onEnterVrClickForMic() {
+	if (voiceEngine !== 'whisper' || micInXr()) return;
+	let used = false;
+	try { used = localStorage.getItem(MIC_USED_KEY) === '1'; } catch { /* ignore */ }
+	if (!used) return;
+	micPermissionState().then((state) => {
+		if (state === 'prompt' && !micStreamLive()) {
+			navigator.mediaDevices.getUserMedia({ audio: true })
+				.then((s) => { for (const t of s.getTracks()) t.stop(); })
+				.catch(() => {});
+		}
+		if (state !== 'denied') loadSttPipeline().catch(() => {});
+	});
 }
 
 function hslToHex(h, s, l) {
@@ -9590,6 +10196,7 @@ if (uiToggleBtn) uiToggleBtn.addEventListener('click', toggleUi);
 // Speech-to-text: Web Speech API. The mic buttons stay disabled where the
 // browser has no SpeechRecognition.
 initSpeech();
+if (xrEntryButton) xrEntryButton.addEventListener('click', onEnterVrClickForMic, true);
 const micButton = document.getElementById('mic-button');
 if (micButton) micButton.addEventListener('click', toggleMicAlwaysOn);
 updateMicButtonDOM();
@@ -9601,6 +10208,12 @@ window.__gsMic = {
 		micListening,
 		lang: voiceLang(),
 		interim: voiceInterim,
+		sttModelReady,
+		sttPct,
+		worker: !!sttWorker && !sttWorkerBroken,
+		noise: vadNoise,
+		threshold: typeof vadThreshold === 'function' ? vadThreshold() : 0,
+		...micStats,
 		status: micStatusEl ? micStatusEl.textContent : '',
 	}),
 };
@@ -12196,6 +12809,9 @@ function onRenderFrame(time) {
 		return;
 	}
 	if (sceneEnv.dim === '2.5d' && renderer.xr.isPresenting) update25dCamera();
+	// Whisper's meter runs here only during an immersive session. In the
+	// window it has its own animation frame, and only while it is listening.
+	if (renderer.xr.isPresenting && voiceEngine === 'whisper' && micMode === 'always' && micListening) pumpVad();
 
 	// Camera frames -> chat preview canvas / gsPassthroughTexture (here, not rAF
 	// or requestVideoFrameCallback, which stop inside an immersive session).

@@ -329,13 +329,14 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
   that opens when the ray clicks a text field (and closes with **Done**) — used
   instead of the Quest system keyboard, which crashes the browser inside an
   immersive session. Text fields are not DOM-focused in VR for the same reason.
-- **Speech-to-text** uses the browser Web Speech API
-  (`SpeechRecognition` / `webkitSpeechRecognition`) only. Always-on (the mic
-  button) runs continuous recognition with interim results and sends each
-  final phrase to chat. Push-to-talk (A/X) starts and stops the same
-  recognizer. Browsers without the API, including Firefox and most headset
-  browsers, disable the mic controls and show “Voice input isn't supported
-  in this browser.” There is no Whisper model and no audio upload.
+- **Speech-to-text** prefers the browser Web Speech API
+  (`SpeechRecognition` / `webkitSpeechRecognition`): continuous recognition,
+  interim results, each final phrase sent to chat. If that API is missing
+  (Firefox, Quest Browser, most headsets) or it fails with `network` or
+  `service-not-allowed`, GS falls back to in-browser Whisper Tiny
+  (transformers.js, loaded only then) with MediaRecorder and a voice-activity
+  meter. Push-to-talk (A/X) uses whichever engine is active. The meter runs
+  only while Whisper is listening.
 
 ### HUD & UI management
 

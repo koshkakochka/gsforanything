@@ -53,7 +53,7 @@ Wrangler is typically authenticated on the **box**, not always on the PC.
    - `threejsAddons/`
    - **full `vendor_modules/`** — especially `vendor_modules/three/build/three.module.js` (the script fails if it is missing)
    - Add any new browser file to `sync-public.sh` **and** `vercel.json` `includeFiles`.
-   - Speech-to-text is the browser Web Speech API inside `main.js`. There is no speech worker, no transformers.js download, and no Whisper model to sync or allow in CSP.
+   - Speech-to-text prefers the Web Speech API. The Whisper fallback worker is still a blob inside `main.js` (no extra file to sync). It loads transformers.js from `cdn.jsdelivr.net` and the Whisper model from `huggingface.co` only when that fallback is chosen. Don't add a CSP that blocks those hosts or `microphone`.
 3. **Prior bug:** if `public/vendor_modules/three/build/` is missing, `/` and `/main.js` still return 200 but the import map 404s `three.module.js`, so the app never boots (blank canvas, empty Model dropdown, no welcome). Always restore `three/build` from git if the working tree deleted it, then sync again.
 4. `node gen-prompts.mjs` — regenerates `prompts.js` whenever the prompts in `server.js` change.
 5. Server API changes in `server.js` must be ported to `worker/index.js` by hand (same validation). `worker-patches/0001` is already applied there (kept for history).
