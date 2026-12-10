@@ -2715,7 +2715,28 @@
 		.gs-chatbot-who { font-size: 11px; font-weight: 700; margin-bottom: 3px; }
 		.gs-chatbot-text { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
 		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex-shrink: 0; align-items: flex-end; }
-		#gs-chatbots-target { min-height: 44px; max-width: 34%; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: #fff; }
+		#gs-chatbots-target {
+			-webkit-appearance: none;
+			appearance: none;
+			min-height: 44px;
+			max-width: 40%;
+			padding: 0 32px 0 10px;
+			border-radius: 8px;
+			border: 1px solid #6d7088;
+			background-color: #1c1e2a;
+			color: #fff;
+			color-scheme: dark;
+			font: 600 16px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath fill='%23ffffff' d='M1 1l5 5 5-5'/%3E%3C/svg%3E");
+			background-repeat: no-repeat;
+			background-position: right 10px center;
+			background-size: 12px 8px;
+		}
+		#gs-chatbots-target option,
+		#gs-chatbots-target optgroup {
+			background-color: #1c1e2a;
+			color: #fff;
+		}
 		#gs-chatbots-input { flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: vertical; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: #fff; padding: 8px 10px; font: 16px/1.35 inherit; }
 		#gs-chatbots-send { min-height: 44px; min-width: 72px; border-radius: 8px; border: 1px solid var(--dchat-accent-border, #818cf8); background: linear-gradient(135deg, #4f46e5, #6d28d9); color: #fff; font-weight: 700; }
 		#gs-chatbots-send:disabled { opacity: 0.5; }
