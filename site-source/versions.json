@@ -7,9 +7,12 @@
       "date": "2026-12-10",
       "changes": [
         "The Chatbots tab has Pair agent, the same pairing as scene chat. Use external agent for chatbots sends each bot's name, instructions, history, and new line to that agent; the reply shows in the bot's tab and in Group.",
-        "With that box off, chatbots use their own Model menu, saved separately from the scene chat model.",
+        "With that box off, chatbots use their own Model menu. It starts on GPT 6.1 Sol, and a model you already chose stays selected.",
         "Scene code can GS.chatbots.get(name), bot.send(text), bot.on('reply') and bot.on('thinking'), and bot.attach(object).",
-        "Scenes has Example: Talking robot. Type to the robot; a bubble appears over its head and its face changes with the reply. The same scene is on the dev community."
+        "Scenes has Example: Talking robot. Type to the robot; a bubble appears over its head and its face changes with the reply.",
+        "Switching from a blank 2D page to 3D no longer leaves an empty black screen in the scene.",
+        "On a phone, text fields stay large enough that iOS does not zoom the page when you tap one.",
+        "A new visit opens in 2D on the Flat page. A mode you already saved is kept."
       ]
     },
     {
