@@ -329,15 +329,13 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
   that opens when the ray clicks a text field (and closes with **Done**) — used
   instead of the Quest system keyboard, which crashes the browser inside an
   immersive session. Text fields are not DOM-focused in VR for the same reason.
-- **Speech-to-text** (cross-platform, no API key): audio is captured with
-  `getUserMedia` + `MediaRecorder` and transcribed **locally in the browser** by
-  Whisper via transformers.js (loaded on demand from a CDN, cached after first
-  use). Two modes:
-  - **Always-on** (MIC button): a voice-activity detector segments speech and
-    auto-sends each finished utterance.
-  - **Push-to-talk** (A/X button): records while held, sends on release.
-  The VAD is pumped from the XR animation loop (not `requestAnimationFrame`, which
-  pauses during immersive sessions).
+- **Speech-to-text** uses the browser Web Speech API
+  (`SpeechRecognition` / `webkitSpeechRecognition`) only. Always-on (the mic
+  button) runs continuous recognition with interim results and sends each
+  final phrase to chat. Push-to-talk (A/X) starts and stops the same
+  recognizer. Browsers without the API, including Firefox and most headset
+  browsers, disable the mic controls and show “Voice input isn't supported
+  in this browser.” There is no Whisper model and no audio upload.
 
 ### HUD & UI management
 
@@ -361,7 +359,7 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
 ## Rendering loop
 
 `renderer.setAnimationLoop` runs every frame (in both windowed and immersive
-modes) and: computes frame `dt`, pumps the mic VAD, billboards panels, updates
+modes) and: computes frame `dt`, billboards panels, updates
 reticles/hover, polls controller buttons, applies locomotion or scrolling, runs
 any user animation callbacks in `window._vrAnimations`, and renders the scene.
 
@@ -383,6 +381,5 @@ any user animation callbacks in `window._vrAnimations`, and renders the scene.
 - Panel sizes/gaps: `*_PANEL_WIDTH/HEIGHT/GAP`.
 - Movement: `MOVE_SPEED`, `TURN_SPEED`; scrolling: `SCROLL_SPEED`,
   `THUMBSTICK_DEADZONE`.
-- Speech: `STT_MODEL` (`Xenova/whisper-tiny.en`), `STT_CDN`, `VAD_RMS_THRESHOLD`,
-  `VAD_SILENCE_MS`.
+- Speech: Web Speech API, language `navigator.language`. No model constant.
 - Model: `model: 'claude-sonnet-5'` in `server.js` (`callClaudeAPI`).

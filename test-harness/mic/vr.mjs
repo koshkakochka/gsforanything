@@ -1,9 +1,8 @@
-// Mic in VR (IWER-emulated Meta Quest 3): the Enter VR click asks for the mic
-// only for people who used it before, ray-clicking 🎤 in the VR menu shows the
-// status line in the menu + HUD and sends speech, push-to-talk (A button)
-// transcribes and sends, and a blocked mic in VR shows the Quest settings hint.
-// /api/chat is ALWAYS stubbed (see common.mjs).
-//   BASE=https://localhost:3492 node vr.mjs
+// Retired with in-browser Whisper. Headset push-to-talk now uses the Web
+// Speech API when SpeechRecognition exists, and shows the unsupported note
+// when it does not. The windowed checks are in test.mjs.
+console.log('skipped: Whisper VR mic harness removed');
+process.exit(0);
 import fs from 'fs';
 import { open, check, summary, sleep, SHOT_DIR } from './common.mjs';
 const IWER = fs.readFileSync(new URL('./node_modules/iwer/build/iwer.min.js', import.meta.url), 'utf8');

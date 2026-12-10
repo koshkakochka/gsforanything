@@ -1,147 +1,165 @@
-// Mic suite (desktop): visible status, permission states, model download
-// progress, adaptive VAD, 15 s cap, filler filtering. /api/chat is stubbed.
-//   npm i && python3 make-fixtures.py && BASE=https://localhost:3488 node test.mjs
-import fs from 'fs';
-import { open, check, summary, sleep, SHOT_DIR } from './common.mjs';
-const shot = (p, n) => p.screenshot({ path: `${SHOT_DIR}/${n}.png` });
-const clickMic = (p) => p.click('#desktop-mic-button');
-const statesSeen = async (s, until) => s;
+// Web Speech always-on mic. A mock SpeechRecognition stands in for Chrome/Safari.
+// A second page deletes the API and must disable the controls (Firefox).
+// No Whisper, no transformers.js, no audio upload.
+import { spawn } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
-// ---- 1. fresh profile, speech: permission → model download % → listening → sent
-{
-	const { b, p, errors, chats, mic, until } = await open({ wav: 'speech.wav', fresh: true });
-	const before = await mic();
-	check('Status line hidden before using the mic', before.statusHidden && before.statusText === '');
-	check('Old top-right #status badge stays hidden', before.oldStatusHidden);
-	check('Mic button aria-pressed=false initially', before.ariaPressed === 'false');
-	// Unit: filler filter
-	const clean = await p.evaluate(() => ['[Music]', ' [BLANK_AUDIO] ', '(beeping)', '*coughs*', '♪ ♪', '[BEEP] [Music]', '', '  ', 'Add a red cube.', '[Music] make it blue', '(upbeat music) Hello there'].map((t) => window.__gsMic.cleanTranscript(t)));
-	check('cleanTranscript drops [Music]/[BLANK_AUDIO]/(beeping)/*coughs*/♪/empty', clean.slice(0, 8).every((t) => t === ''), clean);
-	check('cleanTranscript keeps real words and strips tags around them', clean[8] === 'Add a red cube.' && clean[9] === 'make it blue' && clean[10] === 'Hello there', clean.slice(8));
-	await clickMic(p);
-	const loading = await until((s) => s.statusState === 'loading' && /Loading speech model… \d+%/.test(s.statusText), 30000, 100);
-	check('Shows "Loading speech model… N%" while Whisper downloads', loading.statusState === 'loading', loading.statusText);
-	check('Button is pending (amber), not "listening", while the model loads', /mic-pending/.test(loading.btnClass) && !/listening/.test(loading.btnClass), loading.btnClass);
-	check('aria-pressed=true once toggled on', loading.ariaPressed === 'true');
-	check('Status line sits under the mic button', loading.statusRect[1] >= loading.btnRect[1] + loading.btnRect[3] - 2 && loading.statusRect[2] > 100, { s: loading.statusRect, b: loading.btnRect });
-	await shot(p, 'desktop-1-loading');
-	const pcts = new Set();
-	const listening = await until((s) => { const m = /(\d+)%/.exec(s.statusText); if (m) pcts.add(+m[1]); return s.micListening; }, 120000, 150);
-	check('Download percentage advances', pcts.size >= 2, [...pcts]);
-	check('Listening only after the model is ready', listening.micListening && listening.sttModelReady, listening);
-	check('Status says Listening', /Listening/.test(listening.statusText) && listening.statusState === 'listening', listening.statusText);
-	check('Button turns red/pulsing (listening) when live', /listening/.test(listening.btnClass) && !/mic-pending/.test(listening.btnClass));
-	check('Whisper runs in a Web Worker', listening.worker === true, listening);
-	await shot(p, 'desktop-2-listening');
-	// The fixture loops and listening can start mid-phrase, so the first segment
-	// may be a tail ("…to the tree"); wait for a full pass of the phrase.
-	const sent = await until(() => chats.some((c) => /red cube/i.test(c)), 40000);
-	check('Spoken request is transcribed and auto-sent', chats.some((c) => /red cube/i.test(c)), chats.map((c) => c.slice(-80)));
-	const sentState = await until((s) => s.statusState === 'sent', 3000, 100);
-	check('Status confirms what was sent', /^Sent: “/.test(sentState.statusText), sentState.statusText);
-	await shot(p, 'desktop-3-sent');
-	await clickMic(p);
-	await sleep(500);
-	const off = await mic();
-	check('Second click turns it off (not listening, aria-pressed=false)', !off.micListening && off.micMode === 'off' && off.ariaPressed === 'false' && !/listening|mic-pending/.test(off.btnClass), off);
-	check('Microphone released (no live tracks) after turning off', off.liveTracks === 0, off.liveTracks);
-	check('Status shows "Mic off" then hides', /Mic off/.test(off.statusText));
-	const hidden = await until((s) => s.statusHidden, 4000);
-	check('"Mic off" auto-hides', hidden.statusHidden);
-	check('No console errors (speech flow)', errors.length === 0, errors);
-	fs.writeFileSync(`${SHOT_DIR}/desktop-sent.json`, JSON.stringify(chats, null, 1));
-	await b.close();
+const require = createRequire('/tmp/node_modules/playwright/package.json');
+const { chromium } = require('playwright');
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const port = 3691;
+const base = `http://127.0.0.1:${port}/`;
+
+const MOCK = `(() => {
+  window.__mockRecs = [];
+  class MockSpeechRecognition {
+    constructor() {
+      this.continuous = false;
+      this.interimResults = false;
+      this.lang = '';
+      this.onstart = null;
+      this.onresult = null;
+      this.onerror = null;
+      this.onend = null;
+      this.starts = 0;
+      this.stops = 0;
+      window.__mockRecs.push(this);
+    }
+    start() {
+      if (this._on) { const e = new Error('already'); e.name = 'InvalidStateError'; throw e; }
+      this._on = true;
+      this.starts++;
+      queueMicrotask(() => { if (this.onstart) this.onstart(); });
+    }
+    stop() {
+      this.stops++;
+      this._on = false;
+      queueMicrotask(() => { if (this.onend) this.onend(); });
+    }
+    emit(text, isFinal) {
+      const row = [{ transcript: text }];
+      row.isFinal = isFinal;
+      if (this.onresult) this.onresult({ resultIndex: 0, results: [row] });
+    }
+    fail(error) {
+      if (this.onerror) this.onerror({ error });
+      this.stop();
+    }
+  }
+  window.SpeechRecognition = MockSpeechRecognition;
+  window.webkitSpeechRecognition = MockSpeechRecognition;
+})();`;
+
+const STRIP = `(() => {
+  Object.defineProperty(window, 'SpeechRecognition', { configurable: true, writable: true, value: undefined });
+  Object.defineProperty(window, 'webkitSpeechRecognition', { configurable: true, writable: true, value: undefined });
+})();`;
+
+let fails = 0, n = 0;
+const ok = (name, cond, extra = '') => { n++; if (!cond) fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`); };
+
+const sim = spawn(process.execPath, [join(repoRoot, 'test-harness/community-grid/vercel-sim.mjs')], {
+  cwd: repoRoot, env: { ...process.env, SIM_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'],
+});
+let simLog = '';
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(simLog)), 30000);
+  const on = (b) => { simLog += b; if (simLog.includes(`vercel-sim on ${port}`)) { clearTimeout(timer); resolve(); } };
+  sim.stdout.on('data', on); sim.stderr.on('data', on);
+});
+
+const browser = await chromium.launch({
+  executablePath: '/usr/local/bin/google-chrome',
+  headless: true,
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+});
+
+async function boot(init) {
+  const context = await browser.newContext();
+  if (init) await context.addInitScript(init);
+  const page = await context.newPage();
+  const chats = [];
+  const banned = [];
+  page.on('request', (req) => {
+    const url = req.url();
+    if (url.includes('/api/chat') && req.method() === 'POST') chats.push(req.postData() || '');
+    if (/whisper|huggingface|transformers@3/i.test(url)) banned.push(url);
+  });
+  await page.route('**/api/chat', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ content: [{ text: 'ok' }] }),
+  }));
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForFunction(() => window.__gsMic && window.gsPerf, null, { timeout: 20000 });
+  return { context, page, chats, banned };
 }
 
-// ---- 2. speech over continuous noise louder than the old fixed threshold
-{
-	const { b, p, errors, chats, mic, until } = await open({ wav: 'speech-noisy.wav' });
-	await clickMic(p);
-	const l = await until((s) => s.micListening, 60000);
-	check('Noisy room: listening (cached model)', l.micListening);
-	await until(() => chats.length > 0, 40000);
-	const s = await mic();
-	check('Noisy room: speech still segmented and sent', chats.some((c) => /cube|tree/i.test(c)), chats);
-	check('Adaptive threshold tracks the measured noise floor', s.noise > 0.0005 && s.threshold >= s.noise * 1.9, { noise: s.noise, threshold: s.threshold });
-	check('No console errors (noisy)', errors.length === 0, errors);
-	await b.close();
-}
+try {
+  const web = await boot(MOCK);
+  const engine = await web.page.evaluate(() => window.gsPerf.state().voice);
+  ok('engine is web-speech and logged on gsPerf', engine === 'web-speech', engine);
+  await web.page.evaluate(() => document.getElementById('desktop-mic-button').click());
+  await web.page.waitForFunction(() => window.__gsMic.state().micListening, null, { timeout: 3000 });
+  const live = await web.page.evaluate(() => {
+    const rec = window.__mockRecs[0];
+    return {
+      continuous: rec.continuous,
+      interim: rec.interimResults,
+      lang: rec.lang,
+      mode: window.__gsMic.state().micMode,
+      listeningClass: document.getElementById('desktop-mic-button').classList.contains('listening'),
+    };
+  });
+  ok('always-on is continuous with interim results', live.continuous && live.interim && live.mode === 'always' && live.listeningClass, JSON.stringify(live));
+  ok('language follows navigator.language', live.lang === (await web.page.evaluate(() => navigator.language || 'en-US')));
+	await web.page.screenshot({ path: '/opt/cursor/artifacts/voice-listening-desktop.png' });
+	await web.page.setViewportSize({ width: 390, height: 844 });
+	await web.page.evaluate(() => document.documentElement.classList.add('gs-phone'));
+	await web.page.screenshot({ path: '/opt/cursor/artifacts/voice-listening-phone.png' });
+	await web.page.setViewportSize({ width: 1280, height: 800 });
+  await web.page.evaluate(() => window.__mockRecs[0].emit('hello there', false));
+  const interim = await web.page.evaluate(() => window.__gsMic.state());
+  ok('interim text is shown and not sent', /Hearing/.test(interim.status) && interim.interim === 'hello there' && true);
+  ok('interim did not post to chat', web.chats.length === 0, String(web.chats.length));
+	await web.page.evaluate(() => window.__mockRecs[0].emit('add a red cube', true));
+	await web.page.waitForTimeout(300);
+	const posted = await web.page.evaluate(() => document.getElementById('desktop-chat-messages')?.innerText || '');
+	ok('final transcript is sent to chat', /add a red cube/i.test(posted) || web.chats.some((c) => /add a red cube/i.test(c)), posted.slice(0, 180));
+  const startsBefore = await web.page.evaluate(() => window.__mockRecs[0].starts);
+  await web.page.evaluate(() => window.__mockRecs[0].fail('no-speech'));
+  await web.page.waitForFunction((n0) => window.__mockRecs[0].starts > n0, startsBefore, { timeout: 3000 });
+  const afterNoSpeech = await web.page.evaluate(() => window.__gsMic.state());
+  ok('no-speech restarts and stays in always-on', afterNoSpeech.micMode === 'always' && afterNoSpeech.micListening, JSON.stringify(afterNoSpeech));
+  await web.page.evaluate(() => window.__mockRecs[0].fail('not-allowed'));
+  await web.page.waitForTimeout(400);
+  const blocked = await web.page.evaluate(() => ({ ...window.__gsMic.state(), starts: window.__mockRecs[0].starts }));
+  ok('not-allowed stops cleanly', blocked.micMode === 'off' && !blocked.micListening && /blocked/i.test(blocked.status), JSON.stringify(blocked));
+  await web.page.waitForTimeout(800);
+  const startsAfter = await web.page.evaluate(() => window.__mockRecs[0].starts);
+  ok('not-allowed does not restart', startsAfter === blocked.starts, `${startsAfter} vs ${blocked.starts}`);
+  ok('no Whisper or model download', web.banned.length === 0, web.banned.join(' '));
+  await web.context.close();
 
-// ---- 3. noise only: nothing is sent, recording keeps rotating (short segments)
-{
-	const { b, p, errors, chats, mic, until } = await open({ wav: 'noise.wav' });
-	await clickMic(p);
-	await until((s) => s.micListening, 60000);
-	await sleep(16000);
-	const s = await mic();
-	check('Noise only: nothing sent to chat', chats.length === 0, chats);
-	check('Noise only: still listening', s.micListening && s.statusState !== 'error', s.statusText);
-	check('Noise only: idle recording is rotated (no ever-growing segment)', s.rotations >= 2 && s.recStarts >= 3, { rotations: s.rotations, starts: s.recStarts, segments: s.segments });
-	check('No console errors (noise)', errors.length === 0, errors);
-	await b.close();
+  const fox = await boot(STRIP);
+  const unsupported = await fox.page.evaluate(() => ({
+    voice: window.gsPerf.state().voice,
+    disabled: document.getElementById('desktop-mic-button').disabled,
+    title: document.getElementById('desktop-mic-button').title,
+    status: document.getElementById('gs-mic-status').textContent,
+    tech: document.getElementById('gs-voice-engine').textContent,
+  }));
+  ok('missing API disables the mic', unsupported.voice === 'unsupported' && unsupported.disabled, JSON.stringify(unsupported));
+  ok('unsupported note is shown', unsupported.status === "Voice input isn't supported in this browser" && unsupported.tech.includes("isn't supported"), unsupported.status);
+  await fox.page.screenshot({ path: '/opt/cursor/artifacts/voice-unsupported-desktop.png' });
+  await fox.page.setViewportSize({ width: 390, height: 844 });
+  await fox.page.evaluate(() => document.documentElement.classList.add('gs-phone'));
+  await fox.page.screenshot({ path: '/opt/cursor/artifacts/voice-unsupported-phone.png' });
+  ok('unsupported page made no Whisper requests', fox.banned.length === 0, fox.banned.join(' '));
+  await fox.context.close();
+} finally {
+  await browser.close();
+  sim.kill();
 }
-
-// ---- 4. periodic 1 kHz beeps: fillers like [BEEP]/[Music] are not sent
-{
-	const { b, p, errors, chats, mic, until } = await open({ wav: 'beep.wav' });
-	await clickMic(p);
-	await until((s) => s.micListening, 60000);
-	await sleep(14000);
-	const s = await mic();
-	check('Beep tone: no bracketed filler sent', chats.every((c) => !/^\s*[\[(*♪]/.test(c)), chats);
-	check('Beep tone: segments transcribed or dropped, not stuck', s.segments + s.rotations + s.dropped >= 1, s);
-	console.log('   beep stats', JSON.stringify({ segments: s.segments, rotations: s.rotations, dropped: s.dropped, chats }));
-	check('No console errors (beep)', errors.length === 0, errors);
-	await b.close();
-}
-
-// ---- 5. continuous sound with no pause: cut at ~15 s
-{
-	const { b, p, errors, mic, until } = await open({ wav: 'continuous.wav' });
-	await clickMic(p);
-	await until((s) => s.micListening, 60000);
-	const s = await until((x) => x.segments >= 1, 24000, 250);
-	check('Continuous speech-level sound is cut into a segment within ~15 s', s.segments >= 1 && s.lastSegmentMs >= 14000 && s.lastSegmentMs <= 16500, { segments: s.segments, lastSegmentMs: s.lastSegmentMs });
-	check('No console errors (continuous)', errors.length === 0, errors);
-	await b.close();
-}
-
-// ---- 6. permission denied: visible "blocked" message
-{
-	const { b, p, chats, mic, until } = await open({ grant: false });
-	await clickMic(p);
-	const s = await until((x) => x.statusState === 'blocked', 8000);
-	check('Denied: "Microphone blocked" shown under the button', !s.statusHidden && /Microphone blocked/.test(s.statusText) && /address bar/.test(s.statusText), s.statusText);
-	check('Denied: button back to off (not red, aria-pressed=false)', !/listening|mic-pending/.test(s.btnClass) && s.ariaPressed === 'false', s);
-	check('Denied: getUserMedia failed with NotAllowedError', s.gumErr.includes('NotAllowedError'), s.gumErr);
-	await shot(p, 'desktop-4-blocked');
-	// Quest wording when the UA is the Quest Browser is covered in vr.mjs.
-	check('Denied: nothing sent', chats.length === 0);
-	await b.close();
-}
-
-// ---- 7. no microphone
-{
-	const { b, p, mic, until } = await open({ before: (pg) => pg.evaluateOnNewDocument(() => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Requested device not found', 'NotFoundError'); }; }) });
-	await clickMic(p);
-	const s = await until((x) => x.statusState === 'nomic', 8000);
-	check('No mic: "No microphone found" shown', /No microphone found/.test(s.statusText), s.statusText);
-	await shot(p, 'desktop-5-nomic');
-	await b.close();
-}
-
-// ---- 8. phone layout: status visible without opening the "+" tools
-{
-	const { b, p, mic, until } = await open({ grant: false, viewport: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } });
-	await p.evaluate(() => document.getElementById('desktop-chat-more')?.click());
-	await sleep(300);
-	await p.evaluate(() => document.getElementById('desktop-mic-button').click());
-	await sleep(400);
-	await p.evaluate(() => document.getElementById('desktop-chat-more')?.click()); // close the tools again
-	const s = await until((x) => x.statusState === 'blocked', 8000);
-	const vis = await p.evaluate(() => { const r = document.getElementById('gs-mic-status').getBoundingClientRect(); return r.width > 100 && r.height > 10 && r.bottom <= innerHeight && r.top >= 0; });
-	check('Phone: blocked message visible with the tools row closed', vis && /Microphone blocked/.test(s.statusText), s.statusRect);
-	await shot(p, 'phone-1-blocked');
-	await b.close();
-}
-summary('mic (desktop)');
+console.log(`\n${n - fails}/${n} passed`);
+process.exit(fails ? 1 : 0);
