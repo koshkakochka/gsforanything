@@ -63,6 +63,7 @@
 			transform: translateX(-12000px);
 		}
 		#gs-2d-root.gs-2d-board canvas { width: 100%; height: 100%; display: block; }
+		#app canvas.gs-webgl-parked { visibility: hidden !important; }
 		#app canvas {
 			display: block;
 			touch-action: none;
@@ -701,21 +702,25 @@
 		#desktop-chat-tabs {
 			display: none;
 			position: absolute;
+			/* Cover everything under the header, including the rounded
+			   bottom of the window. A theme may set --dchat-tabs-bg to a
+			   translucent color; this list stays solid so the panel behind
+			   it cannot show through. No backdrop-filter (that heats phones). */
 			top: var(--gs-header-h, 56px);
-			left: 8px;
-			right: 8px;
-			bottom: 8px;
-			z-index: 40;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			z-index: 80;
 			flex-direction: column;
 			flex-wrap: nowrap;
 			align-items: stretch;
 			gap: 6px;
 			padding: 8px;
 			box-sizing: border-box;
-			background: var(--dchat-tabs-bg, rgba(22, 22, 32, 0.98));
-			border: 1px solid var(--dchat-control-border, #70738c);
-			border-radius: 12px;
-			box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+			background-color: #161620;
+			border: none;
+			border-radius: 0 0 var(--dchat-radius, 18px) var(--dchat-radius, 18px);
+			box-shadow: none;
 			overflow-x: hidden;
 			overflow-y: auto;
 			-webkit-overflow-scrolling: touch;
@@ -728,10 +733,12 @@
 			border-radius: 8px;
 		}
 		#desktop-chat.gs-tab-menu-open #desktop-chat-tabs { display: flex; }
+		/* The open list is the only thing under the header. */
+		#desktop-chat.gs-tab-menu-open > .dchat-panel { visibility: hidden; }
 
 		.dchat-tab {
 			border: 1px solid var(--dchat-control-border, #70738c);
-			background: #3a3c4e;
+			background-color: #3a3c4e;
 			color: var(--dchat-tab-color);
 			font-size: 14px;
 			font-weight: 600;
@@ -751,11 +758,11 @@
 			transition: background 0.15s, color 0.15s;
 		}
 
-		.dchat-tab:hover { background: #4e5168; color: #fff; }
+		.dchat-tab:hover { background-color: #4e5168; color: #fff; }
 
 		.dchat-tab.active {
-			background: var(--dchat-tab-active-bg);
-			color: var(--dchat-tab-active-color);
+			background-color: #4f46e5;
+			color: #fff;
 			/* Selected state reads by outline as well as fill. */
 			border-color: var(--dchat-selected-border, #c7d2fe);
 		}
@@ -2010,7 +2017,6 @@
 			padding: 12px;
 			border-radius: 16px;
 			box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
-			backdrop-filter: blur(10px);
 		}
 
 		#chat-input {
@@ -2103,7 +2109,6 @@
 			width: 320px;
 			max-width: 90%;
 			box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
-			backdrop-filter: blur(12px);
 			color: #fff;
 		}
 
@@ -3127,6 +3132,14 @@
 		html.gs-phone #desktop-chat-header {
 			padding: 6px 8px; min-height: 56px; box-sizing: border-box;
 		}
+		/* A translucent panel over the WebGL canvas is blended every refresh
+		   on iOS. Phones use a solid panel and skip the wide shadow. */
+		html.gs-phone #desktop-chat {
+			--dchat-bg: #161620;
+			--dchat-header-bg: #161620;
+			--dchat-tabs-bg: #161620;
+			box-shadow: none;
+		}
 		html.gs-phone #desktop-chat-title { display: none; }
 		html.gs-phone #desktop-chat-header-buttons { gap: 8px; margin-left: 24px; }
 		html.gs-phone #desktop-chat-header-buttons button { width: 44px; height: 44px; font-size: 16px; border-radius: 10px; }
@@ -3191,21 +3204,16 @@
 		/* Phones: the header may wrap on very narrow widths (see the
 		   container query below). */
 		html.gs-phone #desktop-chat-header { flex-wrap: wrap; row-gap: 6px; }
-		html.gs-phone #gs-dock { margin: -4px 4px; }
-		/* Portrait phones: if the header is too narrow for hamburger, dock
-		   and window buttons, the dock takes its own row. Landscape (wider
-		   window) keeps one row. */
+		html.gs-phone #gs-dock { margin: -4px 4px; gap: 4px; }
+		/* Re-run sits on the title row. Drop its icon so the row stays one
+		   line on a phone now that the view toggle is gone. */
+		html.gs-phone #gs-dock #XRButton,
+		html.gs-phone #gs-dock .gs-dock-btn:not(#gs-exit-vr-btn) { padding: 0 10px !important; font-size: 12px !important; gap: 3px !important; }
+		html.gs-phone #gs-dock #XRButton::before,
+		html.gs-phone #gs-dock .gs-dock-btn:not(#gs-exit-vr-btn)::before { display: none; }
+		/* AR / VR still needs its own row on a narrow phone. */
 		@container gs-chat-header (max-width: 380px) {
-			html.gs-phone #gs-dock { order: 3; flex: 1 0 100%; margin: 0; justify-content: center; flex-wrap: wrap; }
-		}
-		/* Landscape phones (one row): compact labels so the header keeps a
-		   bare stretch to drag the window by. */
-		@container gs-chat-header (min-width: 381px) {
-			html.gs-phone #gs-dock { gap: 4px; }
-			html.gs-phone #gs-dock #XRButton,
-			html.gs-phone #gs-dock .gs-dock-btn:not(#gs-exit-vr-btn) { padding: 0 10px !important; font-size: 12px !important; gap: 3px !important; }
-			html.gs-phone #gs-dock #XRButton::before,
-			html.gs-phone #gs-dock .gs-dock-btn:not(#gs-exit-vr-btn)::before { display: none; }
+			html.gs-phone #gs-dock:has(> #gs-xr-mode:not([hidden])) { order: 3; flex: 1 0 100%; margin: 0; justify-content: center; flex-wrap: wrap; }
 		}
 		html.gs-phone #gs-dock #XRButton[data-xr-state="unavailable"] { display: none !important; }
 
@@ -3429,27 +3437,8 @@
 			#gs-xr-mode { height: 44px; }
 			#gs-xr-mode button { height: 38px; min-width: 44px; font-size: 12px; }
 		}
-		/* 2D / 3D view, same chrome as AR / VR, always in the top bar. */
-		#gs-scene-view {
-			display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-			box-sizing: border-box; height: 32px;
-			border-radius: 10px; background: rgba(255, 255, 255, 0.06);
-			border: 1px solid rgba(255, 255, 255, 0.14); flex-shrink: 0;
-			position: relative; z-index: 3; touch-action: manipulation;
-			pointer-events: auto;
-		}
-		body.gs-xr-presenting #gs-dock #gs-scene-view { height: 36px; }
-		body.gs-xr-presenting #gs-dock #gs-scene-view button { height: 30px; min-width: 44px; font-size: 13px; }
-		#gs-scene-view button {
-			height: 26px; min-width: 34px; padding: 0 8px; border: none; border-radius: 8px;
-			background: transparent; color: rgba(255, 255, 255, 0.82); cursor: pointer;
-			font: 700 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; letter-spacing: 0.03em;
-			touch-action: manipulation;
-		}
-		#gs-scene-view button[aria-checked="true"] { background: #4f46e5; color: #fff; }
-		#gs-scene-view button:disabled { opacity: 0.38; cursor: not-allowed; }
-		#gs-scene-view button:hover:not(:disabled):not([aria-checked="true"]) { background: rgba(255, 255, 255, 0.12); }
-		#gs-scene-view button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
+		/* "Building 2D…" toast. The 2D / 2.5D / 3D choice itself is in
+		   Environment settings, not in the window top bar. */
 		#gs-scene-view-status {
 			position: fixed;
 			z-index: 1300;
@@ -3473,14 +3462,8 @@
 			top: calc(env(safe-area-inset-top, 0px) + 12px);
 		}
 		#gs-scene-view-status[hidden] { display: none !important; }
-		@media (pointer: coarse) {
-			#gs-scene-view { height: 48px; }
-			#gs-scene-view button { height: 44px; min-width: 44px; min-height: 44px; font-size: 13px; padding: 0 10px; }
-		}
-		html.gs-phone #gs-scene-view { height: 48px; }
-		html.gs-phone #gs-scene-view button { height: 44px; min-width: 44px; min-height: 44px; font-size: 13px; }
-		/* The toggle takes ~70px of the top bar: go compact (no icons, smaller
-		   text) earlier, and only take a row of its own at the narrowest. */
+		/* AR / VR plus Re-run: go compact earlier, and only take a row of
+		   their own at the narrowest. */
 		@container gs-chat-header (max-width: 440px) {
 			html:not(.gs-phone) #gs-dock:has(> #gs-xr-mode:not([hidden])) { gap: 4px; margin: -4px 4px; }
 			html:not(.gs-phone) #gs-dock:has(> #gs-xr-mode:not([hidden])) #XRButton,
@@ -3597,7 +3580,7 @@
 			     before Exit VR) and, only inside a VR session (this window is
 			     the VR menu), a big red Exit VR button. Version and Cardboard
 			     VR are in the Meta Settings tab. -->
-			<div id="gs-dock" role="toolbar" aria-label="Scene view and VR">
+			<div id="gs-dock" role="toolbar" aria-label="Re-run and VR">
 				<button type="button" id="gs-exit-vr-btn" class="gs-dock-btn" title="Leave the VR session" aria-label="Exit VR">Exit VR</button>
 			</div>
 			<div id="desktop-chat-header-buttons">
@@ -4338,7 +4321,9 @@
 		window.gsRequire = gsRequire;
 
 		LIST.forEach(function (d) {
-			if (!d.builtIn && enabled[d.id]) loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
+			// p5.js is large. It loads when a sketch calls gsRequire('p5') or
+			// the user turns the checkbox on, not on every visit.
+			if (!d.builtIn && enabled[d.id] && d.id !== 'p5') loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
 		});
 	})();
 	</script>

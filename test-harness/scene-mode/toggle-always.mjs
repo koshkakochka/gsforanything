@@ -42,11 +42,8 @@ await new Promise((resolve, reject) => {
 	sim.stdout.on('data', on); sim.stderr.on('data', on);
 });
 
-async function clickMode(page, id, touch) {
-	const loc = page.locator(`#gs-scene-view [data-scene-view="${id}"]`);
-	await loc.scrollIntoViewIfNeeded();
-	if (touch) await loc.tap();
-	else await loc.click();
+async function clickMode(page, id) {
+	await page.evaluate((mode) => window.gsSceneMode.choose(mode), id);
 	await page.waitForTimeout(250);
 }
 
@@ -68,7 +65,7 @@ async function useBackend(page, id) {
 
 async function run(page, label, touch) {
 	await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-	await page.waitForFunction(() => window.gsSceneMode && document.getElementById('gs-scene-view'), { timeout: 25000 });
+	await page.waitForFunction(() => window.gsSceneMode && document.getElementById('dchat-dim-mode'), { timeout: 25000 });
 	await page.evaluate(() => { localStorage.removeItem('gs.sceneModePreference'); });
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	await page.waitForFunction(() => window.gsSceneMode, { timeout: 25000 });
@@ -77,9 +74,9 @@ async function run(page, label, touch) {
 		chat.style.height = '180px';
 		chat.style.top = '8px';
 	});
-	const enabled = await page.evaluate(() => [...document.querySelectorAll('#gs-scene-view button')].every((b) => !b.disabled));
-	ok(`${label} all three buttons are enabled`, enabled);
-	await clickMode(page, '2d', touch);
+	const enabled = await page.evaluate(() => !document.getElementById('gs-scene-view') && [...document.querySelectorAll('#dchat-dim-mode [data-dim]')].every((b) => !b.disabled));
+	ok(`${label} Environment still switches mode and the top bar does not`, enabled);
+	await clickMode(page, '2d');
 	const flat = await page.evaluate(() => ({
 		playing: window.gsSceneMode.playing(),
 		pref: window.gsSceneMode.preference(),
@@ -87,7 +84,7 @@ async function run(page, label, touch) {
 		hint: document.getElementById('gs-mode-hint'),
 		ask: /Ask for a 2D game|Ask for a 2\.5D game|Ask for a 3D game/.test(document.body.innerText),
 		stored: localStorage.getItem('gs.sceneModePreference'),
-		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
+		checked: window.gsSceneMode.playing(),
 	}));
 	ok(`${label} empty 2D is the flat page`, flat.playing === '2d' && flat.pref === '2d' && flat.flat && !flat.hint && !flat.ask && flat.stored === '2d' && flat.checked === '2d', JSON.stringify(flat));
 	if (label === 'desktop') await page.screenshot({ path: join(shots, 'toggle-empty-2d-desktop.png') });
@@ -99,11 +96,11 @@ async function run(page, label, touch) {
 		hint: document.getElementById('gs-mode-hint'),
 		ask: /Ask for a 2D game|Ask for a 2\.5D game|Ask for a 3D game/.test(document.body.innerText),
 		stage: !!scene.getObjectByName('gs-25d-root')?.visible,
-		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
+		checked: window.gsSceneMode.playing(),
 	}));
 	ok(`${label} empty 2.5D is the oblique stage`, half.playing === '2.5d' && half.pref === '2.5d' && !half.hint && !half.ask && half.stage && half.checked === '2.5d', JSON.stringify(half));
 	if (label === 'desktop') await page.screenshot({ path: join(shots, 'toggle-empty-25d-desktop.png') });
-	await clickMode(page, '3d', touch);
+	await clickMode(page, '3d');
 	const back = await page.evaluate(() => ({
 		playing: window.gsSceneMode.playing(),
 		pref: window.gsSceneMode.preference(),
@@ -124,7 +121,7 @@ async function run(page, label, touch) {
 	await page.route('**/api/chat', (route) => route.fulfill({
 		status: 200, contentType: 'application/json', body: JSON.stringify({ content: [{ text: 'Noted.' }] }),
 	}));
-	await clickMode(page, '2d', touch);
+	await clickMode(page, '2d');
 	const chatReq = await chatWait.catch(() => null);
 	const chatBody = chatReq ? chatReq.postData() || '' : '';
 	ok(`${label} 3D scene asks the model to rebuild as 2D`, /gs\['2d'\]/.test(chatBody) && /vr-exec/.test(chatBody), `len ${chatBody.length}`);

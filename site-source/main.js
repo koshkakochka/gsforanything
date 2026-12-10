@@ -7,6 +7,7 @@ import { createVrWindowManager, isHtmlTextField, VR_WINDOW_DISTANCE } from './vr
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
+	GS_BUILD,
 	formatGsVersion,
 	loadVersionManifest,
 	mergeVersionList,
@@ -217,15 +218,42 @@ renderer.xr.enabled = true;
 let _renderLoopOn = false;
 let _wakeUntil = 0;
 let _loopGen = 0;
+let _webglParked = false;
 function gsRequestFrames(ms = 1000) {
 	_loopGen++;
 	_wakeUntil = Math.max(_wakeUntil, performance.now() + ms);
+	// The flat page covers the canvas. Don't start a draw, and drop the
+	// framebuffer so iOS is not compositing a full-screen WebGL layer.
+	if (webglCoveredByFlatPage()) {
+		parkWebglCanvas(true);
+		return;
+	}
+	parkWebglCanvas(false);
 	if (!_renderLoopOn) {
 		_renderLoopOn = true;
 		renderer.setAnimationLoop(onRenderFrame);
 	}
 }
 window.gsRequestFrames = gsRequestFrames;
+
+// iOS keeps a visible WebGL canvas on the GPU even when nothing is drawn,
+// and a transparent canvas is blended every refresh. While the flat page
+// covers it, hide the canvas and shrink the buffer to one pixel.
+function parkWebglCanvas(park) {
+	const canvas = renderer.domElement;
+	if (!canvas) return;
+	if (park) {
+		if (_webglParked) return;
+		_webglParked = true;
+		canvas.classList.add('gs-webgl-parked');
+		renderer.setSize(1, 1, false);
+		return;
+	}
+	if (!_webglParked) return;
+	_webglParked = false;
+	canvas.classList.remove('gs-webgl-parked');
+	applyRendererSize();
+}
 
 // XR compositor foveation (Quest): edges render at lower resolution when on.
 // Default on; stored in localStorage like render distance. 1 = max, 0 = off.
@@ -1015,58 +1043,12 @@ for (const [id, text, title] of [['ar', 'AR', 'Augmented reality: your room (pas
 	xrModeToggle.appendChild(b);
 }
 xrEntryButton.parentNode.insertBefore(xrModeToggle, xrEntryButton);
-// 2D | 3D sits in the same top bar, immediately before AR | VR. It stays
-// visible when this device has no WebXR (the AR/VR control hides then).
-// Minimizing the window hides the whole bar, same as Enter VR.
-const sceneViewToggle = document.createElement('div');
-sceneViewToggle.id = 'gs-scene-view';
-sceneViewToggle.setAttribute('role', 'radiogroup');
-sceneViewToggle.setAttribute('aria-label', '2D, 2.5D or 3D view');
-for (const [id, text, title] of [
-	['2d', '2D', 'Full-page 2D canvas'],
-	['2.5d', '2.5D', '2D gameplay rendered with 3D meshes'],
-	['3d', '3D', '3D world, or the 2D canvas on a panel'],
-]) {
-	const b = document.createElement('button');
-	b.type = 'button';
-	b.dataset.sceneView = id;
-	b.setAttribute('role', 'radio');
-	b.textContent = text;
-	b.title = title;
-	// iOS Safari often skips click unless the gesture is a pointerup on the
-	// button itself. pointerup handles the tap; the later click is ignored.
-	let armed = false;
-	b.addEventListener('pointerdown', (e) => {
-		if (e.button && e.button !== 0) return;
-		armed = true;
-		e.stopPropagation();
-	});
-	b.addEventListener('pointerup', (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		if (!armed || b.disabled) { armed = false; return; }
-		armed = false;
-		b.dataset.gsTap = String(Date.now());
-		sceneModeHold = true;
-		chooseScenePresentation(id);
-	});
-	b.addEventListener('click', (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		const tap = Number(b.dataset.gsTap || 0);
-		if (Date.now() - tap < 700) return;
-		if (b.disabled) return;
-		sceneModeHold = true;
-		chooseScenePresentation(id);
-	});
-	sceneViewToggle.appendChild(b);
-}
+// 2D / 2.5D / 3D is chosen in Environment settings, not in this top bar.
 const sceneViewStatus = document.createElement('div');
 sceneViewStatus.id = 'gs-scene-view-status';
 sceneViewStatus.setAttribute('role', 'status');
 sceneViewStatus.hidden = true;
 document.body.appendChild(sceneViewStatus);
-xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
 const rerunBtn = document.createElement('button');
 rerunBtn.type = 'button';
 rerunBtn.id = 'gs-rerun-btn';
@@ -8104,7 +8086,7 @@ function currentSceneLib() {
 }
 
 const SCENE_ENV_NOTES = {
-	p5: 'The AI writes p5.js sketches (instance mode) and shows them on a panel in the scene, so they also work in a headset. Turns p5.js on in Dependencies.',
+	p5: 'The AI writes p5.js sketches (instance mode) and shows them on a panel in the scene, so they also work in a headset. p5.js loads when the sketch is created.',
 	canvas: 'The AI draws with the plain HTML canvas 2D API on a panel in the scene, with no extra library.',
 	three: 'The AI builds 3D scenes with THREE.js. This is the default.',
 	webgl: 'The AI writes raw WebGL (its own shaders and buffers) on a canvas shown in the scene, instead of THREE.js meshes.'
@@ -8114,10 +8096,6 @@ function setSceneEnv(patch, { persist = true } = {}) {
 	sceneEnv = { ...sceneEnv, ...patch };
 	if (persist) {
 		try { localStorage.setItem(SCENE_ENV_STORAGE_KEY, JSON.stringify(sceneEnv)); } catch { /* storage blocked */ }
-	}
-	// 2D -> p5.js needs p5 on the page: switch it on (and start loading it).
-	if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5' && GS_DEPS && !GS_DEPS.isEnabled('p5')) {
-		GS_DEPS.setEnabled('p5', true);
 	}
 	renderSceneEnvUi();
 }
@@ -8220,7 +8198,6 @@ if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModeP
 else sceneEnv.dim = '3d';
 renderDependenciesUi();
 renderSceneEnvUi();
-if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
 
 function ensureScene2dWindow() {
 	if (scene2dSurface && scene2dSurface.mesh && scene2dSurface.mesh.geometry) return scene2dSurface;
@@ -8609,16 +8586,19 @@ function applyScene2dPresentation() {
 }
 
 function renderSceneViewToggle() {
+	// The window top bar no longer has a 2D / 2.5D / 3D control. If one is
+	// present anyway, keep its highlight in step; always refresh Re-run.
 	const root = document.getElementById('gs-scene-view');
-	if (!root) return;
-	const shown = sceneEnv.dim === '2.5d' ? '2.5d'
-		: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
-		: sceneEnv.dim === '2d' ? '2d'
-		: '3d';
-	for (const b of root.querySelectorAll('button')) {
-		const id = b.dataset.sceneView;
-		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
-		b.disabled = false;
+	if (root) {
+		const shown = sceneEnv.dim === '2.5d' ? '2.5d'
+			: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
+			: sceneEnv.dim === '2d' ? '2d'
+			: '3d';
+		for (const b of root.querySelectorAll('button')) {
+			const id = b.dataset.sceneView;
+			b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
+			b.disabled = false;
+		}
 	}
 	syncRerunButton();
 }
@@ -11080,6 +11060,12 @@ function setTabMenuOpen(open) {
 		burger.setAttribute('aria-label', open ? 'Close menu' : 'Menu');
 		burger.title = open ? 'Close menu' : 'Open menu';
 	}
+	// The list covers the panels. Keep them from taking clicks or painting
+	// through any translucent theme color.
+	desktopChat.querySelectorAll(':scope > .dchat-panel').forEach((panel) => {
+		if (open) panel.setAttribute('inert', '');
+		else panel.removeAttribute('inert');
+	});
 	if (open) {
 		syncTabMenuPosition();
 		document.querySelector('.dchat-tab.active')?.scrollIntoView({ block: 'nearest' });
@@ -11662,7 +11648,7 @@ function visibleViewportSize() {
 
 function applyRendererSize() {
 	_rendererResizeRaf = 0;
-	if (renderer.xr.isPresenting) return;
+	if (renderer.xr.isPresenting || _webglParked) return;
 	const canvas = renderer.domElement;
 	const vis = visibleViewportSize();
 	// If CSS has not filled the visible page (older browsers, leftover inline
@@ -11706,7 +11692,6 @@ window.addEventListener('orientationchange', () => {
 });
 if (window.visualViewport) {
 	window.visualViewport.addEventListener('resize', scheduleRendererResize);
-	window.visualViewport.addEventListener('scroll', scheduleRendererResize);
 }
 if (typeof ResizeObserver === 'function') {
 	const ro = new ResizeObserver(() => scheduleRendererResize());
@@ -12417,12 +12402,27 @@ window.gsPerf = {
 	},
 	stats() {
 		const a = _gsPerfSamples;
-		if (!a.length) return { frames: this.frames, avg: 0, p50: 0, p95: 0, max: 0 };
+		if (!a.length) return { frames: this.frames, rendered: this.rendered, avg: 0, p50: 0, p95: 0, max: 0 };
 		const s = a.slice().sort((x, y) => x - y);
 		const n = s.length;
-		return { frames: this.frames, avg: this.cpuMs / this.frames, p50: s[n >> 1], p95: s[Math.min(n - 1, Math.floor(n * 0.95))], max: s[n - 1] };
+		return { frames: this.frames, rendered: this.rendered, avg: this.cpuMs / this.frames, p50: s[n >> 1], p95: s[Math.min(n - 1, Math.floor(n * 0.95))], max: s[n - 1] };
+	},
+	// console: copy(JSON.stringify(gsPerf.state()))
+	state() {
+		return {
+			build: GS_BUILD && GS_BUILD.commit,
+			version: GS_VERSION,
+			date: GS_BUILD && GS_BUILD.date,
+			loop: _renderLoopOn,
+			parked: _webglParked,
+			frames: this.frames,
+			rendered: this.rendered,
+			anims: window._vrAnimations.length,
+			flat: webglCoveredByFlatPage(),
+		};
 	}
 };
+console.info('[GS] ' + formatGsVersion() + (_webglParked ? ' · WebGL parked' : ''));
 
 // The WebGL loop stays installed for an XR session (full rate). On the
 // phone it stops when the flat page covers the canvas, the tab is hidden,
@@ -12713,9 +12713,14 @@ function onRenderFrame(time) {
 	if (!renderLoopBusy()) scheduleRenderStop();
 }
 
-renderer.setAnimationLoop(onRenderFrame);
-_renderLoopOn = true;
-gsRequestFrames(1200);
+if (webglCoveredByFlatPage()) {
+	parkWebglCanvas(true);
+	_renderLoopOn = false;
+} else {
+	renderer.setAnimationLoop(onRenderFrame);
+	_renderLoopOn = true;
+	gsRequestFrames(1200);
+}
 
 renderer.domElement.addEventListener('pointerdown', () => gsRequestFrames(1500));
 renderer.domElement.addEventListener('pointermove', (e) => { if (e.buttons) gsRequestFrames(800); }, { passive: true });
@@ -12726,18 +12731,30 @@ window.addEventListener('keydown', (e) => {
 	if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
 	gsRequestFrames(800);
 });
-// A resting gamepad should not keep the GPU busy. Poll slowly and only
-// wake the renderer when a stick or button actually moves.
-setInterval(() => {
+// A resting gamepad should not keep the phone awake. There is no timer
+// until a controller connects, and it stops again when the last one leaves.
+let _padTimer = 0;
+function pollConnectedPads() {
 	if (_renderLoopOn || renderer.xr.isPresenting) return;
 	const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+	let connected = false;
 	for (const pad of pads) {
 		if (!pad) continue;
+		connected = true;
 		const active = pad.buttons.some((b) => b && (b.pressed || b.value > 0.2))
 			|| pad.axes.some((a) => Math.abs(a) > 0.2);
 		if (active) { gsRequestFrames(500); return; }
 	}
-}, 200);
+	if (!connected && _padTimer) { clearInterval(_padTimer); _padTimer = 0; }
+}
+function watchGamepads() {
+	if (_padTimer) return;
+	_padTimer = setInterval(pollConnectedPads, 200);
+}
+window.addEventListener('gamepadconnected', watchGamepads);
+try {
+	if ([...(navigator.getGamepads ? navigator.getGamepads() : [])].some(Boolean)) watchGamepads();
+} catch { /* getGamepads can throw before a gesture */ }
 document.addEventListener('visibilitychange', () => {
 	if (document.visibilityState === 'hidden' && !renderer.xr.isPresenting) {
 		_renderLoopOn = false;
