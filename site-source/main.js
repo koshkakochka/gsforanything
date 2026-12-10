@@ -1024,6 +1024,7 @@ for (const [id, text, title] of [
 		if (!armed || b.disabled) { armed = false; return; }
 		armed = false;
 		b.dataset.gsTap = String(Date.now());
+		sceneModeHold = true;
 		chooseScenePresentation(id);
 	});
 	b.addEventListener('click', (e) => {
@@ -1032,6 +1033,7 @@ for (const [id, text, title] of [
 		const tap = Number(b.dataset.gsTap || 0);
 		if (Date.now() - tap < 700) return;
 		if (b.disabled) return;
+		sceneModeHold = true;
 		chooseScenePresentation(id);
 	});
 	sceneViewToggle.appendChild(b);
@@ -3216,6 +3218,8 @@ async function clearSceneContent() {
 function setActiveScene(sc) {
 	sceneEpoch += 1;
 	communityLoadTicket += 1; // a slower Community fetch must not replace this scene
+	sceneModeHold = false;
+	restoreSavedPlayback();
 	clearUserObjects();
 	executedCodeBlocks = [];
 	activeScene = sc;
@@ -3554,7 +3558,11 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
+	const loadedMode = data && data.sceneMode;
+	if (loadedMode === '2d' || loadedMode === '2.5d' || loadedMode === '3d') sc.sceneMode = loadedMode;
+	if (data && (data.scene2dView === 'flat' || data.scene2dView === 'window')) sc.scene2dView = data.scene2dView;
 	await runLoadedSceneCode(sc);
+	settleLoadedScene(sc);
 	customControls.setPendingSceneValues(null);
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
@@ -5371,6 +5379,10 @@ let scene2dRuntime = null;
 let scene2dSurface = null;
 let sceneModePreference = '2d';
 let scene2dView = 'flat';
+// Set when the person picks 2D / 2.5D / 3D or Flat page / In 3D while this
+// scene is open. A loaded scene may still change the view for itself, but
+// not after this, and never by writing the saved default.
+let sceneModeHold = false;
 // Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
 // top-bar toggle can switch back without asking the model again.
 const sceneVersionCache = Object.create(null);
@@ -8120,7 +8132,7 @@ function renderSceneEnvUi() {
 }
 
 document.querySelectorAll('#dchat-dim-mode [data-dim]').forEach((btn) => {
-	btn.addEventListener('click', () => setSceneModePreference(btn.dataset.dim));
+	btn.addEventListener('click', () => setSceneModePreference(btn.dataset.dim, { user: true }));
 });
 document.querySelectorAll('#dchat-dim-sub [data-dim-lib]').forEach((btn) => {
 	btn.addEventListener('click', () => {
@@ -8128,7 +8140,7 @@ document.querySelectorAll('#dchat-dim-sub [data-dim-lib]').forEach((btn) => {
 	});
 });
 document.querySelectorAll('#dchat-2d-view [data-view]').forEach((btn) => {
-	btn.addEventListener('click', () => setScene2dView(btn.dataset.view));
+	btn.addEventListener('click', () => setScene2dView(btn.dataset.view, { user: true }));
 });
 
 const DEP_STATUS_LABELS = { idle: 'Not loaded', loading: 'Loading…', loaded: 'Loaded', error: 'Failed to load' };
@@ -8638,6 +8650,7 @@ async function rerunCurrentScene() {
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 		applyScene2dPresentation();
+		if (!sceneModeHold) settleLoadedScene(activeScene);
 		if (sceneEnv.dim === '2.5d') update25dCamera();
 		notifyCodeEditorExternalChange();
 		const btn = document.getElementById('gs-rerun-btn');
@@ -8721,6 +8734,7 @@ if (statusChat && typeof MutationObserver === 'function') {
 }
 
 function setSceneModePreference(next, { persist = true } = {}) {
+	sceneModeHold = true;
 	sceneModePreference = normalizeSceneModePreference(next);
 	if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 	if (persist) {
@@ -8729,12 +8743,89 @@ function setSceneModePreference(next, { persist = true } = {}) {
 	applyScene2dPresentation();
 }
 
-function setScene2dView(next, { persist = true } = {}) {
+function setScene2dView(next, { persist = true, user = false, auto = false } = {}) {
+	if (user || !auto) sceneModeHold = true;
 	scene2dView = normalizeScene2dView(next);
 	if (persist) {
 		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
 	}
 	applyScene2dPresentation();
+}
+
+// Drop a temporary view switch and play the saved default again. A loaded
+// scene calls this before its own code, so the next scene does not inherit
+// the previous scene's 3D view.
+function restoreSavedPlayback() {
+	let pref = '2d';
+	let view = 'flat';
+	try {
+		const savedPref = localStorage.getItem('gs.sceneModePreference');
+		if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') pref = savedPref;
+		const savedView = localStorage.getItem('gs.scene2dView');
+		if (savedView === 'flat' || savedView === 'window') view = savedView;
+	} catch { /* storage blocked */ }
+	sceneModePreference = pref;
+	scene2dView = view;
+	sceneEnv.dim = (pref === '2d' || pref === '2.5d' || pref === '3d') ? pref : '3d';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+}
+
+function sceneHasSpatialContent() {
+	return userContentRoots().some((obj) => {
+		if (!obj || obj.isLight) return false;
+		if (obj.isMesh || obj.isSprite || obj.isPoints || obj.isLine || obj.isLineSegments) return true;
+		let found = false;
+		obj.traverse?.((child) => {
+			if (child.isMesh || child.isSprite || child.isPoints || child.isLine || child.isLineSegments) found = true;
+		});
+		return found;
+	});
+}
+
+function explicitRecordMode(record) {
+	const mode = record && record.sceneMode;
+	return mode === '2d' || mode === '2.5d' || mode === '3d' ? mode : null;
+}
+
+function applyTemporaryMode(mode, view) {
+	if (mode === '2d' || mode === '2.5d' || mode === '3d') sceneEnv.dim = mode;
+	if (view === 'flat' || view === 'window') scene2dView = view;
+	else if (mode === '2d') scene2dView = 'flat';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+	if (sceneEnv.dim === '2.5d') update25dCamera();
+}
+
+// A scene that builds meshes and does not draw on the 2D screen is shown in
+// 3D. A scene that does both keeps the 2D panel in that 3D view. Nothing is
+// written to the saved default. A mode on the scene record, or gs['2.5d'],
+// wins instead.
+function presentLoadedScene(record) {
+	if (sceneModeHold) return;
+	const explicit = explicitRecordMode(record);
+	if (explicit) {
+		applyTemporaryMode(explicit, record && record.scene2dView);
+		return;
+	}
+	if (scene25dLive) {
+		applyTemporaryMode('2.5d');
+		return;
+	}
+	if (!sceneHasSpatialContent()) return;
+	if (sceneEnv.dim === '3d') return;
+	if (sceneEnv.dim === '2.5d') {
+		sceneEnv.dim = '3d';
+		applyScene2dPresentation();
+		renderSceneViewToggle();
+		return;
+	}
+	if (scene2dView !== 'window') setScene2dView('window', { persist: false, auto: true });
+}
+
+function settleLoadedScene(record) {
+	presentLoadedScene(record);
+	requestAnimationFrame(() => presentLoadedScene(record));
 }
 
 function applyLoadedSceneMode(data) {
