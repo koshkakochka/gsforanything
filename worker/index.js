@@ -12,6 +12,7 @@ import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
+import { chatbotClientIp, handleChatbotTurn } from "./chatbots.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -414,6 +415,13 @@ async function handleApi(request, env) {
     } catch (err) {
       return json({ error: `Could not reach the p5 editor: ${err.message}` }, 502);
     }
+  }
+
+  if (method === "POST" && path === "/api/chatbots") {
+    const body = await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleChatbotTurn(env, body, chatbotClientIp(request), callLLM);
+    return json(result.body, result.status);
   }
 
   if (method === "POST" && (path === "/api/chat" || path === "/api/fix-code" || path === "/api/theme-chat")) {

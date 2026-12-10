@@ -18,6 +18,7 @@ import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignat
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
+import { installChatbots } from './chatbots.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
@@ -560,6 +561,7 @@ let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
+installChatbots({ getBackend: () => selectedBackend });
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
 let backendLabels = {}; // id -> display label from /api/backends
 let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from /api/backends
@@ -3134,6 +3136,7 @@ function clearUserObjects() {
 		for (const id of rt.rafs) window.cancelAnimationFrame(id);
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
+	try { window.GS?.chatbots?.clear?.(); } catch (e) { console.error('chatbots clear failed:', e); }
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
 	scene2dLive = false;
@@ -5495,6 +5498,7 @@ function makeBlockApi(rt, hot) {
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
 		ui: gsDesktopUi.bind(rt),
 		assets: gsAssets.bind(rt),
+		get chatbots() { return window.GS?.chatbots; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;

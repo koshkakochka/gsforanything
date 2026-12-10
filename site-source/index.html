@@ -2704,6 +2704,21 @@
 			color: #fff;
 			border-color: var(--dchat-selected-border, #c7d2fe);
 		}
+		#dchat-panel-chatbots { flex-direction: column; min-height: 0; overflow: hidden; }
+		#gs-chatbots-subtabs { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px 0; flex-shrink: 0; }
+		#gs-chatbots-subtabs .dchat-subtab { flex: 0 0 auto; min-height: 44px; }
+		#gs-chatbots-log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+		.gs-chatbots-empty { margin: 8px 0; color: rgba(255,255,255,0.72); font-size: 13px; }
+		.gs-chatbot-msg { max-width: 92%; padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,0.08); }
+		.gs-chatbot-msg.user { align-self: flex-end; background: rgba(79, 70, 229, 0.45); }
+		.gs-chatbot-msg.bot { align-self: flex-start; }
+		.gs-chatbot-who { font-size: 11px; font-weight: 700; margin-bottom: 3px; }
+		.gs-chatbot-text { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex-shrink: 0; align-items: flex-end; }
+		#gs-chatbots-target { min-height: 44px; max-width: 34%; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: #fff; }
+		#gs-chatbots-input { flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: vertical; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: #fff; padding: 8px 10px; font: 16px/1.35 inherit; }
+		#gs-chatbots-send { min-height: 44px; min-width: 72px; border-radius: 8px; border: 1px solid var(--dchat-accent-border, #818cf8); background: linear-gradient(135deg, #4f46e5, #6d28d9); color: #fff; font-weight: 700; }
+		#gs-chatbots-send:disabled { opacity: 0.5; }
 		.dchat-community-section,
 		.dchat-chat-section { display: none; flex-direction: column; flex: 1; min-height: 0; }
 		.dchat-community-section.active,
@@ -3547,6 +3562,7 @@
 		</div>
 		<nav id="desktop-chat-tabs" aria-label="Menu sections">
 			<button class="dchat-tab active" data-tab="chat">💬 Chat</button>
+			<button class="dchat-tab" data-tab="chatbots">🤖 <span class="dchat-tab-full">Chatbots</span><span class="dchat-tab-short">Bots</span></button>
 			<button class="dchat-tab" data-tab="env">🎨 <span class="dchat-tab-full">Environment</span><span class="dchat-tab-short">Env</span></button>
 			<button class="dchat-tab" data-tab="scenes">📁 Scenes</button>
 			<button class="dchat-tab" data-tab="code">📝 Code</button>
@@ -3558,6 +3574,16 @@
 			<button class="dchat-tab" data-tab="technical" id="dchat-tab-technical">🛠 <span class="dchat-tab-full">Technical</span><span class="dchat-tab-short">Tech</span></button>
 			<button class="dchat-tab" data-tab="meta" id="dchat-tab-meta">⚙️ <span class="dchat-tab-full">Meta Settings</span><span class="dchat-tab-short">Meta</span></button>
 		</nav>
+
+		<div id="dchat-panel-chatbots" class="dchat-panel">
+			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
+			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
+			<form id="gs-chatbots-form">
+				<select id="gs-chatbots-target" aria-label="Which chatbot to address"></select>
+				<textarea id="gs-chatbots-input" rows="2" placeholder="Message the chatbots" aria-label="Message the chatbots"></textarea>
+				<button type="submit" id="gs-chatbots-send">Send</button>
+			</form>
+		</div>
 
 		<div id="dchat-panel-chat" class="dchat-panel active">
 			<div id="dchat-chat-subtabs">

@@ -1,9 +1,19 @@
 {
   "versions": [
     {
-      "id": "1.04",
-      "label": "GS 1.04 (this build)",
+      "id": "1.05",
+      "label": "GS 1.05 (this build)",
       "url": null,
+      "date": "2026-12-10",
+      "changes": [
+        "The Chatbots tab holds named bots you can talk to. Each bot has its own conversation, and Group shows every bot's messages in time order.",
+        "Scene code, the scene assistant, and a paired agent can start one with GS.chatbots.create({ name, systemPrompt }). A prompt such as \"spin up a bot named Pirate Pete\" creates that bot. Replies use the same models as the Model menu, on the server."
+      ]
+    },
+    {
+      "id": "1.04",
+      "label": "GS 1.04",
+      "url": "https://dev.gsforanything.com",
       "date": "2026-12-09",
       "changes": [
         "The top bar has a 2D / 2.5D / 3D toggle and a Re-run button. Re-run starts the current scene's code again without reloading the page.",

@@ -321,6 +321,7 @@ const TOOLS = [
 	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). Pass targetSize in meters and axis (height, width, depth, or max): a person is about 1.7 tall, a chair about 0.9 tall, a car about 4.5 on its longest side. The vr-exec core.assets.generate3D call scales the GLB to that size, grounds its base, and returns dimensions. When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position, scale, targetSize, and axis are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" }, targetSize: { type: "number", description: "Meters along axis" }, axis: { type: "string", description: "height, width, depth, or max" } }, required: ["prompt"] } },
 	{ name: "gs_model_status", description: "Read a 3D generation task started with gs_generate_model. status is queued, running, success, failed, or cancelled. On success, glbUrl is a GS URL that can be loaded in the scene.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
 	{ name: "gs_security_verdict", description: "Answer a GS_SECURITY_REVIEW message about community scene code. safe is true only when the code is not malicious. findings is {reason, lines, snippet} for each problem. Reply with this tool only. Do not include vr-exec.", inputSchema: { type: "object", properties: { safe: { type: "boolean" }, findings: { type: "array", items: { type: "object", properties: { reason: { type: "string" }, lines: { type: "string" }, snippet: { type: "string" } } } } }, required: ["safe"] } },
+	{ name: "gs_chatbot", description: "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol.", inputSchema: { type: "object", properties: { name: { type: "string" }, systemPrompt: { type: "string" }, model: { type: "string" } } } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -338,6 +339,15 @@ async function callTool(name, args = {}) {
 	if (name === "gs_security_verdict") {
 		const verdict = { safe: args.safe === true, findings: Array.isArray(args.findings) ? args.findings : [] };
 		return cmdSend({ text: JSON.stringify(verdict), _: ["reply"] }, "assistant");
+	}
+	if (name === "gs_chatbot") {
+		const opts = {
+			systemPrompt: String(args.systemPrompt || args.prompt || "You are a helpful character in this scene. Stay in character.").slice(0, 2000),
+		};
+		if (args.name) opts.name = String(args.name).slice(0, 40);
+		if (args.model) opts.model = String(args.model).slice(0, 64);
+		const code = `await GS.chatbots.create(${JSON.stringify(opts)});`;
+		return cmdSend({ text: "```vr-exec\n" + code + "\n```", _: ["reply"] }, "assistant");
 	}
 	if (name === "gs_disconnect") return cmdDisconnect();
 	throw new Error(`Unknown tool ${name}`);
