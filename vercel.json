@@ -28,6 +28,8 @@
           "site-source/scene2d.js",
           "site-source/scene25d.js",
           "site-source/sceneSecurity.js",
+          "site-source/chatbots.js",
+          "site-source/examples/**",
           "site-source/webglGuard.js",
           "site-source/creationContext.js",
           "site-source/communityMerge.js",
