@@ -3272,6 +3272,20 @@
 		html.gs-kb-chat #desktop-chat .gs-chat-textarea { max-height: min(calc(var(--gs-chat-lh) * var(--gs-chat-max-lines) + 22px), calc(var(--gs-kb-height, 50vh) * 0.34)); }
 		html.gs-kb-chat #dchat-code-toolbar { flex-wrap: nowrap; overflow-x: auto; gap: 6px; padding: 6px 8px; }
 		html.gs-kb-chat #dchat-code-toolbar > * { flex-shrink: 0; white-space: nowrap; }
+
+		/* iOS Safari zooms the layout into a focused field whose computed
+		   font-size is under 16px. Touch screens only, so desktop type stays
+		   put. !important beats a smaller size set inline by scene code
+		   (the robot's text box, the 2D layer, community and pairing fields).
+		   The viewport does not set maximum-scale, so pinch-zoom still works.
+		   Checkboxes, sliders, and file pickers are not text fields. */
+		@media (pointer: coarse) {
+			input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="hidden"]),
+			textarea,
+			select {
+				font-size: 16px !important;
+			}
+		}
 	</style>
 	<style id="gs-camera-style">
 		/* 📷 Take a photo (photoCapture.js) and the AR / VR toggle. */
