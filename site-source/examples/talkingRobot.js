@@ -3,6 +3,7 @@
 
 export const TALKING_ROBOT_CODE = `const robot = new THREE.Group();
 robot.position.set(0, 0, 0);
+robot.scale.setScalar(0.72);
 scene.add(robot);
 
 scene.add(new THREE.AmbientLight(0xffffff, 0.75));
@@ -45,14 +46,14 @@ screen.position.z = 0.21;
 head.add(screen);
 
 const bubbleCanvas = document.createElement('canvas');
-bubbleCanvas.width = 512;
-bubbleCanvas.height = 220;
+bubbleCanvas.width = 640;
+bubbleCanvas.height = 280;
 const bubbleCtx = bubbleCanvas.getContext('2d');
 const bubbleTex = new THREE.CanvasTexture(bubbleCanvas);
 const bubbleMat = new THREE.SpriteMaterial({ map: bubbleTex, transparent: true, depthTest: false });
 const bubble = new THREE.Sprite(bubbleMat);
-bubble.position.set(0, 0.62, 0);
-bubble.scale.set(1.5, 0.64, 1);
+bubble.position.set(0, 0.48, 0);
+bubble.scale.set(2.15, 0.94, 1);
 bubble.visible = false;
 head.add(bubble);
 
@@ -66,13 +67,13 @@ let blink = 0;
 let nextBlink = 2.2;
 
 function wrapLines(text) {
-	bubbleCtx.font = '600 28px sans-serif';
+	bubbleCtx.font = '600 32px sans-serif';
 	const words = String(text || '').split(/\\s+/).filter(Boolean);
 	const lines = [];
 	let line = '';
 	for (const word of words) {
 		const trial = line ? line + ' ' + word : word;
-		if (bubbleCtx.measureText(trial).width > 460 && line) {
+		if (bubbleCtx.measureText(trial).width > 560 && line) {
 			lines.push(line);
 			line = word;
 		} else {
@@ -84,17 +85,18 @@ function wrapLines(text) {
 }
 
 function drawBubble() {
-	bubbleCtx.clearRect(0, 0, 512, 220);
+	bubbleCtx.clearRect(0, 0, 640, 280);
 	if (!fullText || bubbleAlpha <= 0) return;
-	bubbleCtx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-	bubbleCtx.beginPath();
-	bubbleCtx.roundRect(8, 8, 496, 168, 24);
-	bubbleCtx.fill();
-	bubbleCtx.fillStyle = '#f8fafc';
-	bubbleCtx.font = '600 28px sans-serif';
+	bubbleCtx.font = '600 32px sans-serif';
 	const visible = fullText.slice(0, Math.floor(shown));
 	const lines = wrapLines(visible);
-	lines.forEach((row, i) => bubbleCtx.fillText(row, 28, 58 + i * 36));
+	const boxH = 36 + lines.length * 42;
+	bubbleCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+	bubbleCtx.beginPath();
+	bubbleCtx.roundRect(12, 10, 616, boxH, 22);
+	bubbleCtx.fill();
+	bubbleCtx.fillStyle = '#f8fafc';
+	lines.forEach((row, i) => bubbleCtx.fillText(row, 32, 52 + i * 42));
 	bubbleTex.needsUpdate = true;
 }
 
