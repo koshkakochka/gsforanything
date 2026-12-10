@@ -3558,9 +3558,6 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
-	const loadedMode = data && data.sceneMode;
-	if (loadedMode === '2d' || loadedMode === '2.5d' || loadedMode === '3d') sc.sceneMode = loadedMode;
-	if (data && (data.scene2dView === 'flat' || data.scene2dView === 'window')) sc.scene2dView = data.scene2dView;
 	await runLoadedSceneCode(sc);
 	settleLoadedScene(sc);
 	customControls.setPendingSceneValues(null);
@@ -8783,11 +8780,6 @@ function sceneHasSpatialContent() {
 	});
 }
 
-function explicitRecordMode(record) {
-	const mode = record && record.sceneMode;
-	return mode === '2d' || mode === '2.5d' || mode === '3d' ? mode : null;
-}
-
 function applyTemporaryMode(mode, view) {
 	if (mode === '2d' || mode === '2.5d' || mode === '3d') sceneEnv.dim = mode;
 	if (view === 'flat' || view === 'window') scene2dView = view;
@@ -8799,15 +8791,10 @@ function applyTemporaryMode(mode, view) {
 
 // A scene that builds meshes and does not draw on the 2D screen is shown in
 // 3D. A scene that does both keeps the 2D panel in that 3D view. Nothing is
-// written to the saved default. A mode on the scene record, or gs['2.5d'],
-// wins instead.
-function presentLoadedScene(record) {
+// written to the saved default. gs['2.5d'] keeps 2.5D. A call to
+// setPreference / setView, or a manual toggle, sets sceneModeHold and is kept.
+function presentLoadedScene() {
 	if (sceneModeHold) return;
-	const explicit = explicitRecordMode(record);
-	if (explicit) {
-		applyTemporaryMode(explicit, record && record.scene2dView);
-		return;
-	}
 	if (scene25dLive) {
 		applyTemporaryMode('2.5d');
 		return;
