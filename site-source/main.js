@@ -18,6 +18,8 @@ import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignat
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
+import { installChatbots } from './chatbots.js';
+import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
@@ -394,6 +396,7 @@ const dchatHdriStatus = document.getElementById('dchat-hdri-status');
 // env:ar / env:vr / env:exit actions in handleMenuAction still work if
 // something calls them.
 const SCENES_BUTTONS = [
+	{ id: 'exampleRobot', label: 'Example: Talking robot', action: 'scenes:exampleRobot', variant: 'accent' },
 	{ id: 'importFile', label: 'Import .vrscene.json', action: 'scenes:importFile' },
 	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' },
 	{ id: 'clearScene', label: 'Clear All From Scene', action: 'scenes:clear', variant: 'secondary' }
@@ -460,6 +463,11 @@ function handleMenuAction(action) {
 			// Programmatic only: the Share & Export tab no longer has a
 			// Download .vrscene.json button.
 			downloadVrsceneJson();
+			break;
+		case 'scenes:exampleRobot':
+			loadSceneData({ name: 'Talking robot', codeBlocks: [TALKING_ROBOT_CODE], allowExport: true }, 'Talking robot')
+				.then(reportSceneLoaded)
+				.catch((err) => updateStatus(err.message || 'Could not load the example', 'error'));
 			break;
 		case 'scenes:importFile':
 			fileInput.click();
@@ -560,6 +568,7 @@ let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
+installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
 let backendLabels = {}; // id -> display label from /api/backends
 let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from /api/backends
@@ -3134,6 +3143,7 @@ function clearUserObjects() {
 		for (const id of rt.rafs) window.cancelAnimationFrame(id);
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
+	try { window.GS?.chatbots?.clear?.(); } catch (e) { console.error('chatbots clear failed:', e); }
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
 	scene2dLive = false;
@@ -5359,7 +5369,7 @@ function liveUserRoots() {
 let scene2dApi = null;
 let scene2dRuntime = null;
 let scene2dSurface = null;
-let sceneModePreference = 'auto';
+let sceneModePreference = '2d';
 let scene2dView = 'flat';
 // Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
 // top-bar toggle can switch back without asking the model again.
@@ -5495,6 +5505,7 @@ function makeBlockApi(rt, hot) {
 		onDispose(fn) { if (typeof fn === 'function') rt.disposers.push(fn); },
 		ui: gsDesktopUi.bind(rt),
 		assets: gsAssets.bind(rt),
+		get chatbots() { return window.GS?.chatbots; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
@@ -8166,10 +8177,6 @@ document.getElementById('dchat-deps-list')?.addEventListener('change', (e) => {
 	GS_DEPS.setEnabled(input.dataset.depToggle, input.checked);
 });
 if (GS_DEPS) GS_DEPS.onChange(renderDependenciesUi);
-renderDependenciesUi();
-renderSceneEnvUi();
-if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
-
 try {
 	const savedPref = localStorage.getItem('gs.sceneModePreference');
 	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') sceneModePreference = savedPref;
@@ -8178,6 +8185,9 @@ try {
 } catch { /* storage blocked */ }
 if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 else sceneEnv.dim = '3d';
+renderDependenciesUi();
+renderSceneEnvUi();
+if (sceneEnv.dim === '2d' && sceneEnv.lib2d === 'p5') setSceneEnv({}, { persist: false });
 
 function ensureScene2dWindow() {
 	if (scene2dSurface && scene2dSurface.mesh && scene2dSurface.mesh.geometry) return scene2dSurface;
@@ -8427,12 +8437,17 @@ function layout25dBoard() {
 	board.bevel.position.set(0, 0, 0);
 	board.shadow.scale.set(w + lip * 2.4, h + lip * 2.4, 1);
 	board.shadow.position.set(lip * 0.85, -lip * 0.7, -0.01);
-	board.group.visible = true;
-	board.surface.mesh.visible = true;
+	const show = !!scene2dRuntime?.api.hasContent;
+	board.group.visible = show;
+	board.surface.mesh.visible = show;
 	return { board, w: w + lip * 2.4, h: h + lip * 2.4 };
 }
 
 function frame25dBoard() {
+	if (!scene2dRuntime?.api.hasContent) {
+		hide25dBoard();
+		return;
+	}
 	const { w, h } = layout25dBoard();
 	const board = gs25dBoard;
 	if (gs25dDiorama) {
@@ -8457,6 +8472,10 @@ function frame25dBoard() {
 }
 
 function place25dBoardDiorama() {
+	if (!scene2dRuntime?.api.hasContent) {
+		hide25dBoard();
+		return;
+	}
 	layout25dBoard();
 	const group = gs25dBoard.group;
 	group.position.set(0, 0, 0);
@@ -8534,7 +8553,11 @@ function applyScene2dPresentation() {
 	scene2dRuntime.api.setMode(board ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d');
 	if (!board) scene2dRuntime.api.setView(scene2dView);
 	hide25dBoard();
-	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window') {
+	// The 2D screen is a plane in the 3D view (and in a headset). A blank
+	// canvas is a black rectangle, so it stays hidden until something is
+	// drawn or a DOM node is placed on that screen.
+	const showScreen = !!scene2dRuntime.api.hasContent;
+	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window' && showScreen) {
 		const surface = ensureScene2dWindow();
 		const parent = getWorldContentParent();
 		if (surface.mesh.parent !== parent) parent.add(surface.mesh);
@@ -8542,6 +8565,10 @@ function applyScene2dPresentation() {
 		placeScene2dPanel(surface);
 	} else if (scene2dSurface) {
 		scene2dSurface.mesh.visible = false;
+	}
+	if (gs25dBoard && !showScreen) {
+		gs25dBoard.group.visible = false;
+		if (gs25dBoard.surface?.mesh) gs25dBoard.surface.mesh.visible = false;
 	}
 	renderSceneEnvUi();
 	renderSceneViewToggle();
@@ -8760,6 +8787,10 @@ function ensureScene2dFromCode() {
 }
 
 scene2dRuntime = createScene2dRuntime(document);
+scene2dRuntime.api.onContent(() => {
+	applyScene2dPresentation();
+	if (sceneEnv.dim === '2.5d') update25dCamera();
+});
 gs25dApi = createScene25d(THREE, scene, (obj) => systemObjectIds.add(obj.uuid));
 gs25dApi.setPlayPointer((px, py, type) => {
 	const canvas = scene2dRuntime.canvas;

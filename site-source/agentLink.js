@@ -66,6 +66,7 @@ export function createAgentLink(hooks) {
 	let backend = "";
 	let capture = null;
 	let themeCapture = null;
+	let chatbotCapture = null;
 	let pendingTurn = null;
 	let replyTimer = null;
 	const seen = new Set();
@@ -120,6 +121,18 @@ export function createAgentLink(hooks) {
 			help.textContent = view.help;
 			help.classList.toggle("gs-agent-error", !!rowError);
 		}
+		const pairStatus = document.getElementById("gs-chatbots-pair-status");
+		const pairCode = document.getElementById("gs-chatbots-pair-code");
+		const pairBtn = document.getElementById("gs-chatbots-pair");
+		if (pairStatus) pairStatus.textContent = view.status;
+		if (pairCode) {
+			pairCode.textContent = view.showCode ? (view.code || "") : "";
+			pairCode.hidden = !view.showCode;
+		}
+		if (pairBtn) {
+			pairBtn.textContent = paired ? "Paired" : (view.showNew ? "New code" : "Pair agent");
+			pairBtn.disabled = !!paired;
+		}
 		hooks.onChrome?.();
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
@@ -156,7 +169,15 @@ export function createAgentLink(hooks) {
 		const message = ev.message;
 		if (!claim(message)) return;
 		if (message.source === "browser") return;
-		const channel = message.channel === "theme" ? "theme" : "scene";
+		const channel = message.channel === "theme" ? "theme" : message.channel === "chatbot" ? "chatbot" : "scene";
+		if (channel === "chatbot") {
+			if (message.role === "assistant" && chatbotCapture) {
+				const deliver = chatbotCapture;
+				chatbotCapture = null;
+				deliver(message.text || "");
+			}
+			return;
+		}
 		if (channel === "theme") {
 			if (message.role === "assistant" && themeCapture) {
 				const deliver = themeCapture;
@@ -478,33 +499,37 @@ export function createAgentLink(hooks) {
 		},
 		async waitForAssistant(role, text, timeoutMs = 90000, opts = {}) {
 			if (!session || !paired) throw new Error("No external agent is connected.");
-			const theme = opts.channel === "theme";
+			const channel = opts.channel === "theme" ? "theme" : opts.channel === "chatbot" ? "chatbot" : "";
+			const slot = () => channel === "theme" ? themeCapture : channel === "chatbot" ? chatbotCapture : capture;
+			const clearSlot = () => {
+				if (channel === "theme") themeCapture = null;
+				else if (channel === "chatbot") chatbotCapture = null;
+				else capture = null;
+			};
 			let rejectCapture = null;
 			const result = new Promise((resolve, reject) => {
 				const timer = setTimeout(() => {
-					if (theme ? themeCapture : capture) {
-						if (theme) themeCapture = null;
-						else capture = null;
+					if (slot()) {
+						clearSlot();
 						reject(new Error("External agent did not reply in time"));
 					}
 				}, timeoutMs);
 				rejectCapture = (err) => {
 					clearTimeout(timer);
-					if (theme) themeCapture = null;
-					else capture = null;
+					clearSlot();
 					reject(err);
 				};
 				const deliver = (reply) => {
 					clearTimeout(timer);
-					if (theme) themeCapture = null;
-					else capture = null;
+					clearSlot();
 					resolve(reply);
 				};
-				if (theme) themeCapture = deliver;
+				if (channel === "theme") themeCapture = deliver;
+				else if (channel === "chatbot") chatbotCapture = deliver;
 				else capture = deliver;
 			});
 			try {
-				await post({ role, text, ...(theme ? { channel: "theme" } : {}) });
+				await post({ role, text, ...(channel ? { channel } : {}) });
 			} catch (err) {
 				rejectCapture?.(err);
 			}

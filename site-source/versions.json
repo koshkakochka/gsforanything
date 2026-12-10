@@ -1,9 +1,34 @@
 {
   "versions": [
     {
-      "id": "1.04",
-      "label": "GS 1.04 (this build)",
+      "id": "1.06",
+      "label": "GS 1.06 (this build)",
       "url": null,
+      "date": "2026-12-10",
+      "changes": [
+        "The Chatbots tab has Pair agent, the same pairing as scene chat. Use external agent for chatbots sends each bot's name, instructions, history, and new line to that agent; the reply shows in the bot's tab and in Group.",
+        "With that box off, chatbots use their own Model menu. It starts on GPT 6.1 Sol, and a model you already chose stays selected.",
+        "Scene code can GS.chatbots.get(name), bot.send(text), bot.on('reply') and bot.on('thinking'), and bot.attach(object).",
+        "Scenes has Example: Talking robot. Type to the robot; a bubble appears over its head and its face changes with the reply.",
+        "Switching from a blank 2D page to 3D no longer leaves an empty black screen in the scene.",
+        "On a phone, text fields stay large enough that iOS does not zoom the page when you tap one.",
+        "A new visit opens in 2D on the Flat page. A mode you already saved is kept."
+      ]
+    },
+    {
+      "id": "1.05",
+      "label": "GS 1.05",
+      "url": "https://dev.gsforanything.com",
+      "date": "2026-12-10",
+      "changes": [
+        "The Chatbots tab holds named bots you can talk to. Each bot has its own conversation, and Group shows every bot's messages in time order.",
+        "Scene code, the scene assistant, and a paired agent can start one with GS.chatbots.create({ name, systemPrompt }). A prompt such as \"spin up a bot named Pirate Pete\" creates that bot. Replies use the same models as the Model menu, on the server."
+      ]
+    },
+    {
+      "id": "1.04",
+      "label": "GS 1.04",
+      "url": "https://dev.gsforanything.com",
       "date": "2026-12-09",
       "changes": [
         "The top bar has a 2D / 2.5D / 3D toggle and a Re-run button. Re-run starts the current scene's code again without reloading the page.",

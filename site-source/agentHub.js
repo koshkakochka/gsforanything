@@ -88,12 +88,14 @@ function fail(status, error, extra) {
 }
 
 function messageChannel(message) {
-	return message?.channel === "theme" ? "theme" : "scene";
+	const channel = message?.channel;
+	if (channel === "theme" || channel === "chatbot") return channel;
+	return "scene";
 }
 
 function normalizeChannel(value) {
 	if (value == null || value === "" || value === "all") return "";
-	if (value === "scene" || value === "theme") return value;
+	if (value === "scene" || value === "theme" || value === "chatbot") return value;
 	return null;
 }
 
@@ -624,7 +626,7 @@ export function createAgentHub(options = {}) {
 			return fail(400, "waitFor must be user, assistant, system, or any");
 		}
 		const channel = normalizeChannel(input?.channel);
-		if (channel === null) return fail(400, "channel must be scene or theme");
+		if (channel === null) return fail(400, "channel must be scene, theme, or chatbot");
 		const messageChannelName = channel || "scene";
 		let clientId = "";
 		if (input.clientId != null && input.clientId !== "") {
@@ -686,7 +688,7 @@ export function createAgentHub(options = {}) {
 			return fail(400, "waitFor must be user, assistant, system, or any");
 		}
 		const channel = normalizeChannel(channelRaw);
-		if (channel === null) return fail(400, "channel must be scene or theme");
+		if (channel === null) return fail(400, "channel must be scene, theme, or chatbot");
 		const session = found.session;
 		const cursor = clampInt(after, 0, 1_000_000_000, 0);
 		if (slideActivity(session, false)) mutate();

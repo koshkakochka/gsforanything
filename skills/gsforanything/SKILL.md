@@ -11,6 +11,10 @@ Cloud models and Ollama stay available in the Model menu. This skill does not us
 
 When a user message starts with `GS_SECURITY_REVIEW`, that is a community-scene security check, not a request to change the scene. Reply with `gs_security_verdict` only (`safe`, and `findings` of `{reason, lines, snippet}`). Do not include `vr-exec`. If you do not answer, GS blocks the load.
 
+When they ask to spin up a chatbot, call `gs_chatbot` (or send vr-exec `await GS.chatbots.create({ name, systemPrompt })`). The bot answers on the Chatbots tab. Do not write its lines yourself. Scene code can `GS.chatbots.get(name)`, `await bot.send(text)`, `bot.on('thinking', fn)`, `bot.on('reply', ({ text, emotion }) => ...)`, and `bot.attach(object)`. A leading `[happy]`, `[sad]`, `[surprised]`, `[thinking]`, `[angry]`, or `[neutral]` tag sets `emotion` and is stripped from the shown line. Replies follow the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off.
+
+If Chatbots → Use external agent is on, a user message on `channel=chatbot` starts with `GS_CHATBOT_TURN` and carries the bot name, system prompt, history, and the new line. Watch with `gs_wait` `channel=chatbot` `waitFor=user`, then reply with `gs_chatbot_reply` and only the bot's next line. Do not include `vr-exec`.
+
 The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP). Dev is `https://dev.gsforanything.com/primaryMCP`. A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. `gs_pair` still needs the code from the GS window. Downloads and a short page are on that URL.
 
 ## Install

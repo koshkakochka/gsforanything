@@ -35,18 +35,48 @@ page.on('pageerror', (err) => pageErrors.push(String(err)));
 try {
 	await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
 	await page.waitForFunction(() => window.gsSceneMode && window.gs2d && window.gsSessionCode, { timeout: 20000 });
-	ok('mode toggle defaults to Auto', await page.evaluate(() => window.gsSceneMode.preference() === 'auto' && window.gsSceneMode.playing() === '3d'));
-	ok('top bar shows 3D and keeps 2D and 2.5D clickable', await page.evaluate(() => {
+	ok('mode toggle defaults to 2D flat page', await page.evaluate(() => window.gsSceneMode.preference() === '2d' && window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'flat' && document.getElementById('gs-2d-root').classList.contains('gs-2d-flat') && document.querySelector('#dchat-dim-mode [data-dim="2d"]').getAttribute('aria-checked') === 'true' && document.querySelector('#dchat-2d-view [data-view="flat"]').getAttribute('aria-checked') === 'true'));
+	ok('top bar shows 2D and keeps 2.5D and 3D clickable', await page.evaluate(() => {
 		const bar = document.getElementById('gs-scene-view');
 		const buttons = [...bar.querySelectorAll('button')];
-		const three = bar.querySelector('[data-scene-view="3d"]');
+		const two = bar.querySelector('[data-scene-view="2d"]');
 		const r = bar.getBoundingClientRect();
-		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && buttons.every((b) => !b.disabled) && three.getAttribute('aria-checked') === 'true';
+		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && buttons.every((b) => !b.disabled) && two.getAttribute('aria-checked') === 'true';
 	}));
 
 	await page.evaluate(() => window.gsSceneMode.setPreference('2d'));
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
 	ok('flat 2D page is showing', await page.evaluate(() => document.getElementById('gs-2d-root').classList.contains('gs-2d-flat')));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="3d"]').click());
+	ok('a blank 2D screen stays hidden in 3D', await page.evaluate(() => {
+		const mesh = scene.getObjectByName('gs-2d-window');
+		return window.gsSceneMode.view() === 'window' && window.gs2d.hasContent === false && (!mesh || mesh.visible === false);
+	}));
+	await page.evaluate(() => {
+		window.gs2d.ctx.fillStyle = '#00ff00';
+		window.gs2d.ctx.fillRect(0, 0, 8, 8);
+	});
+	ok('drawing on the 2D screen shows the plane', await page.evaluate(() => {
+		const mesh = scene.getObjectByName('gs-2d-window');
+		return window.gs2d.hasContent === true && !!(mesh && mesh.visible);
+	}));
+	await page.evaluate(() => window.gs2d.ctx.clearRect(0, 0, window.gs2d.width, window.gs2d.height));
+	ok('clearing the 2D screen hides the plane', await page.evaluate(() => {
+		const mesh = scene.getObjectByName('gs-2d-window');
+		return window.gs2d.hasContent === false && (!mesh || mesh.visible === false);
+	}));
+	const domPlane = await page.evaluate(async () => {
+		const el = document.createElement('div');
+		document.getElementById('gs-2d-root').appendChild(el);
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const shown = window.gs2d.hasContent === true && scene.getObjectByName('gs-2d-window')?.visible === true;
+		el.remove();
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const hidden = window.gs2d.hasContent === false && scene.getObjectByName('gs-2d-window')?.visible !== true;
+		return { shown, hidden };
+	});
+	ok('a DOM node on the 2D screen shows the plane until it is removed', domPlane.shown && domPlane.hidden, JSON.stringify(domPlane));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
 	await page.evaluate(() => window.gsSessionCode.add(`
 		const g = gs['2d'];
 		g.state.n = 1;

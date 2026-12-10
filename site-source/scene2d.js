@@ -54,6 +54,60 @@ export function createScene2dRuntime(doc = document) {
 	let fixed = null;
 	let fitScheduled = false;
 	const prevKeys = new Set();
+	let canvasDrawn = false;
+	let domDrawn = false;
+	let hasContent = false;
+	const contentFns = new Set();
+
+	function publishContent() {
+		const next = canvasDrawn || domDrawn;
+		if (next === hasContent) return;
+		hasContent = next;
+		for (const fn of contentFns) {
+			try { fn(hasContent); } catch (err) { console.error(err); }
+		}
+	}
+
+	function syncDomContent() {
+		domDrawn = [...root.childNodes].some((node) => node !== canvas);
+		publishContent();
+	}
+
+	function markDrawn() {
+		if (canvasDrawn) return;
+		canvasDrawn = true;
+		publishContent();
+	}
+
+	function markCleared() {
+		if (!canvasDrawn) return;
+		canvasDrawn = false;
+		publishContent();
+	}
+
+	function coversCanvas(x, y, w, h) {
+		return x <= 0 && y <= 0 && x + w >= logicalW - 0.5 && y + h >= logicalH - 0.5;
+	}
+
+	function watchDraws(context) {
+		if (!context || context.__gsContent) return;
+		context.__gsContent = true;
+		for (const name of ['fill', 'stroke', 'fillRect', 'strokeRect', 'fillText', 'strokeText', 'drawImage', 'putImageData']) {
+			const orig = context[name];
+			if (typeof orig !== 'function') continue;
+			context[name] = function (...args) {
+				const result = orig.apply(this, args);
+				markDrawn();
+				return result;
+			};
+		}
+		const clear = context.clearRect.bind(context);
+		context.clearRect = function (x, y, w, h) {
+			const result = clear(x, y, w, h);
+			if (coversCanvas(x, y, w, h)) markCleared();
+			return result;
+		};
+	}
 
 	function applyViewClass() {
 		const flat = playing === '2d' && view === 'flat';
@@ -87,6 +141,9 @@ export function createScene2dRuntime(doc = document) {
 		logicalW = logW;
 		logicalH = logH;
 		fittedDpr = dpr;
+		// Assigning canvas width clears the bitmap. A redraw in onResize
+		// marks it drawn again before the next frame.
+		if (bufferChanged) markCleared();
 		// A devicePixelRatio change clears the bitmap without changing the
 		// CSS size. Tell the scene so it can redraw.
 		return sizeChanged || bufferChanged;
@@ -303,6 +360,11 @@ export function createScene2dRuntime(doc = document) {
 			fit();
 			return playing;
 		},
+		get hasContent() { return hasContent; },
+		onContent(fn) {
+			if (typeof fn === 'function') contentFns.add(fn);
+			return () => contentFns.delete(fn);
+		},
 	};
 
 	function resetContent() {
@@ -314,6 +376,12 @@ export function createScene2dRuntime(doc = document) {
 		input.just.clear();
 		input.pointer.down = false;
 		applyViewClass();
+		for (const node of [...root.childNodes]) {
+			if (node !== canvas) node.remove();
+		}
+		canvasDrawn = false;
+		domDrawn = false;
+		publishContent();
 		if (ctx) {
 			ctx.setTransform(fittedDpr, 0, 0, fittedDpr, 0, 0);
 			ctx.clearRect(0, 0, logicalW, logicalH);
@@ -330,6 +398,11 @@ export function createScene2dRuntime(doc = document) {
 		observer.observe(root);
 	}
 
+	watchDraws(ctx);
+	if (typeof MutationObserver === 'function') {
+		const observer = new MutationObserver(() => syncDomContent());
+		observer.observe(root, { childList: true });
+	}
 	raf = win.requestAnimationFrame(frame);
 	applyViewClass();
 	fillCanvasBox();

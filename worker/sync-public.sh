@@ -5,10 +5,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SRC=../site-source
 rm -rf public && mkdir -p public
-for f in index.html main.js version.js versions.json syntaxHighlight.js htmlInCanvas.js menuSystem.js vrWindows.js exporter.js creationContext.js p5Import.js modelImport.js communityMerge.js twinSticks.js cameraControls.js controlBindings.js customControls.js customCameraModes.js inputBindings.js controllerBindings.js chatPrompt.js originGizmo.js sceneFit.js gsDialog.js gsModal.js xrSelect.js webglGuard.js sceneExportPolicy.js photoCapture.js sbsRender.js passthroughTexture.js technicalMode.js sceneThumbnail.js sceneDescription.js sceneName.js sceneGenre.js sceneRevision.js sceneMode.js scene2d.js scene25d.js sceneSecurity.js agentLink.js chatCodeBlocks.js sceneSource.js desktopUi.js modelGen.js; do
+for f in index.html main.js version.js versions.json syntaxHighlight.js htmlInCanvas.js menuSystem.js vrWindows.js exporter.js creationContext.js p5Import.js modelImport.js communityMerge.js twinSticks.js cameraControls.js controlBindings.js customControls.js customCameraModes.js inputBindings.js controllerBindings.js chatPrompt.js originGizmo.js sceneFit.js gsDialog.js gsModal.js xrSelect.js webglGuard.js sceneExportPolicy.js photoCapture.js sbsRender.js passthroughTexture.js technicalMode.js sceneThumbnail.js sceneDescription.js sceneName.js sceneGenre.js sceneRevision.js sceneMode.js scene2d.js scene25d.js sceneSecurity.js agentLink.js chatCodeBlocks.js sceneSource.js desktopUi.js modelGen.js chatbots.js; do
   cp "$SRC/$f" public/
 done
 cp "$SRC/sceneHdri.js" public/ # environment HDRI saved with scenes
+mkdir -p public/examples
+cp "$SRC/examples/talkingRobot.js" public/examples/talkingRobot.js
 mkdir -p public/primaryMCP/files
 cp ../skills/gsforanything/scripts/gs-agent.mjs public/primaryMCP/files/gs-agent.mjs
 cp ../skills/gsforanything/SKILL.md public/primaryMCP/files/SKILL.md

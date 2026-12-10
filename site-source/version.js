@@ -4,7 +4,7 @@
  * See DEPLOY.md.
  */
 
-export const GS_VERSION = '1.04';
+export const GS_VERSION = '1.06';
 
 /**
  * Build identity for this published copy. `scripts/stamp-version.mjs` rewrites
