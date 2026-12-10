@@ -5,6 +5,13 @@
 const COLORS = ["#f472b6", "#38bdf8", "#a3e635", "#fbbf24", "#c4b5fd", "#fb7185", "#2dd4bf", "#fdba74"];
 const GENERATED = ["Nova", "Pip", "Lumen", "Moss", "Quinn", "Wren", "Sable", "Indy"];
 
+export function splitEmotion(raw) {
+	const text = String(raw || "").trim();
+	const match = text.match(/^\[(happy|sad|surprised|thinking|angry|neutral)\]\s*/i);
+	if (!match) return { emotion: "neutral", text };
+	return { emotion: match[1].toLowerCase(), text: text.slice(match[0].length).trim() };
+}
+
 export function uniqueBotName(wanted, existing) {
 	const used = new Set((existing || []).map((name) => String(name || "").trim().toLowerCase()));
 	let base = String(wanted || "").replace(/\s+/g, " ").trim().slice(0, 40);
@@ -37,7 +44,17 @@ export function groupTranscript(bots) {
 	return rows;
 }
 
-export function installChatbots({ getBackend } = {}) {
+function chatbotReplyText(raw) {
+	const trimmed = String(raw || "").trim();
+	if (!trimmed) return "";
+	try {
+		const parsed = JSON.parse(trimmed);
+		if (parsed && typeof parsed.text === "string" && parsed.text.trim()) return parsed.text.trim();
+	} catch { /* plain text is the line */ }
+	return trimmed;
+}
+
+export function installChatbots({ getBackend, getAgent } = {}) {
 	const bots = new Map();
 	let seq = 0;
 	let view = "group";
@@ -132,10 +149,17 @@ export function installChatbots({ getBackend } = {}) {
 		if (sendBtn()) sendBtn().disabled = sending || !ordered().length;
 	}
 
-	async function ask(bot, text) {
-		bot.messages.push({ role: "user", text, ts: Date.now() });
-		render();
-		const backend = bot.model || (typeof getBackend === "function" ? getBackend() : "") || "";
+	function useAgent() {
+		return !!document.getElementById("gs-chatbots-use-agent")?.checked;
+	}
+
+	function selectedModel() {
+		const chosen = document.getElementById("gs-chatbots-model")?.value || "";
+		return chosen || (typeof getBackend === "function" ? getBackend() : "") || "";
+	}
+
+	async function askModel(bot) {
+		const backend = selectedModel();
 		const response = await fetch("/api/chatbots", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -149,9 +173,54 @@ export function installChatbots({ getBackend } = {}) {
 		if (!response.ok) throw new Error(data.error || "The chatbot did not answer.");
 		const reply = String(data.text || "").trim();
 		if (!reply) throw new Error("The chatbot returned nothing.");
-		bot.messages.push({ role: "assistant", text: reply, ts: Date.now() });
 		if (data.model) bot.model = data.model;
 		return reply;
+	}
+
+	async function askAgent(bot) {
+		const link = typeof getAgent === "function" ? getAgent() : null;
+		if (!link?.isPaired?.()) {
+			throw new Error("No external agent is paired. Use Pair agent, or turn off Use external agent.");
+		}
+		const payload = {
+			id: bot.id,
+			name: bot.name,
+			systemPrompt: bot.systemPrompt,
+			messages: bot.messages.map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
+		};
+		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Do not include vr-exec.`;
+		const raw = await link.waitForAssistant("user", text, 20000, { channel: "chatbot" });
+		const reply = chatbotReplyText(raw);
+		if (!reply) throw new Error("The external agent returned nothing.");
+		bot.model = "agent";
+		return reply;
+	}
+
+	function emit(bot, event, detail) {
+		for (const fn of bot.listeners?.[event] || []) {
+			try { fn(detail); } catch (err) { console.warn("[chatbots]", err); }
+		}
+	}
+
+	async function ask(bot, text) {
+		bot.messages.push({ role: "user", text, ts: Date.now() });
+		render();
+		emit(bot, "thinking", { text });
+		let reply = "";
+		if (useAgent()) {
+			try {
+				reply = await askAgent(bot);
+			} catch (err) {
+				const fallback = await askModel(bot);
+				reply = `${err.message || "The external agent did not reply."} Answering with the chatbot model instead.\n${fallback}`;
+			}
+		} else {
+			reply = await askModel(bot);
+		}
+		const parsed = splitEmotion(reply);
+		bot.messages.push({ role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
+		emit(bot, "reply", { text: parsed.text || reply, emotion: parsed.emotion, raw: reply });
+		return parsed.text || reply;
 	}
 
 	async function sendTo(bot, text) {
@@ -169,19 +238,32 @@ export function installChatbots({ getBackend } = {}) {
 			model: opts.model ? String(opts.model).slice(0, 80) : "",
 			systemPrompt: String(opts.systemPrompt || opts.prompt || "You are a character in this GS scene. Stay in character and answer in a few sentences.").slice(0, 4000),
 			messages: [],
+			listeners: { reply: new Set(), thinking: new Set() },
+			entity: null,
 		};
+		const handle = {
+			id: bot.id,
+			name: bot.name,
+			get model() { return bot.model; },
+			send(text) { return sendTo(bot, String(text || "")); },
+			say(text) { return sendTo(bot, String(text || "")); },
+			on(event, fn) {
+				if ((event === "reply" || event === "thinking") && typeof fn === "function") bot.listeners[event].add(fn);
+				return handle;
+			},
+			attach(object) {
+				bot.entity = object || null;
+				if (object && object.userData) object.userData.chatbot = bot.name;
+				return handle;
+			},
+			get entity() { return bot.entity; },
+			remove() { remove(bot.id); },
+		};
+		bot.handle = handle;
 		bots.set(bot.id, bot);
 		view = bot.id;
 		render();
 		if (typeof window.gsSelectTab === "function") window.gsSelectTab("chatbots");
-		const handle = {
-			id: bot.id,
-			name: bot.name,
-			model: bot.model,
-			send(text) { return sendTo(bot, String(text || "")); },
-			say(text) { return sendTo(bot, String(text || "")); },
-			remove() { remove(bot.id); },
-		};
 		return handle;
 	}
 
@@ -205,8 +287,7 @@ export function installChatbots({ getBackend } = {}) {
 		list() { return ordered().map((bot) => ({ id: bot.id, name: bot.name, model: bot.model })); },
 		get(idOrName) {
 			const bot = find(idOrName);
-			if (!bot) return null;
-			return { id: bot.id, name: bot.name, send: (text) => sendTo(bot, text), say: (text) => sendTo(bot, text), remove: () => remove(bot.id) };
+			return bot ? bot.handle : null;
 		},
 		remove,
 		clear,
@@ -243,6 +324,43 @@ export function installChatbots({ getBackend } = {}) {
 			form()?.requestSubmit();
 		}
 	});
+
+	document.getElementById("gs-chatbots-pair")?.addEventListener("click", () => {
+		const connect = document.getElementById("desktop-agent-connect");
+		const newer = document.getElementById("desktop-agent-new");
+		if (connect && !connect.hidden) connect.click();
+		else if (newer && !newer.hidden) newer.click();
+	});
+	const useBox = document.getElementById("gs-chatbots-use-agent");
+	const modelSel = document.getElementById("gs-chatbots-model");
+	if (useBox) {
+		try { useBox.checked = localStorage.getItem("gs.chatbots.useAgent") === "1"; } catch { /* storage blocked */ }
+		useBox.addEventListener("change", () => {
+			try { localStorage.setItem("gs.chatbots.useAgent", useBox.checked ? "1" : "0"); } catch { /* storage blocked */ }
+			if (modelSel) modelSel.disabled = useBox.checked;
+		});
+		if (modelSel) modelSel.disabled = useBox.checked;
+	}
+	if (modelSel) {
+		fetch("/api/backends").then((res) => res.json()).then((data) => {
+			const saved = (() => { try { return localStorage.getItem("gs.chatbots.model") || ""; } catch { return ""; } })();
+			modelSel.innerHTML = "";
+			let first = "";
+			for (const [id, info] of Object.entries(data.backends || {})) {
+				const opt = document.createElement("option");
+				opt.value = id;
+				opt.textContent = info.available ? (info.label || id) : `${info.label || id} — no API key`;
+				opt.disabled = !info.available;
+				if (!first && info.available) first = id;
+				modelSel.appendChild(opt);
+			}
+			const usable = [...modelSel.options].some((opt) => opt.value === saved && !opt.disabled);
+			modelSel.value = usable ? saved : (first || data.default || "");
+		}).catch(() => {});
+		modelSel.addEventListener("change", () => {
+			try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }
+		});
+	}
 
 	window.GS = window.GS || {};
 	window.GS.chatbots = api;

@@ -2715,7 +2715,16 @@
 		.gs-chatbot-who { font-size: 11px; font-weight: 700; margin-bottom: 3px; }
 		.gs-chatbot-text { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
 		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex-shrink: 0; align-items: flex-end; }
-		#gs-chatbots-target {
+		#gs-chatbots-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px 0; }
+		#gs-chatbots-pair, #gs-chatbots-use-agent-label { min-height: 44px; }
+		#gs-chatbots-pair { padding: 0 12px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
+		#gs-chatbots-pair:disabled { opacity: 0.7; }
+		#gs-chatbots-pair-status { font-size: 12px; color: rgba(255,255,255,0.8); }
+		#gs-chatbots-pair-code { font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
+		#gs-chatbots-use-agent-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
+		#gs-chatbots-model-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
+		#gs-chatbots-target,
+		#gs-chatbots-model {
 			-webkit-appearance: none;
 			appearance: none;
 			min-height: 44px;
@@ -2733,7 +2742,8 @@
 			background-size: 12px 8px;
 		}
 		#gs-chatbots-target option,
-		#gs-chatbots-target optgroup {
+		#gs-chatbots-target optgroup,
+		#gs-chatbots-model option {
 			background-color: #1c1e2a;
 			color: #fff;
 		}
@@ -3597,6 +3607,18 @@
 		</nav>
 
 		<div id="dchat-panel-chatbots" class="dchat-panel">
+			<div id="gs-chatbots-bar">
+				<button type="button" id="gs-chatbots-pair">Pair agent</button>
+				<span id="gs-chatbots-pair-status"></span>
+				<div id="gs-chatbots-pair-code" hidden></div>
+				<label id="gs-chatbots-use-agent-label" for="gs-chatbots-use-agent">
+					<input type="checkbox" id="gs-chatbots-use-agent" />
+					Use external agent for chatbots
+				</label>
+				<label id="gs-chatbots-model-label" for="gs-chatbots-model">Model
+					<select id="gs-chatbots-model" aria-label="Chatbot model"></select>
+				</label>
+			</div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
 			<form id="gs-chatbots-form">

@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupTranscript, uniqueBotName } from '../../site-source/chatbots.js';
+import { groupTranscript, splitEmotion, uniqueBotName } from '../../site-source/chatbots.js';
 import { handleChatbotTurn } from '../../worker/chatbots.js';
+
+test('an emotion tag is stripped and anything else stays neutral', () => {
+	assert.deepEqual(splitEmotion('[happy] Hello there'), { emotion: 'happy', text: 'Hello there' });
+	assert.deepEqual(splitEmotion('  [SAD] oh no'), { emotion: 'sad', text: 'oh no' });
+	assert.equal(splitEmotion('just words').emotion, 'neutral');
+});
 
 test('names are kept and blanks get a generated name', () => {
 	assert.equal(uniqueBotName('Pirate Pete', []), 'Pirate Pete');

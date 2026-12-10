@@ -19,6 +19,7 @@ import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
+import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
@@ -395,6 +396,7 @@ const dchatHdriStatus = document.getElementById('dchat-hdri-status');
 // env:ar / env:vr / env:exit actions in handleMenuAction still work if
 // something calls them.
 const SCENES_BUTTONS = [
+	{ id: 'exampleRobot', label: 'Example: Talking robot', action: 'scenes:exampleRobot', variant: 'accent' },
 	{ id: 'importFile', label: 'Import .vrscene.json', action: 'scenes:importFile' },
 	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' },
 	{ id: 'clearScene', label: 'Clear All From Scene', action: 'scenes:clear', variant: 'secondary' }
@@ -461,6 +463,11 @@ function handleMenuAction(action) {
 			// Programmatic only: the Share & Export tab no longer has a
 			// Download .vrscene.json button.
 			downloadVrsceneJson();
+			break;
+		case 'scenes:exampleRobot':
+			loadSceneData({ name: 'Talking robot', codeBlocks: [TALKING_ROBOT_CODE], allowExport: true }, 'Talking robot')
+				.then(reportSceneLoaded)
+				.catch((err) => updateStatus(err.message || 'Could not load the example', 'error'));
 			break;
 		case 'scenes:importFile':
 			fileInput.click();
@@ -561,7 +568,7 @@ let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
-installChatbots({ getBackend: () => selectedBackend });
+installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
 let backendLabels = {}; // id -> display label from /api/backends
 let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from /api/backends
