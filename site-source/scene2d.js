@@ -254,6 +254,7 @@ export function createScene2dRuntime(doc = document) {
 	function onPointer(e, down) {
 		if (playing !== '2d' && playing !== '2.5d') return;
 		rememberPointer(e, down);
+		kick();
 	}
 
 	canvas.addEventListener('pointerdown', (e) => onPointer(e, true));
@@ -276,6 +277,7 @@ export function createScene2dRuntime(doc = document) {
 			if (down) input.keys.add(e.key.toLowerCase());
 			else input.keys.delete(e.key.toLowerCase());
 		}
+		kick();
 	}
 	doc.defaultView?.addEventListener('keydown', (e) => onKey(e, true));
 	doc.defaultView?.addEventListener('keyup', (e) => onKey(e, false));
@@ -296,8 +298,23 @@ export function createScene2dRuntime(doc = document) {
 		input.gamepad.buttons = buttons;
 	}
 
+	function loopNeeded() {
+		if (!win || doc.visibilityState === 'hidden') return false;
+		if (updates.size > 0) return true;
+		if (input.keys.size > 0 || input.pointer.down) return true;
+		return false;
+	}
+
+	function kick() {
+		if (raf || !win) return;
+		if (!loopNeeded()) return;
+		raf = win.requestAnimationFrame(frame);
+	}
+
 	function frame(now) {
-		raf = doc.defaultView.requestAnimationFrame(frame);
+		raf = 0;
+		if (!loopNeeded()) return;
+		raf = win.requestAnimationFrame(frame);
 		const dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
 		last = now;
 		pollGamepad();
@@ -347,17 +364,23 @@ export function createScene2dRuntime(doc = document) {
 			if (typeof fn === 'function') resizeFns.add(fn);
 			return () => resizeFns.delete(fn);
 		},
-		onUpdate(fn) { if (typeof fn === 'function') updates.add(fn); return () => updates.delete(fn); },
+		onUpdate(fn) {
+			if (typeof fn === 'function') updates.add(fn);
+			kick();
+			return () => updates.delete(fn);
+		},
 		setView(next) {
 			view = next === 'window' ? 'window' : 'flat';
 			applyViewClass();
 			fit();
+			kick();
 			return view;
 		},
 		setMode(next) {
 			playing = next === '2.5d' ? '2.5d' : next === '2d' ? '2d' : '3d';
 			applyViewClass();
 			fit();
+			kick();
 			return playing;
 		},
 		get hasContent() { return hasContent; },
@@ -390,6 +413,7 @@ export function createScene2dRuntime(doc = document) {
 	}
 
 	const win = doc.defaultView;
+	doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'visible') kick(); });
 	win?.addEventListener('resize', scheduleFit);
 	win?.addEventListener('orientationchange', scheduleFit);
 	win?.visualViewport?.addEventListener('resize', scheduleFit);
@@ -403,7 +427,7 @@ export function createScene2dRuntime(doc = document) {
 		const observer = new MutationObserver(() => syncDomContent());
 		observer.observe(root, { childList: true });
 	}
-	raf = win.requestAnimationFrame(frame);
+	kick();
 	applyViewClass();
 	fillCanvasBox();
 
