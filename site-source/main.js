@@ -8438,12 +8438,17 @@ function layout25dBoard() {
 	board.bevel.position.set(0, 0, 0);
 	board.shadow.scale.set(w + lip * 2.4, h + lip * 2.4, 1);
 	board.shadow.position.set(lip * 0.85, -lip * 0.7, -0.01);
-	board.group.visible = true;
-	board.surface.mesh.visible = true;
+	const show = !!scene2dRuntime?.api.hasContent;
+	board.group.visible = show;
+	board.surface.mesh.visible = show;
 	return { board, w: w + lip * 2.4, h: h + lip * 2.4 };
 }
 
 function frame25dBoard() {
+	if (!scene2dRuntime?.api.hasContent) {
+		hide25dBoard();
+		return;
+	}
 	const { w, h } = layout25dBoard();
 	const board = gs25dBoard;
 	if (gs25dDiorama) {
@@ -8468,6 +8473,10 @@ function frame25dBoard() {
 }
 
 function place25dBoardDiorama() {
+	if (!scene2dRuntime?.api.hasContent) {
+		hide25dBoard();
+		return;
+	}
 	layout25dBoard();
 	const group = gs25dBoard.group;
 	group.position.set(0, 0, 0);
@@ -8545,7 +8554,11 @@ function applyScene2dPresentation() {
 	scene2dRuntime.api.setMode(board ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d');
 	if (!board) scene2dRuntime.api.setView(scene2dView);
 	hide25dBoard();
-	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window') {
+	// The 2D screen is a plane in the 3D view (and in a headset). A blank
+	// canvas is a black rectangle, so it stays hidden until something is
+	// drawn or a DOM node is placed on that screen.
+	const showScreen = !!scene2dRuntime.api.hasContent;
+	if (!board && sceneEnv.dim === '2d' && scene2dView === 'window' && showScreen) {
 		const surface = ensureScene2dWindow();
 		const parent = getWorldContentParent();
 		if (surface.mesh.parent !== parent) parent.add(surface.mesh);
@@ -8553,6 +8566,10 @@ function applyScene2dPresentation() {
 		placeScene2dPanel(surface);
 	} else if (scene2dSurface) {
 		scene2dSurface.mesh.visible = false;
+	}
+	if (gs25dBoard && !showScreen) {
+		gs25dBoard.group.visible = false;
+		if (gs25dBoard.surface?.mesh) gs25dBoard.surface.mesh.visible = false;
 	}
 	renderSceneEnvUi();
 	renderSceneViewToggle();
@@ -8771,6 +8788,10 @@ function ensureScene2dFromCode() {
 }
 
 scene2dRuntime = createScene2dRuntime(document);
+scene2dRuntime.api.onContent(() => {
+	applyScene2dPresentation();
+	if (sceneEnv.dim === '2.5d') update25dCamera();
+});
 gs25dApi = createScene25d(THREE, scene, (obj) => systemObjectIds.add(obj.uuid));
 gs25dApi.setPlayPointer((px, py, type) => {
 	const canvas = scene2dRuntime.canvas;

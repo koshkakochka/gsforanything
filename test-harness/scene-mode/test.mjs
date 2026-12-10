@@ -47,6 +47,36 @@ try {
 	await page.evaluate(() => window.gsSceneMode.setPreference('2d'));
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
 	ok('flat 2D page is showing', await page.evaluate(() => document.getElementById('gs-2d-root').classList.contains('gs-2d-flat')));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="3d"]').click());
+	ok('a blank 2D screen stays hidden in 3D', await page.evaluate(() => {
+		const mesh = scene.getObjectByName('gs-2d-window');
+		return window.gsSceneMode.view() === 'window' && window.gs2d.hasContent === false && (!mesh || mesh.visible === false);
+	}));
+	await page.evaluate(() => {
+		window.gs2d.ctx.fillStyle = '#00ff00';
+		window.gs2d.ctx.fillRect(0, 0, 8, 8);
+	});
+	ok('drawing on the 2D screen shows the plane', await page.evaluate(() => {
+		const mesh = scene.getObjectByName('gs-2d-window');
+		return window.gs2d.hasContent === true && !!(mesh && mesh.visible);
+	}));
+	await page.evaluate(() => window.gs2d.ctx.clearRect(0, 0, window.gs2d.width, window.gs2d.height));
+	ok('clearing the 2D screen hides the plane', await page.evaluate(() => {
+		const mesh = scene.getObjectByName('gs-2d-window');
+		return window.gs2d.hasContent === false && (!mesh || mesh.visible === false);
+	}));
+	const domPlane = await page.evaluate(async () => {
+		const el = document.createElement('div');
+		document.getElementById('gs-2d-root').appendChild(el);
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const shown = window.gs2d.hasContent === true && scene.getObjectByName('gs-2d-window')?.visible === true;
+		el.remove();
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const hidden = window.gs2d.hasContent === false && scene.getObjectByName('gs-2d-window')?.visible !== true;
+		return { shown, hidden };
+	});
+	ok('a DOM node on the 2D screen shows the plane until it is removed', domPlane.shown && domPlane.hidden, JSON.stringify(domPlane));
+	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
 	await page.evaluate(() => window.gsSessionCode.add(`
 		const g = gs['2d'];
 		g.state.n = 1;
