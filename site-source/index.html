@@ -702,21 +702,25 @@
 		#desktop-chat-tabs {
 			display: none;
 			position: absolute;
+			/* Cover everything under the header, including the rounded
+			   bottom of the window. A theme may set --dchat-tabs-bg to a
+			   translucent color; this list stays solid so the panel behind
+			   it cannot show through. No backdrop-filter (that heats phones). */
 			top: var(--gs-header-h, 56px);
-			left: 8px;
-			right: 8px;
-			bottom: 8px;
-			z-index: 40;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			z-index: 80;
 			flex-direction: column;
 			flex-wrap: nowrap;
 			align-items: stretch;
 			gap: 6px;
 			padding: 8px;
 			box-sizing: border-box;
-			background: var(--dchat-tabs-bg, rgba(22, 22, 32, 0.98));
-			border: 1px solid var(--dchat-control-border, #70738c);
-			border-radius: 12px;
-			box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+			background-color: #161620;
+			border: none;
+			border-radius: 0 0 var(--dchat-radius, 18px) var(--dchat-radius, 18px);
+			box-shadow: none;
 			overflow-x: hidden;
 			overflow-y: auto;
 			-webkit-overflow-scrolling: touch;
@@ -729,10 +733,12 @@
 			border-radius: 8px;
 		}
 		#desktop-chat.gs-tab-menu-open #desktop-chat-tabs { display: flex; }
+		/* The open list is the only thing under the header. */
+		#desktop-chat.gs-tab-menu-open > .dchat-panel { visibility: hidden; }
 
 		.dchat-tab {
 			border: 1px solid var(--dchat-control-border, #70738c);
-			background: #3a3c4e;
+			background-color: #3a3c4e;
 			color: var(--dchat-tab-color);
 			font-size: 14px;
 			font-weight: 600;
@@ -752,11 +758,11 @@
 			transition: background 0.15s, color 0.15s;
 		}
 
-		.dchat-tab:hover { background: #4e5168; color: #fff; }
+		.dchat-tab:hover { background-color: #4e5168; color: #fff; }
 
 		.dchat-tab.active {
-			background: var(--dchat-tab-active-bg);
-			color: var(--dchat-tab-active-color);
+			background-color: #4f46e5;
+			color: #fff;
 			/* Selected state reads by outline as well as fill. */
 			border-color: var(--dchat-selected-border, #c7d2fe);
 		}

@@ -11060,6 +11060,12 @@ function setTabMenuOpen(open) {
 		burger.setAttribute('aria-label', open ? 'Close menu' : 'Menu');
 		burger.title = open ? 'Close menu' : 'Open menu';
 	}
+	// The list covers the panels. Keep them from taking clicks or painting
+	// through any translucent theme color.
+	desktopChat.querySelectorAll(':scope > .dchat-panel').forEach((panel) => {
+		if (open) panel.setAttribute('inert', '');
+		else panel.removeAttribute('inert');
+	});
 	if (open) {
 		syncTabMenuPosition();
 		document.querySelector('.dchat-tab.active')?.scrollIntoView({ block: 'nearest' });
