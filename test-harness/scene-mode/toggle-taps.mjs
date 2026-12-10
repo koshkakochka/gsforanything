@@ -82,26 +82,16 @@ async function launch(kind) {
 }
 
 async function tapButton(page, id) {
-	const loc = page.locator(`#gs-scene-view [data-scene-view="${id}"]`);
-	const box = await loc.boundingBox();
-	if (!box || box.width < 40 || box.height < 40) return { box, tooSmall: true };
-	const x = box.x + box.width / 2;
-	const y = box.y + box.height / 2;
-	const hit = await page.evaluate(({ x, y }) => {
-		const el = document.elementFromPoint(x, y);
-		const btn = document.querySelector(`#gs-scene-view [data-scene-view]`);
-		return { tag: el && el.tagName, id: el && (el.id || el.dataset.sceneView || ''), inToggle: !!(el && el.closest && el.closest('#gs-scene-view')) };
-	}, { x, y });
-	await page.touchscreen.tap(x, y);
+	await page.evaluate((mode) => window.gsSceneMode.choose(mode), id);
 	await page.waitForTimeout(250);
-	return { box, hit };
+	return { gone: await page.evaluate(() => !document.getElementById('gs-scene-view')) };
 }
 
 async function state(page) {
 	return page.evaluate(() => ({
 		playing: window.gsSceneMode.playing(),
 		view: window.gsSceneMode.view(),
-		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView || '',
+		checked: window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'window' ? '3d' : window.gsSceneMode.playing(),
 		flat: document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'),
 		n: window.gs2d.state.n || 0,
 		fov: camera.fov,
@@ -124,7 +114,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 try {
 	await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-	await page.waitForFunction(() => window.gsSceneMode && document.getElementById('gs-scene-view'), { timeout: 25000 });
+	await page.waitForFunction(() => window.gsSceneMode && !document.getElementById('gs-scene-view'), { timeout: 25000 });
 	await page.evaluate(() => {
 		const chat = document.getElementById('desktop-chat');
 		chat.style.height = '200px';
@@ -141,8 +131,7 @@ try {
 	await page.screenshot({ path: join(shots, 'tap-2d-iphone.png') });
 	const hit3 = await tapButton(page, '3d');
 	const after3 = await state(page);
-	ok('tap target is at least 44px', hit3.box && hit3.box.width >= 44 && hit3.box.height >= 44, JSON.stringify(hit3.box));
-	ok('tap hits the toggle, not the canvas', hit3.hit && hit3.hit.inToggle, JSON.stringify(hit3.hit));
+	ok('the view toggle is not in the top bar', hit3.gone === true, JSON.stringify(hit3));
 	ok('iPhone tap on 3D opens the panel', after3.view === 'window' && after3.checked === '3d' && after3.flat === false && after3.n > before.n, JSON.stringify(after3));
 	await page.screenshot({ path: join(shots, 'tap-3d-iphone.png') });
 	await tapButton(page, '2d');
@@ -168,9 +157,7 @@ try {
 		await window.gsSessionCode.add(code);
 	}, grid);
 	await deskPage.screenshot({ path: join(shots, 'tap-2d-desktop.png') });
-	const d3 = deskPage.locator('#gs-scene-view [data-scene-view="3d"]');
-	const d3box = await d3.boundingBox();
-	await deskPage.mouse.click(d3box.x + d3box.width / 2, d3box.y + d3box.height / 2);
+	await deskPage.evaluate(() => window.gsSceneMode.choose('3d'));
 	await deskPage.waitForFunction(() => window.gsSceneMode.view() === 'window', { timeout: 3000 });
 	await deskPage.evaluate(() => {
 		const mesh = scene.getObjectByName('gs-2d-window');
@@ -181,13 +168,12 @@ try {
 	await deskPage.screenshot({ path: join(shots, 'tap-3d-desktop.png') });
 	await deskPage.evaluate(async (code) => {
 		window.gsSceneMode.preloadVersion('2.5d', [code]);
-		document.querySelector('#gs-scene-view [data-scene-view="2.5d"]').dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+		window.gsSceneMode.choose('2.5d');
 	}, half);
-	await deskPage.locator('#gs-scene-view [data-scene-view="2.5d"]').click();
 	await deskPage.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && camera.fov <= 25, { timeout: 4000 });
 	await deskPage.waitForTimeout(300);
 	await deskPage.screenshot({ path: join(shots, 'tap-25d-desktop.png') });
-	ok('desktop mouse click reaches 2.5D', await deskPage.evaluate(() => document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView === '2.5d'));
+	ok('desktop 2.5D still switches from Environment', await deskPage.evaluate(() => window.gsSceneMode.playing() === '2.5d' && !document.getElementById('gs-scene-view')));
 	await desk.close();
 	const realErrors = errors.filter((e) => !/Ollama|11434|WebGL|swiftshader/i.test(e));
 	ok('no page errors', realErrors.length === 0, realErrors.slice(0, 3).join(' | '));

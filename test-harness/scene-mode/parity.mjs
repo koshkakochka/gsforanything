@@ -195,10 +195,7 @@ async function runGame(page, kind, label, shot) {
 	const token = await page.evaluate(() => window.gs2d.state.token);
 	const before = await page.evaluate(() => window.gs2d.state.frames || 0);
 	if (shot) await page.screenshot({ path: join(shots, shot + '-2d.png') });
-	const toggle = page.locator('#gs-scene-view [data-scene-view="2.5d"]');
-	const box = await toggle.boundingBox();
-	if (label.includes('iPhone')) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-	else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+	await page.evaluate(() => window.gsSceneMode.choose('2.5d'));
 	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && scene.getObjectByName('gs-25d-root')?.visible, { timeout: 4000 });
 	await page.waitForTimeout(400);
 	if (shot) await page.screenshot({ path: join(shots, shot + '-25d.png') });

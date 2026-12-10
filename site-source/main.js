@@ -1015,58 +1015,12 @@ for (const [id, text, title] of [['ar', 'AR', 'Augmented reality: your room (pas
 	xrModeToggle.appendChild(b);
 }
 xrEntryButton.parentNode.insertBefore(xrModeToggle, xrEntryButton);
-// 2D | 3D sits in the same top bar, immediately before AR | VR. It stays
-// visible when this device has no WebXR (the AR/VR control hides then).
-// Minimizing the window hides the whole bar, same as Enter VR.
-const sceneViewToggle = document.createElement('div');
-sceneViewToggle.id = 'gs-scene-view';
-sceneViewToggle.setAttribute('role', 'radiogroup');
-sceneViewToggle.setAttribute('aria-label', '2D, 2.5D or 3D view');
-for (const [id, text, title] of [
-	['2d', '2D', 'Full-page 2D canvas'],
-	['2.5d', '2.5D', '2D gameplay rendered with 3D meshes'],
-	['3d', '3D', '3D world, or the 2D canvas on a panel'],
-]) {
-	const b = document.createElement('button');
-	b.type = 'button';
-	b.dataset.sceneView = id;
-	b.setAttribute('role', 'radio');
-	b.textContent = text;
-	b.title = title;
-	// iOS Safari often skips click unless the gesture is a pointerup on the
-	// button itself. pointerup handles the tap; the later click is ignored.
-	let armed = false;
-	b.addEventListener('pointerdown', (e) => {
-		if (e.button && e.button !== 0) return;
-		armed = true;
-		e.stopPropagation();
-	});
-	b.addEventListener('pointerup', (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		if (!armed || b.disabled) { armed = false; return; }
-		armed = false;
-		b.dataset.gsTap = String(Date.now());
-		sceneModeHold = true;
-		chooseScenePresentation(id);
-	});
-	b.addEventListener('click', (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		const tap = Number(b.dataset.gsTap || 0);
-		if (Date.now() - tap < 700) return;
-		if (b.disabled) return;
-		sceneModeHold = true;
-		chooseScenePresentation(id);
-	});
-	sceneViewToggle.appendChild(b);
-}
+// 2D / 2.5D / 3D is chosen in Environment settings, not in this top bar.
 const sceneViewStatus = document.createElement('div');
 sceneViewStatus.id = 'gs-scene-view-status';
 sceneViewStatus.setAttribute('role', 'status');
 sceneViewStatus.hidden = true;
 document.body.appendChild(sceneViewStatus);
-xrModeToggle.parentNode.insertBefore(sceneViewToggle, xrModeToggle);
 const rerunBtn = document.createElement('button');
 rerunBtn.type = 'button';
 rerunBtn.id = 'gs-rerun-btn';
@@ -8609,16 +8563,19 @@ function applyScene2dPresentation() {
 }
 
 function renderSceneViewToggle() {
+	// The window top bar no longer has a 2D / 2.5D / 3D control. If one is
+	// present anyway, keep its highlight in step; always refresh Re-run.
 	const root = document.getElementById('gs-scene-view');
-	if (!root) return;
-	const shown = sceneEnv.dim === '2.5d' ? '2.5d'
-		: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
-		: sceneEnv.dim === '2d' ? '2d'
-		: '3d';
-	for (const b of root.querySelectorAll('button')) {
-		const id = b.dataset.sceneView;
-		b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
-		b.disabled = false;
+	if (root) {
+		const shown = sceneEnv.dim === '2.5d' ? '2.5d'
+			: sceneEnv.dim === '2d' && scene2dView === 'window' ? '3d'
+			: sceneEnv.dim === '2d' ? '2d'
+			: '3d';
+		for (const b of root.querySelectorAll('button')) {
+			const id = b.dataset.sceneView;
+			b.setAttribute('aria-checked', id === shown ? 'true' : 'false');
+			b.disabled = false;
+		}
 	}
 	syncRerunButton();
 }

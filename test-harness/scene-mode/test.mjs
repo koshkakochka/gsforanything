@@ -36,18 +36,16 @@ try {
 	await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
 	await page.waitForFunction(() => window.gsSceneMode && window.gs2d && window.gsSessionCode, { timeout: 20000 });
 	ok('mode toggle defaults to 2D flat page', await page.evaluate(() => window.gsSceneMode.preference() === '2d' && window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'flat' && document.getElementById('gs-2d-root').classList.contains('gs-2d-flat') && document.querySelector('#dchat-dim-mode [data-dim="2d"]').getAttribute('aria-checked') === 'true' && document.querySelector('#dchat-2d-view [data-view="flat"]').getAttribute('aria-checked') === 'true'));
-	ok('top bar shows 2D and keeps 2.5D and 3D clickable', await page.evaluate(() => {
-		const bar = document.getElementById('gs-scene-view');
-		const buttons = [...bar.querySelectorAll('button')];
-		const two = bar.querySelector('[data-scene-view="2d"]');
-		const r = bar.getBoundingClientRect();
-		return document.getElementById('gs-dock').contains(bar) && r.width > 20 && buttons.every((b) => !b.disabled) && two.getAttribute('aria-checked') === 'true';
+	ok('the window top bar has no 2D / 2.5D / 3D toggle', await page.evaluate(() => {
+		const dock = document.getElementById('gs-dock');
+		const dims = [...document.querySelectorAll('#dchat-dim-mode [data-dim]')].map((b) => b.dataset.dim);
+		return !document.getElementById('gs-scene-view') && !dock.querySelector('[data-scene-view]') && dims.join(',') === 'auto,2d,2.5d,3d';
 	}));
 
 	await page.evaluate(() => window.gsSceneMode.setPreference('2d'));
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
 	ok('flat 2D page is showing', await page.evaluate(() => document.getElementById('gs-2d-root').classList.contains('gs-2d-flat')));
-	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="3d"]').click());
+	await page.evaluate(() => window.gsSceneMode.choose('3d'));
 	ok('a blank 2D screen stays hidden in 3D', await page.evaluate(() => {
 		const mesh = scene.getObjectByName('gs-2d-window');
 		return window.gsSceneMode.view() === 'window' && window.gs2d.hasContent === false && (!mesh || mesh.visible === false);
@@ -76,7 +74,7 @@ try {
 		return { shown, hidden };
 	});
 	ok('a DOM node on the 2D screen shows the plane until it is removed', domPlane.shown && domPlane.hidden, JSON.stringify(domPlane));
-	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
+	await page.evaluate(() => window.gsSceneMode.choose('2d'));
 	await page.evaluate(() => window.gsSessionCode.add(`
 		const g = gs['2d'];
 		g.state.n = 1;
@@ -112,16 +110,15 @@ try {
 	await page.evaluate(() => window.gsSceneMode.setView('flat'));
 	ok('back to flat without resetting the counter', await page.evaluate((start) => window.gs2d.state.n > start && document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'), windowed.n));
 	const beforeToggle = await page.evaluate(() => window.gs2d.state.n);
-	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="3d"]').click());
+	await page.evaluate(() => window.gsSceneMode.choose('3d'));
 	const toggled = await page.evaluate(() => ({
 		n: window.gs2d.state.n,
 		view: window.gsSceneMode.view(),
-		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
+		in3d: document.querySelector('#dchat-2d-view [data-view="window"]')?.getAttribute('aria-checked'),
 	}));
-	ok('top bar 3D shows the panel without resetting', toggled.view === 'window' && toggled.checked === '3d' && toggled.n >= beforeToggle, JSON.stringify(toggled));
-	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
-	ok('top bar 2D restores the flat page', await page.evaluate((start) => window.gsSceneMode.view() === 'flat' && window.gs2d.state.n >= start && document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView === '2d', toggled.n));
-	ok('top bar has 2D, 2.5D and 3D', await page.evaluate(() => [...document.querySelectorAll('#gs-scene-view button')].map((b) => b.dataset.sceneView).join(',') === '2d,2.5d,3d'));
+	ok('In 3D shows the panel without resetting', toggled.view === 'window' && toggled.in3d === 'true' && toggled.n >= beforeToggle, JSON.stringify(toggled));
+	await page.evaluate(() => window.gsSceneMode.choose('2d'));
+	ok('flat page restores 2D', await page.evaluate((start) => window.gsSceneMode.view() === 'flat' && window.gs2d.state.n >= start && document.querySelector('#dchat-2d-view [data-view="flat"]')?.getAttribute('aria-checked') === 'true', toggled.n));
 	const chats = [];
 	page.on('request', (req) => { if (req.url().includes('/api/chat')) chats.push(req.url()); });
 	await page.evaluate(() => window.gsSceneMode.preloadVersion('2.5d', [`
@@ -131,17 +128,17 @@ try {
 		scene.add(box);
 	`]));
 	const beforeHalf = await page.evaluate(() => window.gs2d.state.n);
-	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2.5d"]').click());
+	await page.evaluate(() => window.gsSceneMode.choose('2.5d'));
 	await page.waitForFunction(() => window.gsSceneMode.playing() === '2.5d' && camera.fov <= 25, { timeout: 4000 });
 	const half = await page.evaluate((start) => ({
-		checked: document.querySelector('#gs-scene-view [aria-checked="true"]')?.dataset.sceneView,
+		checked: window.gsSceneMode.playing(),
 		n: window.gs2d.state.n,
 		same: window.gs2d.state.n > start,
 		iso: !!scene.getObjectByName('iso-box'),
 		fov: camera.fov,
 	}), beforeHalf);
 	ok('2.5D keeps the 2D game on a facing board and does not ask the model', chats.length === 0 && half.checked === '2.5d' && half.same && !half.iso && half.fov <= 25, JSON.stringify(half));
-	await page.evaluate(() => document.querySelector('#gs-scene-view [data-scene-view="2d"]').click());
+	await page.evaluate(() => window.gsSceneMode.choose('2d'));
 	await page.waitForFunction(() => window.gsSceneMode.playing() === '2d' && window.gsSceneMode.view() === 'flat' && window.gs2d.state.n > 0, { timeout: 4000 });
 	ok('switching back to 2D restores the flat page without resetting', await page.evaluate((start) => window.gsSceneMode.view() === 'flat' && window.gs2d.state.n >= start, half.n));
 
