@@ -304,10 +304,14 @@ export function createCameraControls({ camera, domElement, isSuspended = () => f
 	}
 
 	function update(dt) {
-		if (!controls || !controls.enabled) return;
-		if (controls instanceof OrbitControls) controls.update();
-		else if (controls instanceof FlyControls) controls.update(dt);
-		else if (controls instanceof PointerLockControls && dt > 0) {
+		if (!controls || !controls.enabled) return false;
+		if (controls instanceof OrbitControls) return controls.update() === true;
+		if (controls instanceof FlyControls) {
+			controls.update(dt);
+			const moving = controls.moveState && Object.keys(controls.moveState).some((key) => controls.moveState[key]);
+			return !!moving;
+		}
+		if (controls instanceof PointerLockControls && dt > 0) {
 			// misc_controls_pointerlock animate(), without the jump/gravity part
 			// (GS has no floor to land on). Moves whether or not the mouse is locked.
 			const v = fp.velocity, d = fp.direction;
@@ -318,11 +322,14 @@ export function createCameraControls({ camera, domElement, isSuspended = () => f
 			d.normalize();
 			if (fp.forward || fp.backward) v.z -= d.z * FP_ACCEL * dt;
 			if (fp.left || fp.right) v.x -= d.x * FP_ACCEL * dt;
-			if (Math.abs(v.x) > 1e-5 || Math.abs(v.z) > 1e-5) {
+			const moving = Math.abs(v.x) > 1e-5 || Math.abs(v.z) > 1e-5;
+			if (moving) {
 				controls.moveRight(-v.x * dt);
 				controls.moveForward(-v.z * dt);
 			}
+			return moving;
 		}
+		return false;
 	}
 
 	// Game controller / on-screen joysticks, already past the deadzone.

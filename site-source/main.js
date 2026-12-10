@@ -195,14 +195,37 @@ function applyMenuLayerPriority() {
 // refuses WebGL (e.g. Chrome blocked the site after a GPU reset), show a
 // clear message instead of a half-built page; on context loss, wait for one
 // restore and otherwise stop with a Reload button (webglGuard.js).
-const renderer = createRendererOrExplain(THREE, { antialias: true, alpha: true, preserveDrawingBuffer: true });
+// Phones pay for every shaded pixel. Multisampling and a high-power GPU
+// preference are the desktop path; a touch screen skips antialiasing.
+const _touchScreen = window.matchMedia('(pointer: coarse)').matches;
+const renderer = createRendererOrExplain(THREE, {
+	antialias: !_touchScreen,
+	alpha: true,
+	preserveDrawingBuffer: true,
+	powerPreference: _touchScreen ? 'low-power' : 'default',
+});
 window.gsContextWatch = watchContextLoss(renderer);
 // Drawing-buffer size is kept in sync by applyRendererSize(); pass false so
 // the CSS (position:fixed; inset:0; 100%/100dvh) keeps the canvas covering
 // the visible page instead of being locked to stale inline pixel sizes.
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, _touchScreen ? 1.5 : 2));
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.xr.enabled = true;
+
+// Declared here so a presentation change during startup can wake the loop.
+// The frame function itself is installed further down, once the scene exists.
+let _renderLoopOn = false;
+let _wakeUntil = 0;
+let _loopGen = 0;
+function gsRequestFrames(ms = 1000) {
+	_loopGen++;
+	_wakeUntil = Math.max(_wakeUntil, performance.now() + ms);
+	if (!_renderLoopOn) {
+		_renderLoopOn = true;
+		renderer.setAnimationLoop(onRenderFrame);
+	}
+}
+window.gsRequestFrames = gsRequestFrames;
 
 // XR compositor foveation (Quest): edges render at lower resolution when on.
 // Default on; stored in localStorage like render distance. 1 = max, 0 = off.
@@ -1024,6 +1047,7 @@ for (const [id, text, title] of [
 		if (!armed || b.disabled) { armed = false; return; }
 		armed = false;
 		b.dataset.gsTap = String(Date.now());
+		sceneModeHold = true;
 		chooseScenePresentation(id);
 	});
 	b.addEventListener('click', (e) => {
@@ -1032,6 +1056,7 @@ for (const [id, text, title] of [
 		const tap = Number(b.dataset.gsTap || 0);
 		if (Date.now() - tap < 700) return;
 		if (b.disabled) return;
+		sceneModeHold = true;
 		chooseScenePresentation(id);
 	});
 	sceneViewToggle.appendChild(b);
@@ -3216,6 +3241,8 @@ async function clearSceneContent() {
 function setActiveScene(sc) {
 	sceneEpoch += 1;
 	communityLoadTicket += 1; // a slower Community fetch must not replace this scene
+	sceneModeHold = false;
+	restoreSavedPlayback();
 	clearUserObjects();
 	executedCodeBlocks = [];
 	activeScene = sc;
@@ -3555,6 +3582,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	applySceneRenderDistance(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
 	await runLoadedSceneCode(sc);
+	settleLoadedScene(sc);
 	customControls.setPendingSceneValues(null);
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
@@ -5371,6 +5399,10 @@ let scene2dRuntime = null;
 let scene2dSurface = null;
 let sceneModePreference = '2d';
 let scene2dView = 'flat';
+// Set when the person picks 2D / 2.5D / 3D or Flat page / In 3D while this
+// scene is open. A loaded scene may still change the view for itself, but
+// not after this, and never by writing the saved default.
+let sceneModeHold = false;
 // Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
 // top-bar toggle can switch back without asking the model again.
 const sceneVersionCache = Object.create(null);
@@ -5697,6 +5729,7 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		throw err;
 	}
 	run.then(stopCapture, stopCapture);
+	run.then(() => gsRequestFrames(1500), () => gsRequestFrames(500));
 	// A block that keeps awaiting (big model download) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
 	// Capture stays up until the block's own promise settles, so a late
@@ -8120,7 +8153,7 @@ function renderSceneEnvUi() {
 }
 
 document.querySelectorAll('#dchat-dim-mode [data-dim]').forEach((btn) => {
-	btn.addEventListener('click', () => setSceneModePreference(btn.dataset.dim));
+	btn.addEventListener('click', () => setSceneModePreference(btn.dataset.dim, { user: true }));
 });
 document.querySelectorAll('#dchat-dim-sub [data-dim-lib]').forEach((btn) => {
 	btn.addEventListener('click', () => {
@@ -8128,7 +8161,7 @@ document.querySelectorAll('#dchat-dim-sub [data-dim-lib]').forEach((btn) => {
 	});
 });
 document.querySelectorAll('#dchat-2d-view [data-view]').forEach((btn) => {
-	btn.addEventListener('click', () => setScene2dView(btn.dataset.view));
+	btn.addEventListener('click', () => setScene2dView(btn.dataset.view, { user: true }));
 });
 
 const DEP_STATUS_LABELS = { idle: 'Not loaded', loading: 'Loading…', loaded: 'Loaded', error: 'Failed to load' };
@@ -8572,6 +8605,7 @@ function applyScene2dPresentation() {
 	}
 	renderSceneEnvUi();
 	renderSceneViewToggle();
+	gsRequestFrames(800);
 }
 
 function renderSceneViewToggle() {
@@ -8638,6 +8672,7 @@ async function rerunCurrentScene() {
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 		applyScene2dPresentation();
+		if (!sceneModeHold) settleLoadedScene(activeScene);
 		if (sceneEnv.dim === '2.5d') update25dCamera();
 		notifyCodeEditorExternalChange();
 		const btn = document.getElementById('gs-rerun-btn');
@@ -8721,6 +8756,7 @@ if (statusChat && typeof MutationObserver === 'function') {
 }
 
 function setSceneModePreference(next, { persist = true } = {}) {
+	sceneModeHold = true;
 	sceneModePreference = normalizeSceneModePreference(next);
 	if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 	if (persist) {
@@ -8729,12 +8765,79 @@ function setSceneModePreference(next, { persist = true } = {}) {
 	applyScene2dPresentation();
 }
 
-function setScene2dView(next, { persist = true } = {}) {
+function setScene2dView(next, { persist = true, user = false, auto = false } = {}) {
+	if (user || !auto) sceneModeHold = true;
 	scene2dView = normalizeScene2dView(next);
 	if (persist) {
 		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
 	}
 	applyScene2dPresentation();
+}
+
+// Drop a temporary view switch and play the saved default again. A loaded
+// scene calls this before its own code, so the next scene does not inherit
+// the previous scene's 3D view.
+function restoreSavedPlayback() {
+	let pref = '2d';
+	let view = 'flat';
+	try {
+		const savedPref = localStorage.getItem('gs.sceneModePreference');
+		if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') pref = savedPref;
+		const savedView = localStorage.getItem('gs.scene2dView');
+		if (savedView === 'flat' || savedView === 'window') view = savedView;
+	} catch { /* storage blocked */ }
+	sceneModePreference = pref;
+	scene2dView = view;
+	sceneEnv.dim = (pref === '2d' || pref === '2.5d' || pref === '3d') ? pref : '3d';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+}
+
+function sceneHasSpatialContent() {
+	return userContentRoots().some((obj) => {
+		if (!obj || obj.isLight) return false;
+		if (obj.isMesh || obj.isSprite || obj.isPoints || obj.isLine || obj.isLineSegments) return true;
+		let found = false;
+		obj.traverse?.((child) => {
+			if (child.isMesh || child.isSprite || child.isPoints || child.isLine || child.isLineSegments) found = true;
+		});
+		return found;
+	});
+}
+
+function applyTemporaryMode(mode, view) {
+	if (mode === '2d' || mode === '2.5d' || mode === '3d') sceneEnv.dim = mode;
+	if (view === 'flat' || view === 'window') scene2dView = view;
+	else if (mode === '2d') scene2dView = 'flat';
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+	if (sceneEnv.dim === '2.5d') update25dCamera();
+}
+
+// A scene that builds meshes and does not draw on the 2D screen is shown in
+// 3D. A scene that does both keeps the 2D panel in that 3D view. Nothing is
+// written to the saved default. gs['2.5d'] keeps 2.5D. A call to
+// setPreference / setView, or a manual toggle, sets sceneModeHold and is kept.
+function presentLoadedScene() {
+	if (sceneModeHold) return;
+	if (scene25dLive) {
+		applyTemporaryMode('2.5d');
+		return;
+	}
+	if (!sceneHasSpatialContent()) return;
+	if (sceneEnv.dim === '3d') return;
+	if (sceneEnv.dim === '2.5d') {
+		sceneEnv.dim = '3d';
+		applyScene2dPresentation();
+		renderSceneViewToggle();
+		return;
+	}
+	if (scene2dView !== 'window') setScene2dView('window', { persist: false, auto: true });
+}
+
+function settleLoadedScene(record) {
+	presentLoadedScene(record);
+	requestAnimationFrame(() => presentLoadedScene(record));
 }
 
 function applyLoadedSceneMode(data) {
@@ -8811,7 +8914,11 @@ gs25dApi.setPlayPointer((px, py, type) => {
 });
 scene2dApi = scene2dRuntime.api;
 window.gs2d = scene2dApi;
-scene2dRuntime.setOnFrame(() => { if (scene2dSurface) scene2dSurface.texture.needsUpdate = true; });
+scene2dRuntime.setOnFrame(() => {
+	if (sceneEnv.dim === '2d' && scene2dView === 'flat') return;
+	if (scene2dSurface?.mesh?.visible) scene2dSurface.texture.needsUpdate = true;
+	gsRequestFrames(200);
+});
 function playingSceneMode() {
 	return sceneEnv.dim === '2.5d' ? '2.5d' : sceneEnv.dim === '2d' ? '2d' : '3d';
 }
@@ -9024,7 +9131,14 @@ function gsCreateCanvasSurface(opts = {}) {
 			texture.dispose();
 		}
 	};
-	surface._tick = () => surface.update();
+	surface._tick = () => {
+		if (!mesh.visible) return;
+		surface.update();
+	};
+	// Re-uploading a canvas is not a reason to keep drawing. A sketch that
+	// animates (p5 replaces this tick) or a 2D game (it asks for frames)
+	// still runs at full rate.
+	surface._tick._gsCanvasUpload = true;
 	surface.update();
 	window._vrAnimations.push(surface._tick);
 	gsSurfaces.add(surface);
@@ -11521,12 +11635,16 @@ function setImmersiveUiMode(immersive) {
 // devicePixelRatio changes. Size comes from the live layout (canvas client
 // box, visualViewport, innerWidth/innerHeight) rather than cached values.
 // Skip while WebXR is presenting — three.js owns the buffer then.
+// Desktop stays at 2. A phone (often 3x) is capped at 1.5 so the framebuffer
+// is about half the pixels of the previous cap without looking soft.
 const MAX_PIXEL_RATIO = 2;
+const MAX_PIXEL_RATIO_TOUCH = 1.5;
 var _rendererSize = { w: window.innerWidth, h: window.innerHeight };
 var _rendererResizeRaf = 0;
 
 function rendererPixelRatio() {
-	return Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+	const cap = window.matchMedia('(pointer: coarse)').matches ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO;
+	return Math.min(window.devicePixelRatio || 1, cap);
 }
 
 function visibleViewportSize() {
@@ -11617,6 +11735,9 @@ if (typeof ResizeObserver === 'function') {
 applyRendererSize();
 
 renderer.xr.addEventListener('sessionstart', () => {
+	// XR replaces the window rAF. Put the full-rate loop back first if the
+	// phone had parked it while the page was idle.
+	gsRequestFrames(60 * 60 * 1000);
 	// Apply the saved foveation choice on the live XR layer (a browser may
 	// reset the layer to its default when the session starts).
 	applyFoveation();
@@ -12284,8 +12405,9 @@ window.gsVrInput = {
 const _gsPerfSamples = [];
 window.gsPerf = {
 	frames: 0,
+	rendered: 0,
 	cpuMs: 0,
-	reset() { this.frames = 0; this.cpuMs = 0; _gsPerfSamples.length = 0; },
+	reset() { this.frames = 0; this.rendered = 0; this.cpuMs = 0; _gsPerfSamples.length = 0; },
 	_end(t0) {
 		const ms = performance.now() - t0;
 		this.frames++;
@@ -12302,17 +12424,47 @@ window.gsPerf = {
 	}
 };
 
-renderer.setAnimationLoop((time) => {
+// The WebGL loop stays installed for an XR session (full rate). On the
+// phone it stops when the flat page covers the canvas, the tab is hidden,
+// or a 3D scene has nothing moving. gsRequestFrames() starts it again.
+function webglCoveredByFlatPage() {
+	return sceneEnv.dim === '2d' && scene2dView === 'flat' && !renderer.xr.isPresenting && !mobileXRMode;
+}
+
+function renderLoopBusy() {
+	if (renderer.xr.isPresenting || mobileXRMode) return true;
+	if (document.visibilityState === 'hidden') return false;
+	if (webglCoveredByFlatPage()) return false;
+	for (const fn of window._vrAnimations) {
+		if (fn && fn._gsCanvasUpload) continue;
+		return true;
+	}
+	if (performance.now() < _wakeUntil) return true;
+	return false;
+}
+
+function scheduleRenderStop() {
+	if (renderer.xr.isPresenting) return;
+	const gen = _loopGen;
+	queueMicrotask(() => {
+		if (gen !== _loopGen || renderer.xr.isPresenting || renderLoopBusy()) return;
+		_renderLoopOn = false;
+		renderer.setAnimationLoop(null);
+	});
+}
+
+function onRenderFrame(time) {
 	const _gsPerfT0 = performance.now();
 	// Frame delta (seconds), clamped so a paused/backgrounded tab doesn't jump.
 	const dt = _locoPrevTime ? Math.min(0.1, (time - _locoPrevTime) / 1000) : 0;
 	_locoPrevTime = time;
 
-	// A hidden desktop tab still gets rAF, but nothing is shown. Keep VAD
-	// running for always-on mic; skip the rest of the frame (and the draw).
-	if (document.visibilityState === 'hidden' && !renderer.xr.isPresenting) {
-		pumpVad();
+	// A hidden tab, or the flat 2D page covering the canvas: do not draw.
+	// XR keeps this function at full rate (renderLoopBusy stays true).
+	if (!renderer.xr.isPresenting && (document.visibilityState === 'hidden' || webglCoveredByFlatPage())) {
+		if (document.visibilityState !== 'hidden') pumpVad();
 		window.gsPerf._end(_gsPerfT0);
+		scheduleRenderStop();
 		return;
 	}
 	if (sceneEnv.dim === '2.5d' && renderer.xr.isPresenting) update25dCamera();
@@ -12497,7 +12649,7 @@ renderer.setAnimationLoop((time) => {
 		// applied after scene code so a block cannot yank it into 3D.
 		if (sceneEnv.dim !== '2.5d') {
 			leave25dCamera();
-			cameraControls.update(dt);
+			if (cameraControls.update(dt)) _wakeUntil = Math.max(_wakeUntil, performance.now() + 250);
 		}
 	}
 
@@ -12556,5 +12708,41 @@ renderer.setAnimationLoop((time) => {
 	} else {
 		renderer.render(scene, camera);
 	}
+	window.gsPerf.rendered++;
 	window.gsPerf._end(_gsPerfT0);
+	if (!renderLoopBusy()) scheduleRenderStop();
+}
+
+renderer.setAnimationLoop(onRenderFrame);
+_renderLoopOn = true;
+gsRequestFrames(1200);
+
+renderer.domElement.addEventListener('pointerdown', () => gsRequestFrames(1500));
+renderer.domElement.addEventListener('pointermove', (e) => { if (e.buttons) gsRequestFrames(800); }, { passive: true });
+renderer.domElement.addEventListener('wheel', () => gsRequestFrames(800), { passive: true });
+window.addEventListener('keydown', (e) => {
+	if (webglCoveredByFlatPage()) return;
+	const t = e.target;
+	if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+	gsRequestFrames(800);
+});
+// A resting gamepad should not keep the GPU busy. Poll slowly and only
+// wake the renderer when a stick or button actually moves.
+setInterval(() => {
+	if (_renderLoopOn || renderer.xr.isPresenting) return;
+	const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+	for (const pad of pads) {
+		if (!pad) continue;
+		const active = pad.buttons.some((b) => b && (b.pressed || b.value > 0.2))
+			|| pad.axes.some((a) => Math.abs(a) > 0.2);
+		if (active) { gsRequestFrames(500); return; }
+	}
+}, 200);
+document.addEventListener('visibilitychange', () => {
+	if (document.visibilityState === 'hidden' && !renderer.xr.isPresenting) {
+		_renderLoopOn = false;
+		renderer.setAnimationLoop(null);
+	} else {
+		gsRequestFrames(1000);
+	}
 });
