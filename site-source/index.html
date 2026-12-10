@@ -63,6 +63,7 @@
 			transform: translateX(-12000px);
 		}
 		#gs-2d-root.gs-2d-board canvas { width: 100%; height: 100%; display: block; }
+		#app canvas.gs-webgl-parked { visibility: hidden !important; }
 		#app canvas {
 			display: block;
 			touch-action: none;
@@ -2010,7 +2011,6 @@
 			padding: 12px;
 			border-radius: 16px;
 			box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
-			backdrop-filter: blur(10px);
 		}
 
 		#chat-input {
@@ -2103,7 +2103,6 @@
 			width: 320px;
 			max-width: 90%;
 			box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
-			backdrop-filter: blur(12px);
 			color: #fff;
 		}
 
@@ -3126,6 +3125,14 @@
 		   button that sat over the start of the header is gone. */
 		html.gs-phone #desktop-chat-header {
 			padding: 6px 8px; min-height: 56px; box-sizing: border-box;
+		}
+		/* A translucent panel over the WebGL canvas is blended every refresh
+		   on iOS. Phones use a solid panel and skip the wide shadow. */
+		html.gs-phone #desktop-chat {
+			--dchat-bg: #161620;
+			--dchat-header-bg: #161620;
+			--dchat-tabs-bg: #161620;
+			box-shadow: none;
 		}
 		html.gs-phone #desktop-chat-title { display: none; }
 		html.gs-phone #desktop-chat-header-buttons { gap: 8px; margin-left: 24px; }
@@ -4308,7 +4315,9 @@
 		window.gsRequire = gsRequire;
 
 		LIST.forEach(function (d) {
-			if (!d.builtIn && enabled[d.id]) loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
+			// p5.js is large. It loads when a sketch calls gsRequire('p5') or
+			// the user turns the checkbox on, not on every visit.
+			if (!d.builtIn && enabled[d.id] && d.id !== 'p5') loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
 		});
 	})();
 	</script>
