@@ -60,6 +60,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	let seq = 0;
 	let view = "group";
 	let sending = false;
+	const chatbotSendQueue = [];
 
 	const subtabs = () => document.getElementById("gs-chatbots-subtabs");
 	const log = () => document.getElementById("gs-chatbots-log");
@@ -147,7 +148,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			box.appendChild(item);
 		}
 		box.scrollTop = box.scrollHeight;
-		if (sendBtn()) sendBtn().disabled = sending || !ordered().length;
+		if (sendBtn()) sendBtn().disabled = !ordered().length;
 	}
 
 	function useAgent() {
@@ -167,7 +168,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			body: JSON.stringify({
 				model: backend,
 				systemPrompt: bot.systemPrompt,
-				messages: bot.messages.map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
+				messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 			}),
 		});
 		const data = await response.json().catch(() => ({}));
@@ -187,7 +188,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			id: bot.id,
 			name: bot.name,
 			systemPrompt: bot.systemPrompt,
-			messages: bot.messages.map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
+			messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 		};
 		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Do not include vr-exec.`;
 		const raw = await link.waitForAssistant("user", text, 20000, { channel: "chatbot" });
@@ -203,8 +204,15 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		}
 	}
 
-	async function ask(bot, text) {
-		bot.messages.push({ role: "user", text, ts: Date.now() });
+	function pushBotMessage(bot, entry) {
+		const idx = bot.messages.findIndex((message) => message.pending);
+		if (idx === -1) bot.messages.push(entry);
+		else bot.messages.splice(idx, 0, entry);
+	}
+
+	async function ask(bot, text, pendingMessage) {
+		if (pendingMessage) pendingMessage.pending = false;
+		else pushBotMessage(bot, { role: "user", text, ts: Date.now() });
 		render();
 		emit(bot, "thinking", { text });
 		let reply = "";
@@ -219,7 +227,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			reply = await askModel(bot);
 		}
 		const parsed = splitEmotion(reply);
-		bot.messages.push({ role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
+		pushBotMessage(bot, { role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
 		emit(bot, "reply", { text: parsed.text || reply, emotion: parsed.emotion, raw: reply });
 		return parsed.text || reply;
 	}
@@ -295,29 +303,49 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		clear,
 	};
 
+	async function runChatbotSend(text, recipients, pendingByBot) {
+		sending = true;
+		render();
+		for (const bot of recipients) {
+			try {
+				await ask(bot, text, pendingByBot ? pendingByBot.get(bot) : null);
+			} catch (err) {
+				pushBotMessage(bot, { role: "assistant", text: err.message || "The chatbot failed.", ts: Date.now() });
+			}
+			render();
+		}
+		sending = false;
+		const next = chatbotSendQueue.shift();
+		if (next) {
+			await runChatbotSend(next.text, next.recipients, next.pendingByBot);
+			return;
+		}
+		render();
+	}
+
 	const composer = form();
 	if (composer) {
-		composer.addEventListener("submit", async (event) => {
+		composer.addEventListener("submit", (event) => {
 			event.preventDefault();
 			const field = input();
 			const text = String(field?.value || "").trim();
-			if (!text || sending) return;
+			if (!text) return;
 			const chosen = view === "group" ? (target()?.value || "*") : view;
 			const recipients = chosen === "*" ? ordered() : [bots.get(chosen)].filter(Boolean);
 			if (!recipients.length) return;
-			sending = true;
 			if (field) field.value = "";
-			render();
-			for (const bot of recipients) {
-				try {
-					await ask(bot, text);
-				} catch (err) {
-					bot.messages.push({ role: "assistant", text: err.message || "The chatbot failed.", ts: Date.now() });
+			if (sending) {
+				const pendingByBot = new Map();
+				for (const bot of recipients) {
+					const message = { role: "user", text, ts: Date.now(), pending: true };
+					bot.messages.push(message);
+					pendingByBot.set(bot, message);
 				}
+				chatbotSendQueue.push({ text, recipients, pendingByBot });
 				render();
+				return;
 			}
-			sending = false;
-			render();
+			void runChatbotSend(text, recipients, null);
 		});
 	}
 	input()?.addEventListener("keydown", (event) => {

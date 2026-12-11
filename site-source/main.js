@@ -909,6 +909,7 @@ let pendingRenameKind = 'scene'; // 'scene' | 'theme'
 let currentTheme = null; // last applied theme object { name, cssVars, customCSS }
 let themeChatMessages = []; // API context for /api/theme-chat
 let themeChatLoading = false;
+let themeSendQueue = [];
 let systemObjectIds = new Set();
 let systemOverlayIds = new Set();
 
@@ -1956,12 +1957,9 @@ function deliverTranscript(text) {
 	voiceLastSentAt = now;
 	voiceBackoff = 300;
 	setInputText(clean);
-	if (!isLoading) {
-		sendActiveChatField();
-		setMicStatus('sent', `Sent: “${clipQuote(clean)}”`, { hud: 'Sent', autoHideMs: 2500 });
-	} else {
-		setMicStatus('info', 'Transcribed into the message box — press Send when the reply is done', { hud: 'Transcribed', autoHideMs: 6000 });
-	}
+	// A phrase spoken while a reply is in flight is queued by sendMessage, same as a typed one.
+	sendActiveChatField();
+	setMicStatus('sent', `Sent: “${clipQuote(clean)}”`, { hud: 'Sent', autoHideMs: 2500 });
 }
 
 function ensureRecognition() {
@@ -2492,7 +2490,7 @@ async function deliverOne(blob, autoSend) {
 			return;
 		}
 		setInputText(text);
-		if (autoSend && !isLoading) {
+		if (autoSend) {
 			sendActiveChatField();
 			setMicStatus('sent', `Sent: “${text.length > 60 ? text.slice(0, 57) + '…' : text}”`, { hud: 'Sent', autoHideMs: 2500 });
 		} else {
@@ -5357,20 +5355,40 @@ function applyThemeReply(raw, { alreadyStored = false } = {}) {
 	if (themes.length > 0) applyTheme(themes[themes.length - 1], { announce: true });
 }
 
-async function sendThemeChat() {
-	if (themeChatLoading || displayOnlyMode) return;
-	const text = (dchatThemeChatInput?.value || '').trim();
-	if (!text && pendingThemeAttachments.length === 0) return;
-	if (dchatThemeChatInput) dchatThemeChatInput.value = '';
-	const themeAtts = pendingThemeAttachments;
-	pendingThemeAttachments = [];
-	renderThemeAttachmentChips();
+function pumpThemeSendQueue() {
+	if (themeChatLoading || displayOnlyMode || themeSendQueue.length === 0) return;
+	const next = themeSendQueue.shift();
+	void sendThemeChat(next);
+}
+
+async function sendThemeChat(queued) {
+	if (displayOnlyMode) return;
+	let text;
+	let themeAtts;
+	let bubbleShown = false;
+	if (queued) {
+		text = queued.text || '';
+		themeAtts = queued.attachments || [];
+		bubbleShown = true;
+	} else {
+		text = (dchatThemeChatInput?.value || '').trim();
+		if (!text && pendingThemeAttachments.length === 0) return;
+		themeAtts = pendingThemeAttachments;
+		pendingThemeAttachments = [];
+		renderThemeAttachmentChips();
+		if (dchatThemeChatInput) dchatThemeChatInput.value = '';
+		// Voice and Enter call this directly while the first theme reply is still in flight.
+		if (themeChatLoading) {
+			appendThemeChatBubble('user', text || '(attached files)', themeAtts);
+			themeSendQueue.push({ text, attachments: themeAtts });
+			return;
+		}
+	}
 	let userContent = text;
 	for (const att of themeAtts) userContent += contextTextForAttachment(att);
 	themeChatMessages.push({ role: 'user', content: userContent || '(attached files)' });
-	appendThemeChatBubble('user', text || '(attached files)', themeAtts);
+	if (!bubbleShown) appendThemeChatBubble('user', text || '(attached files)', themeAtts);
 	themeChatLoading = true;
-	if (dchatThemeChatSend) dchatThemeChatSend.disabled = true;
 	const useAgent = themeAnswersWithAgent();
 	appendThemeChatBubble('system', useAgent
 		? `Waiting for ${agentLink?.connectedName() || 'the external agent'}…`
@@ -5429,6 +5447,7 @@ async function sendThemeChat() {
 		themeChatLoading = false;
 		if (dchatThemeChatSend) dchatThemeChatSend.disabled = false;
 		renderDomChat();
+		pumpThemeSendQueue();
 	}
 }
 
@@ -10417,6 +10436,7 @@ agentLink = createAgentLink({
 			isLoading = false;
 			if (sendButton) sendButton.disabled = false;
 			renderDomChat();
+			pumpSceneSendQueue();
 		}
 	},
 	onParticipantMessage: (text, name) => {
@@ -10438,6 +10458,7 @@ agentLink = createAgentLink({
 		messages.push({ role: 'assistant', content: errMsg });
 		displayMessages.push({ role: 'assistant', content: errMsg });
 		renderDomChat();
+		pumpSceneSendQueue();
 	},
 	onThemeAssistant: (text) => {
 		applyThemeReply(text);
