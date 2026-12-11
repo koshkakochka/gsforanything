@@ -140,7 +140,7 @@ try {
 	ok('community row shows Update with current scene', rowLabel === 'Update with current scene', rowLabel);
 	await page.evaluate(() => {
 		const row = document.querySelector('.dchat-community-scene');
-		[...row.querySelectorAll('button')].find((b) => b.textContent === 'Load').click();
+		[...row.querySelectorAll('button')].find((b) => b.textContent === 'Play').click();
 	});
 	await page.waitForFunction(() => document.querySelector('.dchat-community-scene')?.classList.contains('active'), { timeout: 15000 });
 

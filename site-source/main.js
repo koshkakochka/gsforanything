@@ -15,6 +15,7 @@ import {
 } from './version.js';
 import * as GSContext from './creationContext.js';
 import * as GSMerge from './communityMerge.js';
+import { renderCommunityPager, communityDisplayName } from './communityBrowse.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
 import {
 	HDRI_PRESETS, DEFAULT_BG_HSL, DEFAULT_AMBIENT, DEFAULT_SUN, DEFAULT_EXPOSURE,
@@ -3127,10 +3128,10 @@ function hideSystemObjectsForThumb() {
 	return hidden;
 }
 
-/** Offscreen screenshot from the scene's spawn/start camera pose (not the
- *  user's current view). System UI (menus, controllers, gsNoExport) is hidden.
- *  Pass { initial: false } to use the current camera (tests). */
-function captureCommunityThumbnail({ initial = true } = {}) {
+/** Offscreen screenshot of the WebGL view. System UI (menus, controllers,
+ *  gsNoExport) is hidden. Pass { initial: false } to keep the current camera
+ *  (the framed 2.5D view, or tests). */
+function captureWebglThumbnail({ initial = true } = {}) {
 	if (!renderer || !scene || !camera) return '';
 	const w = THUMB_WIDTH;
 	const h = THUMB_HEIGHT;
@@ -3185,6 +3186,86 @@ function captureCommunityThumbnail({ initial = true } = {}) {
 		camera.updateProjectionMatrix();
 		for (const o of hidden) o.visible = true;
 	}
+}
+
+function drawThumbContain(ctx, source, w, h) {
+	const sw = source.width || source.videoWidth || 0;
+	const sh = source.height || source.videoHeight || 0;
+	if (!sw || !sh) return false;
+	const scale = Math.min(w / sw, h / sh);
+	const dw = Math.max(1, Math.round(sw * scale));
+	const dh = Math.max(1, Math.round(sh * scale));
+	ctx.drawImage(source, Math.round((w - dw) / 2), Math.round((h - dh) / 2), dw, dh);
+	return true;
+}
+
+function bitmapThumb(source) {
+	if (!source) return '';
+	const cvs = document.createElement('canvas');
+	cvs.width = THUMB_WIDTH;
+	cvs.height = THUMB_HEIGHT;
+	const ctx = cvs.getContext('2d');
+	ctx.fillStyle = '#12141c';
+	ctx.fillRect(0, 0, THUMB_WIDTH, THUMB_HEIGHT);
+	if (!drawThumbContain(ctx, source, THUMB_WIDTH, THUMB_HEIGHT)) return '';
+	return encodeCommunityThumb(cvs);
+}
+
+/** The flat 2D page or its canvas. A DOM page is painted as the page; a
+ *  sketch is the canvas bitmap. p5 planes are the last resort. */
+function captureFlatPreview() {
+	const runtime = scene2dRuntime;
+	if (!runtime?.api?.hasContent) return captureSurfacePreview();
+	const root = runtime.root;
+	const canvas = runtime.canvas;
+	const hasDom = root && [...root.childNodes].some((node) => node !== canvas);
+	if (hasDom && root) {
+		const snap = document.createElement('canvas');
+		try {
+			paintElementToCanvas(root, snap, { maxSize: 1024, opaque: true, pixelScale: 1 });
+			const painted = bitmapThumb(snap);
+			if (painted) return painted;
+		} catch (err) {
+			console.warn('2D page preview failed:', err);
+		}
+	}
+	if (canvas && canvas.width > 1 && canvas.height > 1) {
+		const painted = bitmapThumb(canvas);
+		if (painted) return painted;
+	}
+	return captureSurfacePreview();
+}
+
+function captureSurfacePreview() {
+	let best = null;
+	let area = 0;
+	for (const surface of gsSurfaces) {
+		const canvas = surface?.canvas;
+		const mesh = surface?.mesh;
+		if (!canvas || !mesh || !mesh.visible) continue;
+		if (mesh.name === 'gs-2d-window' || mesh.name === 'gs-25d-board') continue;
+		const a = (canvas.width || 0) * (canvas.height || 0);
+		if (a > area) { area = a; best = canvas; }
+	}
+	return best ? bitmapThumb(best) : '';
+}
+
+/** Preview for the scene that is actually playing. 2D uses the canvas or
+ *  flat page. 2.5D uses the framed camera. 3D uses the spawn camera. */
+function captureCommunityThumbnail({ initial = true } = {}) {
+	const mode = playbackSceneMode(typeof sceneEnv !== 'undefined' && sceneEnv ? sceneEnv.dim : '3d');
+	if (mode === '2d') {
+		const flat = captureFlatPreview();
+		if (flat) return flat;
+	}
+	if (mode === '2.5d') {
+		const shot = captureWebglThumbnail({ initial: false });
+		if (shot) return shot;
+		return captureFlatPreview();
+	}
+	const shot = captureWebglThumbnail({ initial });
+	if (shot) return shot;
+	return captureSurfacePreview();
 }
 window.__gsCaptureCommunityThumbnail = (opts) => captureCommunityThumbnail(opts);
 window.__gsPaintElementToCanvas = paintElementToCanvas;
@@ -4281,7 +4362,8 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	let thumb = '';
 	try { thumb = captureCommunityThumbnail({ initial: true }); } catch (err) { console.warn('Community thumbnail capture failed:', err); }
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
-	const payload = { ...sceneData, allowExport: allowExport !== false };
+	const authorName = communityDisplayName();
+	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };
 	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
 	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
 	return fetch(url, {
@@ -4704,129 +4786,108 @@ function communityThumbUrl(cs) {
 	return '';
 }
 
-function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
-	if (!container) return;
-	container.innerHTML = '';
-	if (!scenes.length) {
-		const empty = document.createElement('div');
-		empty.className = 'dchat-scene-empty';
-		empty.textContent = emptyText || 'No community scenes yet. Be the first to upload one!';
-		container.appendChild(empty);
-		return;
+function fillCommunityOwnerActions(actions, cs) {
+	const owned = !!ownerKeyFor(cs.id);
+	const exportsOff = cs.allowExport === false;
+	if (exportsOff) {
+		const badge = document.createElement('span');
+		badge.className = 'dchat-noexport-badge';
+		badge.textContent = 'No exports';
+		badge.title = 'The creator turned off exports: no 3D model download or code copy';
+		actions.appendChild(badge);
 	}
-	for (const cs of scenes) {
-		const item = document.createElement('div');
-		item.className = 'dchat-scene-item dchat-community-scene';
-		item.dataset.sceneId = cs.id || '';
-
-		const thumbWrap = document.createElement('div');
-		thumbWrap.className = 'dchat-community-thumb';
-		thumbWrap.title = 'Load this scene';
-		const thumbSrc = communityThumbUrl(cs);
-		if (thumbSrc) {
-			const img = document.createElement('img');
-			img.alt = '';
-			img.src = thumbSrc;
-			img.loading = 'lazy';
-			img.decoding = 'async';
-			img.addEventListener('load', () => thumbWrap.classList.add('has-image'));
-			img.addEventListener('error', () => { img.remove(); thumbWrap.classList.remove('has-image'); });
-			thumbWrap.appendChild(img);
-		}
-		thumbWrap.addEventListener('click', (e) => {
-			e.stopPropagation();
-			loadCommunityScene(cs).catch(() => {});
-		});
-
-		const body = document.createElement('div');
-		body.className = 'dchat-community-scene-body';
-
-		const nameRow = document.createElement('div');
-		nameRow.className = 'dchat-scene-info dchat-community-scene-name-row';
-
-		const name = document.createElement('div');
-		name.className = 'dchat-scene-name';
-		name.textContent = cs.name;
-		name.title = cs.name + (cs.id ? ` (${cs.id})` : '');
-		nameRow.appendChild(name);
-		appendCommunityDatesEl(nameRow, cs, { versioned: true });
-
-		const descWrap = document.createElement('div');
-		descWrap.className = 'dchat-community-desc-wrap';
-
-		const actions = document.createElement('div');
-		actions.className = 'dchat-scene-actions dchat-community-scene-actions-row';
-
-		const loadKey = communitySceneKeyFrom(cs);
-		if (loadKey && activeScene?.communityKey === loadKey) {
-			item.classList.add('active');
-		}
-
-		const load = document.createElement('button');
-		load.className = 'dchat-btn';
-		load.textContent = 'Load';
-		load.addEventListener('click', () => { loadCommunityScene(cs).catch(() => {}); });
-
-		const share = document.createElement('button');
-		share.className = 'dchat-btn';
-		share.textContent = 'Share';
-		share.addEventListener('click', () => {
-			showShareModal(sharePayloadFromMeta(cs));
-		});
-
-		const rename = document.createElement('button');
-		rename.className = 'dchat-btn';
-		rename.textContent = 'Rename';
-		rename.addEventListener('click', () => showRenameModal(cs));
-
-		actions.append(load, share, rename);
-		// The creator gets an exports toggle.
-		const owned = !!ownerKeyFor(cs.id);
-		const exportsOff = cs.allowExport === false;
-		if (exportsOff) {
-			const badge = document.createElement('span');
-			badge.className = 'dchat-noexport-badge';
-			badge.textContent = 'No exports';
-			badge.title = 'The creator turned off exports: no 3D model download or code copy';
-			nameRow.appendChild(badge);
-		}
-		if (owned) {
-			const updateBtn = document.createElement('button');
-			updateBtn.type = 'button';
-			updateBtn.className = 'dchat-btn dchat-community-update-btn';
-			updateBtn.textContent = 'Update with current scene';
-			updateBtn.title = 'Replace this upload with the scene you have open. The share link stays the same.';
-			updateBtn.addEventListener('click', () => {
-				uploadCurrentSceneToCommunity({
-					updateTarget: {
-						id: cs.id,
-						name: cs.name,
-						version: cs.version || 1,
-						allowExport: cs.allowExport !== false,
-						genre: cs.genre || '',
-						subGenre: cs.subGenre || '',
-					},
-					updateOnly: true,
-				});
+	if (owned) {
+		const updateBtn = document.createElement('button');
+		updateBtn.type = 'button';
+		updateBtn.className = 'dchat-btn dchat-community-update-btn';
+		updateBtn.textContent = 'Update with current scene';
+		updateBtn.title = 'Replace this upload with the scene you have open. The share link stays the same.';
+		updateBtn.addEventListener('click', () => {
+			uploadCurrentSceneToCommunity({
+				updateTarget: {
+					id: cs.id,
+					name: cs.name,
+					version: cs.version || 1,
+					allowExport: cs.allowExport !== false,
+					genre: cs.genre || '',
+					subGenre: cs.subGenre || '',
+				},
+				updateOnly: true,
 			});
-			actions.appendChild(updateBtn);
-			const toggle = document.createElement('button');
-			toggle.className = 'dchat-btn secondary';
-			toggle.dataset.communityExportToggle = cs.id;
-			toggle.textContent = exportsOff ? 'Allow exports' : 'Block exports';
-			toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
-			toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
-			actions.appendChild(toggle);
-		}
-		GSMerge.decorateCommunityRow(actions, cs); // "Merge" pick button
-		bindCommunityDescription(descWrap, cs);
-		const genreWrap = document.createElement('div');
-		genreWrap.className = 'dchat-community-genre-wrap';
-		bindCommunityGenre(genreWrap, cs);
-		body.append(nameRow, descWrap, genreWrap, actions);
-		item.append(thumbWrap, body);
-		container.appendChild(item);
+		});
+		actions.appendChild(updateBtn);
+		const toggle = document.createElement('button');
+		toggle.className = 'dchat-btn secondary';
+		toggle.dataset.communityExportToggle = cs.id;
+		toggle.textContent = exportsOff ? 'Allow exports' : 'Block exports';
+		toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
+		toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
+		actions.appendChild(toggle);
 	}
+	GSMerge.decorateCommunityRow(actions, cs);
+}
+
+function liveCommunityThumb(cs) {
+	if (!cs?.id || activeScene?.communityId !== cs.id) return '';
+	const mode = playbackSceneMode(sceneEnv.dim);
+	if (mode !== '2d' && mode !== '2.5d') return '';
+	const now = Date.now();
+	if (cs._liveThumb && cs._liveThumbAt && now - cs._liveThumbAt < 2000) return cs._liveThumb;
+	let url = '';
+	try { url = captureCommunityThumbnail() || ''; } catch { url = ''; }
+	cs._liveThumb = url;
+	cs._liveThumbAt = now;
+	return url;
+}
+
+// Existing 2D uploads often have no preview. Opening one captures the page
+// that is actually playing and stores it when the scene has none (or only a
+// 3D shot). The uploader's owner key can replace a preview too.
+function scheduleCommunityPreviewBackfill(sceneId) {
+	if (!sceneId) return;
+	const mode = playbackSceneMode(sceneEnv.dim);
+	if (mode !== '2d' && mode !== '2.5d') return;
+	let tries = 0;
+	const run = () => {
+		tries += 1;
+		if (activeScene?.communityId !== sceneId) return;
+		let thumb = '';
+		try { thumb = captureCommunityThumbnail() || ''; } catch { thumb = ''; }
+		if (!thumb) {
+			if (tries < 3) setTimeout(run, 700);
+			return;
+		}
+		fetch(`/api/community/${encodeURIComponent(sceneId)}/thumbnail`, {
+			method: 'PUT',
+			headers: ownerHeaders(sceneId, { 'Content-Type': 'application/json' }),
+			body: JSON.stringify({ thumbnail: thumb }),
+		}).then(async (res) => {
+			const data = await res.json().catch(() => ({}));
+			if (res.ok && data.ok) refreshCommunityScenes();
+		}).catch(() => {});
+	};
+	setTimeout(run, 700);
+}
+
+function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
+	renderCommunityPager(container, scenes, {
+		emptyText,
+		thumbUrl: communityThumbUrl,
+		isActive: (cs) => {
+			const key = communitySceneKeyFrom(cs);
+			return !!(key && activeScene?.communityKey === key);
+		},
+		isOwner: (cs) => !!ownerKeyFor(cs.id),
+		onPlay: (cs) => { loadCommunityScene(cs).catch(() => {}); },
+		onShare: (cs) => showShareModal(sharePayloadFromMeta(cs)),
+		onRename: (cs) => showRenameModal(cs),
+		bindDescription: bindCommunityDescription,
+		bindGenre: bindCommunityGenre,
+		appendDates: (parent, cs) => appendCommunityDatesEl(parent, cs, { versioned: true }),
+		fillActions: fillCommunityOwnerActions,
+		ownerHeaders,
+		liveThumb: liveCommunityThumb,
+	});
 }
 
 function renderCommunityGenresFilters() {
@@ -5020,6 +5081,7 @@ function loadCommunityScene(cs) {
 			const resolvedKey = communitySceneKeyFrom({ id: cs.id || data.id, url: cs.url || data.url }) || key;
 			const loaded = await loadSceneData(data, data.name || name, { key: resolvedKey, source: 'community', extra: communitySceneFields(data, resolvedKey) });
 			finishCommunityLoadUi();
+			scheduleCommunityPreviewBackfill(cs.id || data.id);
 			return reportSceneLoaded(loaded);
 		}))
 		.catch(err => {

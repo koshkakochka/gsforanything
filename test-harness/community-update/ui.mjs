@@ -88,7 +88,7 @@ try {
 
 	await page.evaluate((id) => {
 		const row = document.querySelector(`.dchat-community-scene[data-scene-id="${id}"]`);
-		[...row.querySelectorAll('button')].find((b) => b.textContent === 'Load').click();
+		[...row.querySelectorAll('button')].find((b) => b.textContent === 'Play').click();
 	}, seeded.id);
 	await page.waitForFunction((id) => {
 		const row = document.querySelector(`.dchat-community-scene[data-scene-id="${id}"]`);

@@ -1753,12 +1753,11 @@
 			flex: 1 1 auto;
 			min-height: 120px;
 			overflow-y: auto;
-			display: grid;
-			grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+			display: flex;
+			flex-direction: column;
 			gap: 14px;
 			align-content: start;
-			align-items: start;
-			grid-auto-rows: min-content;
+			align-items: stretch;
 			margin-top: 10px;
 		}
 		#dchat-community-list::-webkit-scrollbar, #dchat-community-genres-list::-webkit-scrollbar { width: 8px; }
@@ -1767,7 +1766,7 @@
 			grid-column: 1 / -1;
 		}
 		@media (max-width: 600px) {
-			#dchat-community-list, #dchat-community-genres-list { grid-template-columns: 1fr; }
+			#dchat-community-list, #dchat-community-genres-list { gap: 10px; }
 		}
 
 		#dchat-current-scene {
@@ -2685,6 +2684,176 @@
 		}
 		.dchat-community-scene-actions-row .dchat-community-update-btn {
 			flex: 1 1 100%;
+		}
+
+		/* One scene at a time. Solid fills only: backdrop-filter heats phones. */
+		#dchat-community-list > .gs-comm-pager,
+		#dchat-community-genres-list > .gs-comm-pager {
+			background: #1a1c28;
+			border: 1px solid #3a3d52;
+			border-radius: 14px;
+			overflow: hidden;
+			transform: none;
+			box-shadow: none;
+		}
+		#dchat-community-list > .gs-comm-pager:hover,
+		#dchat-community-genres-list > .gs-comm-pager:hover,
+		#dchat-community-list > .gs-comm-pager:focus-within,
+		#dchat-community-genres-list > .gs-comm-pager:focus-within,
+		#dchat-community-list > .gs-comm-pager.active,
+		#dchat-community-genres-list > .gs-comm-pager.active {
+			transform: none;
+			background: #1a1c28;
+			border-color: #9eb6ff;
+			box-shadow: none;
+		}
+		.gs-comm-stage {
+			min-height: 180px;
+			background: #101218;
+			cursor: pointer;
+		}
+		.gs-comm-badge {
+			position: absolute;
+			top: 10px;
+			left: 10px;
+			z-index: 1;
+			padding: 4px 10px;
+			border-radius: 999px;
+			font: 700 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			letter-spacing: 0.04em;
+			color: #101218;
+		}
+		.gs-comm-badge-2d { background: #7dcea0; }
+		.gs-comm-badge-25d { background: #f0c674; }
+		.gs-comm-badge-3d { background: #9eb6ff; }
+		.gs-comm-nav {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 8px;
+			padding: 10px 12px;
+			background: #222433;
+		}
+		.gs-comm-nav-btn {
+			min-width: 72px;
+			min-height: 44px;
+		}
+		.gs-comm-indicator {
+			font: 700 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			color: #f4f4f8;
+		}
+		.gs-comm-body { background: #1a1c28; }
+		#dchat-community-list .gs-comm-title,
+		#dchat-community-genres-list .gs-comm-title {
+			margin: 0;
+			font-size: 22px;
+			line-height: 1.25;
+			color: #f7f7fb;
+			display: block;
+			-webkit-line-clamp: unset;
+			white-space: normal;
+		}
+		.gs-comm-author {
+			margin: 0;
+			font-size: 13px;
+			color: #c8cad8;
+		}
+		#dchat-community-list .gs-comm-pager .dchat-community-desc,
+		#dchat-community-genres-list .gs-comm-pager .dchat-community-desc {
+			background: #2c2e3e;
+			border-color: #6d7088;
+		}
+		#dchat-community-list .gs-comm-pager .dchat-community-desc.is-readonly,
+		#dchat-community-genres-list .gs-comm-pager .dchat-community-desc.is-readonly,
+		#dchat-community-list .gs-comm-pager .dchat-community-desc:read-only,
+		#dchat-community-genres-list .gs-comm-pager .dchat-community-desc:read-only {
+			background: #222433;
+			border-color: #3a3d52;
+		}
+		.gs-comm-play {
+			flex: 1 1 100%;
+			min-height: 44px;
+			font-size: 15px;
+		}
+		.gs-comm-comments {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			margin-top: 4px;
+			padding-top: 10px;
+			border-top: 1px solid #3a3d52;
+			background: #1a1c28;
+		}
+		.gs-comm-comments-title {
+			margin: 0;
+			font-size: 15px;
+			color: #f4f4f8;
+		}
+		.gs-comm-comments-list {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+		}
+		.gs-comm-comments-status {
+			margin: 0;
+			font-size: 13px;
+			color: #b7b9c8;
+		}
+		.gs-comm-comment {
+			background: #222433;
+			border: 1px solid #3a3d52;
+			border-radius: 10px;
+			padding: 8px 10px;
+		}
+		.gs-comm-comment-who {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			flex-wrap: wrap;
+			margin-bottom: 4px;
+		}
+		.gs-comm-comment-who strong { color: #f4f4f8; font-size: 13px; }
+		.gs-comm-comment-who time { color: #b7b9c8; font-size: 12px; }
+		.gs-comm-comment-delete { min-height: 32px; margin-left: auto; }
+		.gs-comm-comment-text {
+			margin: 0;
+			white-space: pre-wrap;
+			word-break: break-word;
+			color: #f4f4f8;
+			font: 400 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		.gs-comm-comment-form {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			position: relative;
+		}
+		.gs-comm-comment-form input[type="text"],
+		.gs-comm-comment-form textarea {
+			box-sizing: border-box;
+			width: 100%;
+			border: 1px solid #6d7088;
+			border-radius: 8px;
+			background: #2c2e3e;
+			color: #fff;
+			font: 400 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			padding: 8px 10px;
+			min-height: 44px;
+		}
+		.gs-comm-comment-form textarea { min-height: 72px; resize: vertical; }
+		.gs-comm-comment-submit { min-height: 44px; align-self: flex-start; }
+		.gs-comm-hp {
+			position: absolute;
+			left: -10000px;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+		}
+		@media (max-width: 600px) {
+			#dchat-community-list .gs-comm-title,
+			#dchat-community-genres-list .gs-comm-title { font-size: 20px; }
+			.gs-comm-stage { min-height: 160px; }
+			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comment-submit { min-height: 44px; }
 		}
 
 		/* Nested sub-tabs (Chat Scene|Theme, Community Scenes|Themes|Genres) */

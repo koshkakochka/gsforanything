@@ -147,7 +147,7 @@ const inspectGrid = (p) => p.evaluate(() => {
     heights: rects.map((r) => r.h),
     thumbs: tiles.filter((t) => t.querySelector('.dchat-community-thumb')).length,
     thumbImgs: tiles.filter((t) => t.querySelector('.dchat-community-thumb img')).length,
-    hasLoad: tiles.every((t) => [...t.querySelectorAll('button')].some((b) => /^Load$/i.test(b.textContent.trim()))),
+    hasLoad: tiles.every((t) => [...t.querySelectorAll('button')].some((b) => /^Play$/i.test(b.textContent.trim()))),
     hasShare: tiles.every((t) => [...t.querySelectorAll('button')].some((b) => /^Share$/i.test(b.textContent.trim()))),
     hasMerge: tiles.filter((t) => t.querySelector('.gs-merge-row-btn')).length,
     placeholders: tiles.filter((t) => t.querySelector('.dchat-community-thumb') && !t.querySelector('.dchat-community-thumb img')).length,
@@ -191,17 +191,20 @@ function moreBlueThanRed(c) { return c.b > c.r + 25 && c.b > 40; }
   const p = await newPage({ width: 1280, height: 860 });
   await openCommunity(p, { expand: true });
   const g = await inspectGrid(p);
-  ok('[desktop] list is a CSS grid', g.display === 'grid', JSON.stringify(g));
-  ok('[desktop] several tiles', g.tileCount >= 5, String(g.tileCount));
-  ok('[desktop] more than one column when wide', g.colCount >= 2, `cols=${g.colCount} listW=${g.listW} tmpl=${g.gridTemplateColumns}`);
+  ok('[desktop] list is one column', g.display === 'flex', JSON.stringify(g));
+  ok('[desktop] one scene at a time', g.tileCount === 1, String(g.tileCount));
+  ok('[desktop] page indicator', await p.evaluate(() => /\d+ of \d+/.test(document.querySelector('#dchat-community-list')?.innerText || '')), );
   ok('[desktop] large tiles (~240px+)', g.widths.every((w) => w >= 220), JSON.stringify(g.widths));
   ok('[desktop] tiles are tall (thumb + body)', g.heights.every((h) => h >= 180), JSON.stringify(g.heights));
   ok('[desktop] every tile has a thumb box', g.thumbs === g.tileCount);
-  ok('[desktop] seeded thumbs appear as images', g.thumbImgs >= 3, String(g.thumbImgs));
   ok('[desktop] scenes without thumbs keep a placeholder', g.placeholders >= 1, String(g.placeholders));
-  ok('[desktop] Load / Share / Merge still present', g.hasLoad && g.hasShare && g.hasMerge >= 2, JSON.stringify({ load: g.hasLoad, share: g.hasShare, merge: g.hasMerge }));
-  // Every tile has a description section, including scenes with no description.
-  const written = g.descs.find((d) => d && d.value.includes('Already written'));
+  await p.evaluate((id) => window.__gsCommunityShowScene(id), seeds[0].id);
+  const withThumb = await inspectGrid(p);
+  ok('[desktop] seeded thumbs appear as images', withThumb.thumbImgs >= 1, String(withThumb.thumbImgs));
+  ok('[desktop] Play / Share / Merge still present', withThumb.hasLoad && withThumb.hasShare && withThumb.hasMerge >= 1, JSON.stringify({ play: withThumb.hasLoad, share: withThumb.hasShare, merge: withThumb.hasMerge }));
+  await p.evaluate((id) => window.__gsCommunityShowScene(id), seeds[1].id);
+  const described = await inspectGrid(p);
+  const written = described.descs.find((d) => d && d.value.includes('Already written'));
   ok('[desktop] existing description shown', !!(written && written.value.includes('second line')), JSON.stringify(written));
   ok('[desktop] every tile has a description section', g.descs.length === g.tileCount && g.descs.every((d) => d), JSON.stringify(g.descs));
   const emptyDescs = g.descs.filter((d) => d && d.value === '');
@@ -263,7 +266,7 @@ function moreBlueThanRed(c) { return c.b > c.r + 25 && c.b > 40; }
   const p = await newPage({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await openCommunity(p, { expand: true });
   const g = await inspectGrid(p);
-  ok('[phone] list is a CSS grid', g.display === 'grid', JSON.stringify({ display: g.display, tmpl: g.gridTemplateColumns }));
+  ok('[phone] list is one column', g.display === 'flex', JSON.stringify({ display: g.display, tmpl: g.gridTemplateColumns }));
   ok('[phone] one column', g.colCount === 1, `cols=${g.colCount} listW=${g.listW} tmpl=${g.gridTemplateColumns}`);
   ok('[phone] tiles nearly full width', g.widths.every((w) => w >= g.listW * 0.8), JSON.stringify({ widths: g.widths, listW: g.listW }));
   ok('[phone] tiles are tall (not collapsed)', g.heights.every((h) => h >= 180), JSON.stringify(g.heights));

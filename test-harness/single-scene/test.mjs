@@ -92,9 +92,10 @@ async function loadFromCommunity(p, id, { wait = true } = {}) {
     if (found) break; await sleep(150);
   }
   const clicked = await p.evaluate((id) => {
+    window.__gsCommunityShowScene?.(id);
     const rows = [...document.querySelectorAll('#dchat-community-list .dchat-scene-item')];
     const row = rows.find(r => (r.querySelector('.dchat-scene-name')?.title || '').includes(`(${id})`));
-    const btn = row && [...row.querySelectorAll('button')].find(x => x.textContent.trim() === 'Load');
+    const btn = row && [...row.querySelectorAll('button')].find(x => x.textContent.trim() === 'Play');
     if (btn) btn.click(); return !!btn;
   }, id);
   if (wait) await sleep(2500);
