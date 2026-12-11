@@ -20,6 +20,7 @@ import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
+import { mountMcpSettings, fillMcpCall } from './mcpChat.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -590,6 +591,9 @@ function handleMenuAction(action) {
 		case 'chatSection:prompt':
 			setChatSection('prompt');
 			break;
+		case 'chatSection:mcp':
+			setChatSection('mcp');
+			break;
 	}
 }
 
@@ -624,6 +628,8 @@ let isLoading = false;
 let sceneSendQueue = [];
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
 installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
+mountMcpSettings(document.getElementById('gs-mcp-panel'));
+mountMcpSettings(document.getElementById('gs-chatbots-mcp'));
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
 let backendLabels = {}; // id -> display label from /api/backends
 let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from /api/backends
@@ -877,7 +883,7 @@ const communityLoadInflight = new Map();
 let communityLoadTicket = 0;
 // Applies run one at a time so two loads can't scene.add while the other is still executing.
 let communityApplyChain = Promise.resolve();
-let chatSection = 'scene'; // Chat tab: 'scene' | 'theme' | 'prompt'
+let chatSection = 'scene'; // Chat tab: 'scene' | 'theme' | 'prompt' | 'mcp'
 let displayOnlyMode = false; // share URL opened with editor chrome stripped
 let pendingShare = null; // share modal payload { id, name, editorUrl, viewUrl }
 // Community upload: "Allow others to export this scene" (Publish to Community
@@ -1642,6 +1648,12 @@ function renderDomChat() {
 
 	desktopChatMessages.innerHTML = '';
 	for (const msg of displayMessages) {
+		if (msg.mcpCall) {
+			const details = document.createElement('details');
+			fillMcpCall(details, msg.mcpCall);
+			desktopChatMessages.appendChild(details);
+			continue;
+		}
 		const bubble = document.createElement('div');
 		bubble.className = 'dchat-msg ' + (msg.role === 'user' ? 'user' : 'assistant');
 		const text = document.createElement('div');
@@ -5211,7 +5223,7 @@ function setCommunitySection(section) {
 }
 
 function setChatSection(section) {
-	chatSection = section === 'theme' || section === 'prompt' ? section : 'scene';
+	chatSection = section === 'theme' || section === 'prompt' || section === 'mcp' ? section : 'scene';
 	document.querySelectorAll('#dchat-chat-subtabs .dchat-subtab').forEach(btn => {
 		btn.classList.toggle('active', btn.dataset.chatSection === chatSection);
 	});
@@ -5221,6 +5233,8 @@ function setChatSection(section) {
 	if (themeSec) themeSec.classList.toggle('active', chatSection === 'theme');
 	const promptSec = document.getElementById('dchat-chat-section-prompt');
 	if (promptSec) promptSec.classList.toggle('active', chatSection === 'prompt');
+	const mcpSec = document.getElementById('dchat-chat-section-mcp');
+	if (mcpSec) mcpSec.classList.toggle('active', chatSection === 'mcp');
 	renderDomChat();
 }
 
