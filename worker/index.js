@@ -160,7 +160,8 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
         { role: "system", content: systemPrompt },
         ...messagesForProvider(messages, "openai"),
       ],
-      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto" } : {}),
+      // gpt-6.1-sol rejects function tools unless reasoning is off on Chat Completions.
+      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto", ...(hostname === "api.openai.com" ? { reasoning_effort: "none" } : {}) } : {}),
     }),
   });
   const text = await res.text();
