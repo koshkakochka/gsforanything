@@ -183,11 +183,22 @@ bot.on('thinking', () => {
 	window.__robotEmotion = emotion;
 	window.__robotBubble = '';
 });
+bot.on('token', (info) => {
+	emotion = moodFrom(info);
+	fullText = String(info && info.text || '');
+	shown = fullText.length;
+	talkLeft = Math.max(talkLeft, 0.45);
+	bubbleAlpha = 1;
+	window.__robotEmotion = emotion;
+	window.__robotBubble = fullText;
+});
 bot.on('reply', (info) => {
 	emotion = moodFrom(info);
-	fullText = String(info && info.text || '').trim();
-	shown = 0;
-	talkLeft = Math.min(4.5, 0.9 + fullText.length * 0.045);
+	const next = String(info && info.text || '').trim();
+	const same = next === fullText;
+	fullText = next;
+	shown = same ? fullText.length : 0;
+	talkLeft = same ? Math.max(talkLeft, 0.6) : Math.min(4.5, 0.9 + fullText.length * 0.045);
 	bubbleAlpha = 1;
 	window.__robotEmotion = emotion;
 	window.__robotBubble = fullText;

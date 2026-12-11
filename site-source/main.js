@@ -67,6 +67,7 @@ import './p5Import.js';
 import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
+import { closedThemeBlocks, createVrExecQueue, eventsFromLegacyChat, isAbortError, iterateNormalizedSse, liveSceneDisplay, normalizeOllamaStream, openVrExecPreview } from './llmStream.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 import { createDesktopUi } from './desktopUi.js';
 import { createModelAssets, initModelGenPanel, readModelGenSettings } from './modelGen.js';
@@ -634,6 +635,9 @@ let messages = [];       // Full messages for API context (includes raw code blo
 let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
+let sceneAbort = null;
+let sceneStreamLive = false;
+let streamCodePreview = null;
 // Scene messages sent while a reply is in flight. The input is cleared by the
 // caller, so each one is drawn immediately and sent, in order, when the
 // current request finishes.
@@ -834,6 +838,72 @@ async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 1
 	const toolCalls = toolCallsFromChatCompletion({ choices: [{ message: data.message }] });
 	return { content: [{ text: data.message?.content || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
 }
+
+// Token stream from the local Ollama daemon. A JSON body (stream ignored, or an
+// error object) is still delivered as one delta so the caller can fall back.
+async function* iterateOllamaChat(systemPrompt, chatMessages, model, maxTokens, tools, signal) {
+	if (!IS_LOCAL_PAGE) throw new Error(OLLAMA_UNAVAILABLE_HOSTED_MSG);
+	if (!model) throw new Error('No Ollama model selected.');
+	const ollamaTools = toolsForProvider(tools, 'ollama');
+	let res;
+	try {
+		res = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+			method: 'POST',
+			signal,
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				model,
+				stream: true,
+				options: { num_predict: maxTokens },
+				messages: messagesForProvider([{ role: 'system', content: systemPrompt }, ...chatMessages], 'ollama'),
+				...(ollamaTools.length ? { tools: ollamaTools } : {})
+			})
+		});
+	} catch (err) {
+		if (isAbortError(err)) throw err;
+		throw new Error(`Could not reach Ollama at ${OLLAMA_BASE_URL}. Make sure Ollama is running.`);
+	}
+	if (!res.ok) {
+		const text = await res.text();
+		let data;
+		try { data = JSON.parse(text); } catch { data = { error: text.slice(0, 150) }; }
+		throw new Error(data.error || `Ollama error: ${res.status}`);
+	}
+	const ct = (res.headers.get('content-type') || '').toLowerCase();
+	if (ct.includes('application/json') && !ct.includes('ndjson') && !ct.includes('stream')) {
+		const data = await res.json();
+		if (data.error) throw new Error(typeof data.error === 'string' ? data.error : 'Ollama error');
+		const calls = toolCallsFromChatCompletion({ choices: [{ message: data.message }] });
+		yield* eventsFromLegacyChat({ content: [{ text: data.message?.content || '' }], ...(calls.length ? { toolCalls: calls } : {}) });
+		return;
+	}
+	yield* normalizeOllamaStream(res.body, signal);
+}
+
+function sceneStoppable() {
+	return !!(isLoading && sceneAbort && selectedBackend !== 'agent');
+}
+
+function syncSceneSendButtons() {
+	const stop = sceneStoppable();
+	for (const btn of [sendButton, desktopSendButton]) {
+		if (!btn) continue;
+		btn.textContent = stop ? 'Stop' : 'Send';
+		btn.disabled = !!(isLoading && !stop);
+		btn.setAttribute('aria-label', stop ? 'Stop' : 'Send');
+	}
+}
+
+function themeStoppable() {
+	return !!(themeChatLoading && themeAbort);
+}
+
+function syncThemeSendButton() {
+	if (!dchatThemeChatSend) return;
+	const stop = themeStoppable();
+	dchatThemeChatSend.textContent = stop ? 'Stop' : 'Send';
+	dchatThemeChatSend.setAttribute('aria-label', stop ? 'Stop' : 'Send');
+}
 let keyboardShift = false;    // uppercase next character key
 let keyboardSymbols = false;  // symbol layer toggled on
 // VR windows (vrWindows.js). Every in-headset window is a live DOM element
@@ -949,6 +1019,7 @@ let pendingRenameKind = 'scene'; // 'scene' | 'theme'
 let currentTheme = null; // last applied theme object { name, cssVars, customCSS }
 let themeChatMessages = []; // API context for /api/theme-chat
 let themeChatLoading = false;
+let themeAbort = null;
 let themeSendQueue = [];
 let systemObjectIds = new Set();
 let systemOverlayIds = new Set();
@@ -1702,10 +1773,11 @@ function renderDomChat() {
 			for (const att of msg.attachments) strip.appendChild(renderAttachmentThumb(att, { removable: false }));
 			bubble.appendChild(strip);
 		}
+		if (msg.streaming) bubble.classList.add('streaming');
 		if (msg.history) GSContext.decorateBubble(bubble, msg); // restored creation history
 		desktopChatMessages.appendChild(bubble);
 	}
-	if (isLoading) {
+	if (isLoading && !sceneStreamLive) {
 		const thinking = document.createElement('div');
 		thinking.className = 'dchat-msg thinking';
 		thinking.textContent = thinkingStatusText();
@@ -3367,6 +3439,7 @@ function buildCodeEditorSource() {
 	executedCodeBlocks.forEach((code, i) => {
 		chunks.push(`// --- block ${i} ---\n${String(code).trim()}`);
 	});
+	if (streamCodePreview) chunks.push(`// --- streaming ---\n${String(streamCodePreview).replace(/\s+$/, '')}`);
 	return chunks.join('\n\n');
 }
 
@@ -3389,6 +3462,7 @@ function parseCodeEditorSource(text) {
 		const label = m[1].trim();
 		const code = (m[2] || '').trim();
 		if (!code) continue;
+		if (label === 'streaming' || label.startsWith('streaming ')) continue;
 		const sceneMatch = label.match(/^scene\[([^\]]+)\]/);
 		if (sceneMatch) {
 			if (activeScene && sceneMatch[1] === activeScene.id) (sceneBlocks ||= []).push(code);
@@ -5523,6 +5597,7 @@ function appendThemeChatBubble(role, content, attachments) {
 	}
 	dchatThemeChatMessages.appendChild(div);
 	dchatThemeChatMessages.scrollTop = dchatThemeChatMessages.scrollHeight;
+	return div;
 }
 
 function applyThemeReply(raw, { alreadyStored = false } = {}) {
@@ -5574,6 +5649,9 @@ async function sendThemeChat(queued) {
 		: thinkingStatusText());
 	dchatThemeChatMessages?.lastChild?.classList.add('gs-theme-pending');
 	renderDomChat();
+	let themeRaw = '';
+	let themeBubble = null;
+	let themeTextEl = null;
 	try {
 		if (useAgent) {
 			if (!agentLink?.isPaired()) throw new Error('No external agent is connected. Pair one above, then send again.');
@@ -5591,40 +5669,74 @@ async function sendThemeChat(queued) {
 			return;
 		}
 		agentLink?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
-		let data;
-		if (selectedBackend === 'ollama') {
-			data = await callOllamaDirect(
-				cachedPrompts?.themePrompt || '',
-				themeChatMessages.map(m => ({ role: m.role, content: m.content })),
-				selectedOllamaModel,
-				4096
-			);
-		} else {
-			const response = await fetch('/api/theme-chat', {
+		themeAbort = new AbortController();
+		syncThemeSendButton();
+		let appliedThemes = 0;
+		const applyArrivedThemes = (text) => {
+			const themes = closedThemeBlocks(text);
+			while (appliedThemes < themes.length) {
+				const theme = themes[appliedThemes++];
+				if (theme.cssOnly) {
+					applyTheme({
+						name: currentTheme?.name || 'Custom CSS',
+						cssVars: { ...(currentTheme?.cssVars || DEFAULT_THEME.cssVars) },
+						customCSS: theme.customCSS
+					}, { announce: true });
+				} else applyTheme(theme, { announce: true });
+			}
+		};
+		const themeMessages = themeChatMessages.map(m => ({ role: m.role, content: m.content }));
+		const events = selectedBackend === 'ollama'
+			? iterateOllamaChat(cachedPrompts?.themePrompt || '', themeMessages, selectedOllamaModel, 4096, [], themeAbort.signal)
+			: iterateNormalizedSse(await fetch('/api/theme-chat', {
 				method: 'POST',
+				signal: themeAbort.signal,
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					messages: themeChatMessages.map(m => ({ role: m.role, content: m.content })),
-					backend: selectedBackend
-				})
-			});
-			const responseText = await response.text();
-			try { data = JSON.parse(responseText); }
-			catch { throw new Error(`Server returned non-JSON (${response.status}): ${responseText.slice(0, 120)}`); }
-			if (!response.ok) throw new Error(data.error || `API error: ${response.status}`);
+				body: JSON.stringify({ messages: themeMessages, backend: selectedBackend, stream: true })
+			}), themeAbort.signal);
+		for await (const event of events) {
+			if (event.type === 'error') throw new Error(event.message || 'Theme chat failed.');
+			if (event.type !== 'delta' || !event.text) continue;
+			if (!themeBubble) {
+				clearThemePending();
+				themeBubble = appendThemeChatBubble('assistant', '');
+				themeBubble?.classList.add('streaming');
+				themeTextEl = themeBubble?.querySelector('.dchat-msg-text') || null;
+			}
+			themeRaw += event.text;
+			if (themeTextEl) themeTextEl.textContent = themeRaw;
+			applyArrivedThemes(themeRaw);
+			if (dchatThemeChatMessages) dchatThemeChatMessages.scrollTop = dchatThemeChatMessages.scrollHeight;
 		}
-		const rawText = data.content?.[0]?.text || data.content || 'No response';
-		const raw = typeof rawText === 'string' ? rawText : (Array.isArray(rawText) ? rawText.map(p => p.text || '').join('') : String(rawText));
-		themeChatMessages.push({ role: 'assistant', content: raw });
-		applyThemeReply(raw, { alreadyStored: true });
-		agentLink?.mirror('assistant', raw, { channel: 'theme' });
+		const stored = themeRaw || 'No response';
+		const { displayText } = parseThemeJsonBlocks(stored);
+		if (!themeBubble) {
+			clearThemePending();
+			themeBubble = appendThemeChatBubble('assistant', displayText || '(theme applied)');
+		} else {
+			themeBubble.classList.remove('streaming');
+			if (themeTextEl) themeTextEl.textContent = displayText || '(theme applied)';
+		}
+		themeChatMessages.push({ role: 'assistant', content: stored });
+		agentLink?.mirror('assistant', stored, { channel: 'theme' });
 	} catch (err) {
+		if (isAbortError(err) || themeAbort?.signal.aborted) {
+			clearThemePending();
+			if (themeBubble) themeBubble.classList.remove('streaming');
+			if (themeRaw) {
+				if (themeTextEl) themeTextEl.textContent = themeRaw;
+				themeChatMessages.push({ role: 'assistant', content: themeRaw });
+			}
+			updateStatus('Stopped', '');
+			return;
+		}
 		clearThemePending();
 		appendThemeChatBubble('system', `Error: ${err.message}`);
 		updateStatus(`Theme chat error: ${err.message}`, 'error');
 	} finally {
+		themeAbort = null;
 		themeChatLoading = false;
-		if (dchatThemeChatSend) dchatThemeChatSend.disabled = false;
+		syncThemeSendButton();
 		renderDomChat();
 		pumpThemeSendQueue();
 	}
@@ -7203,6 +7315,38 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 // ============================================================================
 // Claude API Integration (via proxy server)
 // ============================================================================
+
+// Run one closed vr-exec body. The caller only passes a body whose fence has
+// already closed, so a half-written block never reaches executeVrCode.
+async function runStreamedVrBlock(code, index, shownBlocks, replyBubble, turnEpoch) {
+	if (turnEpoch !== sceneEpoch) return { ran: false, fixed: false };
+	const blockKey = sessionBlockKey(executedCodeBlocks.length);
+	try {
+		await executeVrCode(code, blockKey);
+		executedCodeBlocks.push(code);
+		notifyCodeEditorExternalChange();
+		return { ran: true, fixed: false };
+	} catch (execErr) {
+		console.error('vr-exec error:', execErr);
+		displayMessages.push({ role: 'assistant', content: `[Code error: ${execErr.message} — auto-fixing...]` });
+		renderDomChat();
+		const fix = await attemptAutoFix(code, execErr.message, execErr.stack, blockKey);
+		if (turnEpoch !== sceneEpoch) return { ran: false, fixed: false };
+		if (fix.success) {
+			executedCodeBlocks.push(fix.code);
+			shownBlocks[index] = fix.code;
+			if (replyBubble) replyBubble.executedBlocks = shownBlocks.slice();
+			displayMessages.push({ role: 'assistant', content: `[Fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}]` });
+			GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}; fixed code:]\n${fix.code}`);
+			notifyCodeEditorExternalChange();
+			return { ran: true, fixed: true };
+		}
+		displayMessages.push({ role: 'assistant', content: `[Auto-fix failed: ${fix.error}]` });
+		GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fix failed: ${fix.error}]`);
+		return { ran: false, fixed: false };
+	}
+}
+
 function pumpSceneSendQueue() {
 	if (isLoading || sceneSendQueue.length === 0) return;
 	const next = sceneSendQueue.shift();
@@ -7258,12 +7402,16 @@ async function sendMessage(userMessage, queued) {
 	// is drawn immediately — otherwise it only appears on the next render (which
 	// previously required a click/interaction to trigger).
 	isLoading = true;
+	sceneAbort = selectedBackend === 'agent' ? null : new AbortController();
+	sceneStreamLive = false;
+	streamCodePreview = null;
 	syncRerunButton();
-	sendButton.disabled = true;
+	syncSceneSendButtons();
 	updateStatus('Sending...', '');
 	renderDomChat();
 
 	let keepLoading = false;
+	let partialRaw = '';
 	try {
 		if (selectedBackend === 'agent') {
 			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
@@ -7283,70 +7431,182 @@ async function sendMessage(userMessage, queued) {
 			return { role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) };
 		}));
 		const mcpTools = () => enabledToolDefs();
-		const requestSceneModel = async () => {
+		const signal = sceneAbort.signal;
+		async function* sceneEvents() {
 			if (selectedBackend === 'ollama') {
-				return callOllamaDirect(
+				yield* iterateOllamaChat(
 					ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '',
 					scenePayload(),
 					selectedOllamaModel,
 					16384,
-					mcpTools()
+					mcpTools(),
+					signal
 				);
+				return;
 			}
 			const response = await fetch('/api/chat', {
 				method: 'POST',
+				signal,
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					// The editor settings note (Environment 2D/3D, Dependencies,
-					// gamepad helper) rides on the newest user message only.
 					messages: scenePayload(),
 					backend: selectedBackend,
 					tools: mcpTools(),
-					// Custom Scene chat prompt from Chat → Prompt (omitted = default).
+					stream: true,
 					...ChatPrompt.requestFields()
 				})
 			});
-			const responseText = await response.text();
-			let parsed;
-			try { parsed = JSON.parse(responseText); } catch { throw new Error(`Server returned non-JSON (${response.status}): ${responseText.slice(0, 120)}`); }
-			if (!response.ok) throw new Error(parsed.error || `API error: ${response.status}`);
-			return parsed;
+			yield* iterateNormalizedSse(response, signal);
+		}
+
+		let steps = 0;
+		let finalRaw = '';
+		let finalBubble = null;
+		let finalBlocks = null;
+		let execCount = 0;
+		let fixCount = 0;
+		let rebuildState = null;
+		const armRebuild = () => {
+			if (rebuildState) return rebuildState.ok;
+			const rebuildToken = sceneRebuildArmed;
+			const rebuildCancelled = rebuildToken && rebuildToken !== sceneRebuildToken;
+			sceneRebuildArmed = 0;
+			if (rebuildCancelled) {
+				setSceneViewStatus('');
+				updateStatus('Switched back', 'connected');
+				rebuildState = { ok: false };
+				return false;
+			}
+			if (rebuildToken) {
+				clearUserObjects();
+				executedCodeBlocks = [];
+				if (activeScene) activeScene.codeBlocks = [];
+				sceneEnv.dim = playbackSceneMode(sceneEnv.dim);
+				setSceneViewStatus('');
+			}
+			rebuildState = { ok: true };
+			return true;
 		};
 
-		let data = await requestSceneModel();
-		let steps = 0;
-		while (Array.isArray(data.toolCalls) && data.toolCalls.length && steps < MCP_MAX_STEPS) {
-			if (turnEpoch !== sceneEpoch) return;
-			steps++;
-			const preamble = data.content?.[0]?.text || '';
-			messages.push({ role: 'assistant', content: preamble, toolCalls: data.toolCalls });
-			if (preamble) displayMessages.push({ role: 'assistant', content: preamble });
-			for (const call of data.toolCalls) {
-				let resultText = '';
-				let isError = false;
-				try {
-					const ran = await callEnabledTool(call.name, call.arguments);
-					resultText = ran.text || '';
-					isError = !!ran.isError;
-				} catch (err) {
-					resultText = err.message || 'The tool call failed.';
-					isError = true;
-				}
-				displayMessages.push({ role: 'assistant', mcpCall: { name: call.name, args: call.arguments, result: resultText, error: isError } });
-				messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: resultText, isError });
-				try { GSContext.recordNote(`MCP ${call.name}: ${String(resultText).slice(0, 200)}`); } catch { /* context log is optional */ }
+		while (steps <= MCP_MAX_STEPS) {
+			if (turnEpoch !== sceneEpoch || signal.aborted) break;
+			const shownBlocks = [];
+			const fenceQueue = createVrExecQueue();
+			let bubble = null;
+			let raw = '';
+			let execChain = Promise.resolve();
+			const toolCalls = [];
+			const paint = () => {
+				if (!bubble) return;
+				bubble.content = liveSceneDisplay(bubble.raw);
+				streamCodePreview = openVrExecPreview(bubble.raw);
+				sceneStreamLive = true;
 				renderDomChat();
+				syncCodeEditorFromState({ force: false });
+			};
+			for await (const event of sceneEvents()) {
+				if (turnEpoch !== sceneEpoch) return;
+				if (signal.aborted) break;
+				if (event.type === 'delta' && event.text) {
+					if (!bubble) {
+						bubble = { role: 'assistant', content: '', raw: '', executedBlocks: shownBlocks, streaming: true, execBlockUi: Object.create(null) };
+						displayMessages.push(bubble);
+					}
+					bubble.raw += event.text;
+					raw = bubble.raw;
+					partialRaw = raw;
+					const fresh = fenceQueue.fresh(bubble.raw);
+					paint();
+					for (const code of fresh) {
+						if (!armRebuild()) continue;
+						const index = shownBlocks.length;
+						shownBlocks.push(code);
+						execChain = execChain.then(async () => {
+							if (signal.aborted || turnEpoch !== sceneEpoch) return;
+							const result = await runStreamedVrBlock(code, index, shownBlocks, bubble, turnEpoch);
+							if (result.ran) execCount++;
+							if (result.fixed) fixCount++;
+							paint();
+						});
+					}
+					if (fresh.length) await execChain;
+				} else if (event.type === 'tool_call' && event.name && event.arguments && typeof event.arguments === 'object') {
+					toolCalls.push({ id: event.id || event.name, name: event.name, arguments: event.arguments });
+				} else if (event.type === 'error') {
+					throw new Error(event.message || 'The model stream failed.');
+				}
 			}
-			if (steps >= MCP_MAX_STEPS) break;
-			updateStatus('Using a tool…', '');
-			data = await requestSceneModel();
+			await execChain;
+			streamCodePreview = null;
+			if (bubble) {
+				bubble.streaming = false;
+				bubble.content = liveSceneDisplay(bubble.raw);
+				bubble.executedBlocks = shownBlocks.slice();
+			}
+			sceneStreamLive = false;
+			if (toolCalls.length && steps < MCP_MAX_STEPS) {
+				steps++;
+				messages.push({ role: 'assistant', content: raw, toolCalls });
+				for (const call of toolCalls) {
+					if (signal.aborted || turnEpoch !== sceneEpoch) break;
+					let resultText = '';
+					let isError = false;
+					try {
+						const ran = await callEnabledTool(call.name, call.arguments);
+						resultText = ran.text || '';
+						isError = !!ran.isError;
+					} catch (err) {
+						resultText = err.message || 'The tool call failed.';
+						isError = true;
+					}
+					displayMessages.push({ role: 'assistant', mcpCall: { name: call.name, args: call.arguments, result: resultText, error: isError } });
+					messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: resultText, isError });
+					try { GSContext.recordNote(`MCP ${call.name}: ${String(resultText).slice(0, 200)}`); } catch { /* context log is optional */ }
+					renderDomChat();
+				}
+				if (signal.aborted) break;
+				updateStatus('Using a tool…', '');
+				sceneStreamLive = false;
+				renderDomChat();
+				continue;
+			}
+			finalRaw = raw || (toolCalls.length ? 'Stopped after too many tool calls.' : (bubble ? raw : 'No response'));
+			finalBubble = bubble;
+			finalBlocks = shownBlocks;
+			break;
 		}
 		if (turnEpoch !== sceneEpoch) return;
-		const rawText = data.content?.[0]?.text || (data.toolCalls?.length ? 'Stopped after too many tool calls.' : 'No response');
-		await applyModelReply(rawText, { turnEpoch, turnBackend, turnModel });
-		agentLink?.mirror('assistant', rawText);
-
+		if (signal.aborted) {
+			for (const msg of displayMessages) if (msg.streaming) msg.streaming = false;
+			if (partialRaw) messages.push({ role: 'assistant', content: partialRaw });
+			updateStatus('Stopped', '');
+			return;
+		}
+		if (!finalRaw) finalRaw = 'No response';
+		messages.push({ role: 'assistant', content: finalRaw });
+		const displayText = liveSceneDisplay(finalRaw) || finalRaw;
+		if (!finalBubble) displayMessages.push({ role: 'assistant', content: displayText, executedBlocks: finalBlocks || [] });
+		else finalBubble.content = displayText;
+		GSContext.recordAssistantTurn({
+			raw: finalRaw, display: displayText, backend: turnBackend, model: turnModel,
+			codeBlockCount: (finalBlocks || []).length, executedBlocks: finalBlocks || []
+		});
+		if (fixCount) GSContext.reviseLastAssistantBlocks(finalBlocks || []);
+		if (execCount > 0) {
+			const fixNote = fixCount > 0 ? ` (${fixCount} auto-fixed)` : '';
+			updateStatus(`Connected — ran ${execCount} block${execCount > 1 ? 's' : ''}${fixNote}`, 'connected');
+		} else updateStatus('Connected', 'connected');
+		notifyCodeEditorExternalChange();
+		renderSceneViewToggle();
+		agentLink?.mirror('assistant', finalRaw);
 	} catch (error) {
+		if (isAbortError(error) || sceneAbort?.signal.aborted) {
+			if (turnEpoch !== sceneEpoch) return;
+			for (const msg of displayMessages) if (msg.streaming) msg.streaming = false;
+			if (partialRaw && messages[messages.length - 1]?.content !== partialRaw) messages.push({ role: 'assistant', content: partialRaw });
+			updateStatus('Stopped', '');
+			return;
+		}
 		console.error('Chat error:', error);
 		if (turnEpoch !== sceneEpoch) return;
 		updateStatus(`Error: ${error.message}`, 'error');
@@ -7357,7 +7617,10 @@ async function sendMessage(userMessage, queued) {
 	} finally {
 		if (!keepLoading) {
 			isLoading = false;
-			sendButton.disabled = false;
+			sceneAbort = null;
+			sceneStreamLive = false;
+			streamCodePreview = null;
+			syncSceneSendButtons();
 			renderDomChat();
 			pumpSceneSendQueue();
 		}
@@ -10523,6 +10786,10 @@ refreshGamepadList();
 // Event Handlers
 // ============================================================================
 sendButton.addEventListener('click', () => {
+	if (sceneStoppable()) {
+		sceneAbort.abort();
+		return;
+	}
 	const message = chatInput.value.trim();
 	if (message) {
 		sendMessage(message);
@@ -10912,7 +11179,15 @@ function sendDesktopChatInput() {
 	}
 }
 
-desktopSendButton.addEventListener('click', sendDesktopChatInput);
+function onDesktopSendClick() {
+	if (sceneStoppable()) {
+		sceneAbort.abort();
+		return;
+	}
+	sendDesktopChatInput();
+}
+
+desktopSendButton.addEventListener('click', onDesktopSendClick);
 initChatTextarea(desktopChatInput, sendDesktopChatInput);
 
 desktopAttachButton?.addEventListener('click', () => desktopAttachInput.click());
@@ -11844,7 +12119,13 @@ if (dchatThemeRemember) {
 if (dchatThemeRememberCommunity) {
 	dchatThemeRememberCommunity.addEventListener('change', () => setRememberTheme(dchatThemeRememberCommunity.checked));
 }
-if (dchatThemeChatSend) dchatThemeChatSend.addEventListener('click', sendThemeChat);
+if (dchatThemeChatSend) dchatThemeChatSend.addEventListener('click', () => {
+	if (themeStoppable()) {
+		themeAbort.abort();
+		return;
+	}
+	sendThemeChat();
+});
 if (dchatThemeChatInput) initChatTextarea(dchatThemeChatInput, () => sendThemeChat());
 
 
