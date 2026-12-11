@@ -533,6 +533,67 @@ export function toolCallsFromAnthropic(data) {
 	}));
 }
 
+function responsesContent(content) {
+	if (typeof content === 'string') return content;
+	if (!Array.isArray(content)) return content ? String(content) : '';
+	return content.map((part) => {
+		if (typeof part === 'string') return { type: 'input_text', text: part };
+		if (part?.type === 'text' || part?.type === 'input_text') return { type: 'input_text', text: part.text || '' };
+		const url = part?.image_url?.url || (typeof part?.image_url === 'string' ? part.image_url : '');
+		if (url) return { type: 'input_image', image_url: url };
+		return { type: 'input_text', text: '' };
+	}).filter((part) => part.text || part.image_url);
+}
+
+// GPT-6.1 Sol and GPT-6 Astra only accept function tools on /v1/responses.
+export function responsesRequest(systemPrompt, messages, tools) {
+	const input = [];
+	if (systemPrompt) input.push({ role: 'system', content: systemPrompt });
+	for (const message of messages || []) {
+		if (!message) continue;
+		if (message.role === 'tool') {
+			input.push({ type: 'function_call_output', call_id: message.toolCallId, output: clip(message.content || '', TOOL_RESULT_MAX) });
+			continue;
+		}
+		if (message.role === 'assistant' && Array.isArray(message.toolCalls) && message.toolCalls.length) {
+			if (message.content) input.push({ role: 'assistant', content: responsesContent(message.content) });
+			for (const call of message.toolCalls) {
+				input.push({
+					type: 'function_call',
+					call_id: call.id,
+					name: call.name,
+					arguments: JSON.stringify(call.arguments || {}),
+				});
+			}
+			continue;
+		}
+		input.push({
+			role: message.role === 'assistant' ? 'assistant' : 'user',
+			content: responsesContent(message.content),
+		});
+	}
+	const flatTools = toolsForProvider(tools, 'openai').map((tool) => ({
+		type: 'function',
+		name: tool.function.name,
+		description: tool.function.description,
+		parameters: tool.function.parameters,
+	}));
+	return { input, tools: flatTools };
+}
+
+export function toolCallsFromResponses(data) {
+	const output = Array.isArray(data?.output) ? data.output : [];
+	const text = output.filter((item) => item && item.type === 'message').map((item) => (
+		(item.content || []).map((part) => part?.text || '').join('')
+	)).join('\n');
+	const toolCalls = output.filter((item) => item && item.type === 'function_call' && item.name).map((item) => {
+		let args = {};
+		try { args = JSON.parse(item.arguments || '{}'); } catch { args = {}; }
+		return { id: String(item.call_id || item.id || ''), name: String(item.name), arguments: args && typeof args === 'object' ? args : {} };
+	});
+	return { text, toolCalls };
+}
+
 export function toolCallsFromChatCompletion(data) {
 	const message = data?.choices?.[0]?.message;
 	const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];

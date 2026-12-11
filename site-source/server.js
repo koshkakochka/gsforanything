@@ -20,7 +20,7 @@ import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
-import { handleMcpProxy, messagesForProvider, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolsForProvider } from './mcpChat.js';
+import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -570,8 +570,7 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 				{ role: 'system', content: systemPrompt },
 				...messagesForProvider(messages, 'openai')
 			],
-			// gpt-6.1-sol rejects function tools unless reasoning is off on Chat Completions.
-			...(openaiTools.length ? { tools: openaiTools, tool_choice: 'auto', ...(hostname === 'api.openai.com' ? { reasoning_effort: 'none' } : {}) } : {})
+			...(openaiTools.length ? { tools: openaiTools, tool_choice: 'auto' } : {})
 		});
 
 		const apiReq = https.request({
@@ -608,7 +607,33 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 	});
 }
 
+async function callOpenAIResponses(systemPrompt, messages, maxTokens, model, tools) {
+	const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+	const res = await fetch('https://api.openai.com/v1/responses', {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			authorization: `Bearer ${OPENAI_API_KEY}`,
+		},
+		body: JSON.stringify({
+			model,
+			max_output_tokens: maxTokens,
+			reasoning: { effort: 'low' },
+			input,
+			tools: flatTools,
+		}),
+	});
+	const text = await res.text();
+	let parsed;
+	try { parsed = JSON.parse(text); } catch { throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`); }
+	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+	const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
+	return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
+}
+
 function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL, tools) {
+	// GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
+	if (Array.isArray(tools) && tools.length) return callOpenAIResponses(systemPrompt, messages, maxTokens, model, tools);
 	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.openai.com', tools);
 }
 

@@ -13,7 +13,7 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, handleChatbotTurn } from "./chatbots.js";
-import { handleMcpProxy, messagesForProvider, resolveHostDoh, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolsForProvider } from "../site-source/mcpChat.js";
+import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -160,8 +160,7 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
         { role: "system", content: systemPrompt },
         ...messagesForProvider(messages, "openai"),
       ],
-      // gpt-6.1-sol rejects function tools unless reasoning is off on Chat Completions.
-      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto", ...(hostname === "api.openai.com" ? { reasoning_effort: "none" } : {}) } : {}),
+      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto" } : {}),
     }),
   });
   const text = await res.text();
@@ -179,8 +178,40 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
   return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
+async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+  const res = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_output_tokens: maxTokens,
+      reasoning: { effort: "low" },
+      input,
+      tools: flatTools,
+    }),
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`);
+  }
+  if (res.status >= 400) {
+    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+  }
+  const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
+  return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
+}
+
 function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
-  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.openai.com", tools);
+  // GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
+  if (Array.isArray(tools) && tools.length) return callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools);
+  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.openai.com");
 }
 
 function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
