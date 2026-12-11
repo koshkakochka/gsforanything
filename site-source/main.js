@@ -26,6 +26,8 @@ import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
+import { installTts } from './tts.js';
+import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
@@ -37,6 +39,7 @@ import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, pl
 import { createScene2dRuntime } from './scene2d.js';
 import { createScene25d } from './scene25d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
 import { createTwinSticks } from './twinSticks.js';
@@ -637,6 +640,21 @@ let isLoading = false;
 let sceneSendQueue = [];
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
 installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
+installTts({ onStart: () => pauseVoiceForTts(), onEnd: () => resumeVoiceAfterTts() });
+installTripo({
+	async loadGltf(url) {
+		const gltf = await new GLTFLoader().loadAsync(url);
+		const loaded = gltf.scene || gltf.scenes?.[0];
+		if (!loaded) throw new Error('The GLB did not contain a scene.');
+		loaded.traverse((obj) => {
+			if (obj.isMesh) {
+				obj.castShadow = true;
+				obj.receiveShadow = true;
+			}
+		});
+		return loaded;
+	},
+});
 mountMcpSettings(document.getElementById('gs-mcp-panel'));
 mountMcpSettings(document.getElementById('gs-chatbots-mcp'));
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
@@ -1784,8 +1802,8 @@ function toggleRayVisibility() {
 //   • Push-to-talk (A/X): the same recognizer, started on press and stopped
 //     on release. A controller press is not a click, so the first start can
 //     fail until the mic button has been used.
-//   • If the page speaks with speechSynthesis, recognition pauses until the
-//     utterance ends so the mic does not hear itself.
+//   • If the page speaks (speechSynthesis or GS.tts), recognition pauses until
+//     the utterance ends so the mic does not hear itself.
 const VOICE_UNSUPPORTED = "Voice input isn't supported in this browser";
 
 function micInXr() {
@@ -1902,8 +1920,51 @@ function voiceLang() {
 }
 
 function ttsSpeaking() {
-	try { return !!(window.speechSynthesis && window.speechSynthesis.speaking); }
-	catch { return false; }
+	try {
+		if (window.GS?.tts?.speaking) return true;
+		return !!(window.speechSynthesis && window.speechSynthesis.speaking);
+	} catch { return false; }
+}
+
+let voiceMicMutedForTts = false;
+
+function muteMicForTts(muted) {
+	if (!micStream) return;
+	for (const track of micStream.getAudioTracks()) track.enabled = !muted;
+}
+
+// Pauses Web Speech and the Whisper fallback while anything is speaking,
+// including meSpeak. Idempotent: speechSynthesis.speak and GS.tts both call it.
+function pauseVoiceForTts() {
+	voicePausedForTts = true;
+	if (micMode !== 'off' && !voiceMicMutedForTts) {
+		muteMicForTts(true);
+		voiceMicMutedForTts = true;
+	}
+	if (micMode !== 'always') return;
+	voiceSuppressRestart = true;
+	if (recognition) { try { recognition.stop(); } catch { /* already stopped */ } }
+	if (voiceEngine === 'whisper') {
+		resetVadSegment();
+		const old = mediaRecorder;
+		mediaRecorder = null;
+		if (old) stopRecorder(old);
+	}
+}
+
+function resumeVoiceAfterTts() {
+	if (!voicePausedForTts) return;
+	const restart = micMode === 'always';
+	voicePausedForTts = false;
+	if (voiceMicMutedForTts) {
+		muteMicForTts(false);
+		voiceMicMutedForTts = false;
+	}
+	if (!restart) return;
+	voiceSuppressRestart = false;
+	resetVadSegment();
+	if (voiceEngine === 'whisper' && micListening && micStreamLive() && !mediaRecorder) startUtterance();
+	if (voiceEngine === 'web-speech' && document.visibilityState !== 'hidden') startRecognition();
 }
 
 function hookSpeechSynthesis() {
@@ -1911,17 +1972,8 @@ function hookSpeechSynthesis() {
 	if (!synth || synth.__gsHooked || typeof synth.speak !== 'function') return;
 	const orig = synth.speak.bind(synth);
 	synth.speak = (utterance) => {
-		if (micMode === 'always' && recognition) {
-			voicePausedForTts = true;
-			voiceSuppressRestart = true;
-			try { recognition.stop(); } catch { /* already stopped */ }
-		}
-		const resume = () => {
-			if (!voicePausedForTts) return;
-			voicePausedForTts = false;
-			voiceSuppressRestart = false;
-			if (micMode === 'always' && document.visibilityState !== 'hidden') startRecognition();
-		};
+		pauseVoiceForTts();
+		const resume = () => resumeVoiceAfterTts();
 		try {
 			utterance.addEventListener('end', resume);
 			utterance.addEventListener('error', resume);
@@ -2579,6 +2631,7 @@ function vadThreshold() {
 // One VAD step. Called every frame from renderer.setAnimationLoop so it runs in
 // both the windowed view and immersive MR.
 function pumpVad() {
+	if (voicePausedForTts || ttsSpeaking()) return;
 	if (micMode !== 'always' || !micListening || !vadAnalyser) return;
 	vadAnalyser.getFloatTimeDomainData(vadData);
 	let sum = 0;
@@ -6024,6 +6077,8 @@ function makeBlockApi(rt, hot) {
 		assets: gsAssets.bind(rt),
 		get chatbots() { return window.GS?.chatbots; },
 		get environment() { return window.GS?.environment; },
+		get tts() { return window.GS?.tts; },
+		get tripo() { return window.GS?.tripo; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
@@ -8625,7 +8680,7 @@ window.gsOrigin = {
 };
 
 // ============================================================================
-// Environment (2D / 3D) + Dependencies (THREE.js / ammo.js / p5.js)
+// Environment (2D / 3D) + Dependencies (THREE.js / ammo.js / p5.js / TTS / Tripo AI)
 // ============================================================================
 // The dependency loader itself lives in index.html (it has to run before this
 // module so any dependency that is switched on is already downloading). This section adds:
@@ -8635,7 +8690,7 @@ window.gsOrigin = {
 //   - buildGsSettingsNote(): the short "editor settings" note that is sent
 //     with each chat request so the AI knows the chosen environment and the
 //     libraries it may use (see sendMessage / attemptAutoFix).
-// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three')`,
+// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'tripo')`,
 // so saved/shared scenes still work if a viewer has a library switched off.
 const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
@@ -8726,13 +8781,24 @@ function renderDependenciesUi() {
 	list.innerHTML = GS_DEPS.list.map((d) => {
 		const enabled = GS_DEPS.isEnabled(d.id);
 		const state = GS_DEPS.status(d.id) || 'idle';
-		const src = d.loadedFrom || d.src;
-		const shownSrc = /^https?:/.test(src) ? src : new URL(src, location.href).pathname;
+		const src = d.loadedFrom || d.src || '';
+		let shownSrc = src;
+		if (/^https?:/.test(src)) shownSrc = src;
+		else if (src.startsWith('.') || src.startsWith('/')) {
+			try { shownSrc = new URL(src, location.href).pathname; } catch { shownSrc = src; }
+		}
+		const toggleTitle = d.builtIn
+			? 'Always loaded'
+			: d.kind === 'api'
+				? 'Tell the AI this API is on'
+				: d.lazy
+					? 'Use this when a scene needs it. The file loads on first use.'
+					: 'Load on startup and tell the AI it can use this';
 		return `<div class="dchat-dep" data-dep="${escapeDepText(d.id)}">
 			<div class="dchat-dep-head">
 				<span class="dchat-dep-name">${escapeDepText(d.name)}</span>
 				<span class="dchat-dep-version">${escapeDepText(d.version)}</span>
-				<label class="dchat-dep-toggle" title="${d.builtIn ? 'Always loaded' : 'Load on startup and tell the AI it can use this'}">
+				<label class="dchat-dep-toggle" title="${escapeDepText(toggleTitle)}">
 					<input type="checkbox" data-dep-toggle="${escapeDepText(d.id)}" ${enabled ? 'checked' : ''} ${d.builtIn ? 'disabled' : ''} />
 					${d.builtIn ? 'Built in' : 'On'}
 				</label>
@@ -10065,7 +10131,17 @@ function buildGsSettingsNote() {
 	}
 	if (GS_DEPS) {
 		const deps = GS_DEPS.list.map((d) => `${d.name} ${d.builtIn ? '(always loaded)' : GS_DEPS.isEnabled(d.id) ? '(on)' : '(off)'}`);
-		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three')\`.`);
+		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'tripo')\`.`);
+		if (GS_DEPS.isEnabled('tts')) {
+			lines.push('TTS dependency is on: `await GS.tts.speak(text, { voice, rate })` uses the in-browser meSpeak voice (it works with no speechSynthesis). `GS.tts.stop()` cuts it off. Voice input pauses while it speaks.');
+		} else {
+			lines.push('TTS dependency is off: `GS.tts.speak` still works and uses speechSynthesis when the browser has it, otherwise meSpeak. Turn TTS on to force the in-browser voice.');
+		}
+		if (GS_DEPS.isEnabled('tripo')) {
+			lines.push('Tripo AI is on: `const model = await GS.tripo.textTo3D(prompt, { onProgress })` and `await GS.tripo.imageTo3D(url)` return a loaded THREE.Group (`userData.glbUrl`). Add it with scene.add. Do not call Tripo yourself or put an API key in the scene. Repeated prompts are cached. About 4 new models every 10 minutes.');
+		} else {
+			lines.push('Tripo AI is off in Dependencies: do not call GS.tripo. Unique meshes use core.assets.generate3D only when the 3D asset generator toggle is on; otherwise build primitives.');
+		}
 		if (GS_DEPS.isEnabled('ammo')) {
 			lines.push("Physics: when the scene needs gravity, collisions, rigid bodies, ragdolls, vehicles or other physics, use ammo.js: `const Ammo = await gsRequire('ammo');` (already initialised and cached; never call Ammo() yourself). Create one btDiscreteDynamicsWorld (btDefaultCollisionConfiguration, btCollisionDispatcher, btDbvtBroadphase, btSequentialImpulseConstraintSolver), store it on window (e.g. window.physicsWorld) so later blocks reuse it, step it with world.stepSimulation(dt, 10) in a window._vrAnimations callback, and copy each body's motion-state transform onto its THREE mesh every frame. Free temporary Ammo objects with Ammo.destroy(). Units are metres; the floor is y = 0.");
 		} else {

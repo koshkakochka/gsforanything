@@ -427,13 +427,19 @@ async function handleApi(request, env) {
   if (path === "/api/model-gen" || path.startsWith("/api/model-gen/")) {
     const body = method === "POST" ? await readJsonBody(request) : {};
     if (method === "POST" && body == null) return json({ error: "Invalid JSON" }, 400);
-    const result = await handleModelGenRequest({
-      method,
-      path,
-      body,
-      origin: requestOrigin(request),
-      env,
-    });
+    let result;
+    try {
+      result = await handleModelGenRequest({
+        method,
+        path,
+        body,
+        origin: requestOrigin(request),
+        env,
+        clientIp: uploadClientIp(request),
+      });
+    } catch {
+      return json({ error: "Model generator failed." }, 500);
+    }
     if (result.bytes) return new Response(result.bytes, { status: result.status, headers: result.headers });
     return json(result.json, result.status);
   }

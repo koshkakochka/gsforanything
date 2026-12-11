@@ -27,6 +27,13 @@ function key(env) {
 	return typeof value === 'string' && value.trim() ? value.trim() : '';
 }
 
+function publicError(message, env) {
+	let text = String(message || 'Tripo request failed.').slice(0, 300);
+	const secret = key(env);
+	if (secret) text = text.split(secret).join('***');
+	return text.replace(/Bearer\s+\S+/gi, 'Bearer ***');
+}
+
 async function tripoJson(fetchImpl, env, path, body) {
 	const res = await fetchImpl(`${BASE}${path}`, {
 		method: body ? 'POST' : 'GET',
@@ -40,7 +47,7 @@ async function tripoJson(fetchImpl, env, path, body) {
 	let parsed = null;
 	try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
 	if (!res.ok || (parsed && parsed.code && parsed.code !== 0)) {
-		const message = parsed?.message || parsed?.error || text.slice(0, 240) || `Tripo HTTP ${res.status}`;
+		const message = publicError(parsed?.message || parsed?.error || text.slice(0, 240) || `Tripo HTTP ${res.status}`, env);
 		throw new Error(message);
 	}
 	return parsed?.data || {};
@@ -69,7 +76,7 @@ async function uploadDataUrl(fetchImpl, env, dataUrl) {
 	let parsed = null;
 	try { parsed = JSON.parse(text); } catch { parsed = null; }
 	if (!res.ok || !parsed?.data?.file_token) {
-		throw new Error(parsed?.message || `Tripo file upload failed (${res.status}).`);
+		throw new Error(publicError(parsed?.message || `Tripo file upload failed (${res.status}).`, env));
 	}
 	return parsed.data.file_token;
 }

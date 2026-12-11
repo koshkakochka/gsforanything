@@ -222,6 +222,15 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		}
 	}
 
+	function speakAloud(text, bot) {
+		const tts = window.GS && window.GS.tts;
+		const line = String(text || "").trim();
+		if (!tts || !line) return;
+		tts.speak(line, { voice: bot.voice || undefined, rate: bot.rate || 1 }).catch((err) => {
+			console.warn("[chatbots] tts", err);
+		});
+	}
+
 	function pushBotMessage(bot, entry) {
 		const idx = bot.messages.findIndex((message) => message.pending);
 		if (idx === -1) bot.messages.push(entry);
@@ -233,6 +242,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		else pushBotMessage(bot, { role: "user", text, ts: Date.now() });
 		render();
 		emit(bot, "thinking", { text });
+		if (bot.speak) window.GS?.tts?.stop?.();
 		let reply = "";
 		if (useAgent()) {
 			try {
@@ -281,6 +291,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		const parsed = splitEmotion(reply);
 		pushBotMessage(bot, { role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
 		emit(bot, "reply", { text: parsed.text || reply, emotion: parsed.emotion, raw: reply });
+		if (bot.speak) speakAloud(parsed.text || reply, bot);
 		return parsed.text || reply;
 	}
 
@@ -302,6 +313,9 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			messages: [],
 			mcp: typeof opts.mcp === "boolean" ? opts.mcp : undefined,
 			listeners: { reply: new Set(), thinking: new Set() },
+			speak: opts.speak === true,
+			voice: opts.voice ? String(opts.voice).slice(0, 80) : "",
+			rate: Number.isFinite(Number(opts.rate)) && Number(opts.rate) > 0 ? Number(opts.rate) : 1,
 			entity: null,
 		};
 		const handle = {

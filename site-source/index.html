@@ -4346,11 +4346,14 @@
 	<!--
 		GS dependencies (see the Dependencies tab). This classic script runs
 		before main.js and injects the <script> tag for every library that is
-		switched on (ammo.js and p5.js are off by default; THREE.js is built in).
-		Local copies are tried first,
-		then a pinned CDN copy. Scene code gets libraries with gsRequire():
+		switched on (ammo.js, p5.js, TTS and Tripo AI are off by default;
+		THREE.js is built in). Local copies are tried first,
+		then a pinned CDN copy. TTS (meSpeak) and Tripo AI stay lazy: they load
+		on first use, not at startup. Scene code gets libraries with gsRequire():
 		  const Ammo = await gsRequire('ammo');  // initialised ammo.js (Bullet physics)
 		  const p5 = await gsRequire('p5');      // p5.js constructor (instance mode)
+		  const tts = await gsRequire('tts');    // GS.tts (meSpeak, when forced or needed)
+		  const tripo = await gsRequire('tripo'); // GS.tripo, when Tripo AI is on
 		main.js adds the other page helpers scene code can use:
 		  gsCreateCanvasSurface({ context: '2d' | 'webgl2' })  // canvas on a panel in the scene
 		  await gsCreateP5Surface((p) => { ... })               // p5 sketch on a panel
@@ -4380,6 +4383,18 @@
 				src: 'https://cdn.jsdelivr.net/npm/p5@1.11.13/lib/p5.min.js',
 				fallbackSrc: 'https://unpkg.com/p5@1.11.13/lib/p5.min.js',
 				homepage: 'https://p5js.org'
+			},
+			{
+				id: 'tts', name: 'In-browser TTS', version: 'meSpeak 2.0.7 \u00b7 GPL-3.0', defaultEnabled: false, lazy: true,
+				description: 'Offline speech for browsers without speechSynthesis. GS.tts.speak(text, { voice, rate }) uses the browser voice when it exists, and meSpeak (eSpeak, about 1.6 MB) otherwise. Turn this on to force meSpeak. The files load on the first spoken line.',
+				src: './vendor_modules/mespeak/mespeak.js',
+				homepage: 'https://www.masswerk.at/mespeak/'
+			},
+			{
+				id: 'tripo', name: 'Tripo AI', version: 'text and image to 3D', defaultEnabled: false, lazy: true, kind: 'api',
+				description: 'When this is on, await GS.tripo.textTo3D(prompt) and GS.tripo.imageTo3D(url) return a loaded model. Calls go through this site, so the API key never reaches the page. Results are cached and new jobs are rate-limited.',
+				src: 'proxied through /api/model-gen',
+				homepage: 'https://www.tripo3d.ai/'
 			}
 		];
 		var byId = {};
@@ -4440,6 +4455,11 @@
 			var d = byId[id];
 			if (!d) return Promise.reject(new Error('Unknown dependency "' + id + '"'));
 			if (d.builtIn) return Promise.resolve();
+			if (d.kind === 'api') {
+				setStatus(id, enabled[id] ? 'loaded' : 'idle');
+				loading[id] = Promise.resolve();
+				return loading[id];
+			}
 			if (loading[id]) return loading[id];
 			setStatus(id, 'loading');
 			loading[id] = injectScript(d.src).catch(function (err) {
@@ -4469,6 +4489,22 @@
 				ready[id] = modules.three ? Promise.resolve(modules.three) : import('three').then(function (m) { return (modules.three = m); });
 				return ready[id];
 			}
+			if (d.kind === 'api') {
+				ready[id] = Promise.resolve().then(function () {
+					var provide = window.__gsProvideDep && window.__gsProvideDep[id];
+					if (typeof provide !== 'function') throw new Error(d.name + ' is not available yet');
+					setStatus(id, 'loaded');
+					return provide();
+				}).then(function (lib) {
+					modules[id] = lib;
+					return lib;
+				}, function (err) {
+					delete ready[id];
+					setStatus(id, 'error');
+					throw err;
+				});
+				return ready[id];
+			}
 			ready[id] = loadScript(id).then(function () {
 				if (id === 'ammo') {
 					var factory = window.Ammo;
@@ -4481,6 +4517,11 @@
 				if (id === 'p5') {
 					if (typeof window.p5 !== 'function') throw new Error('p5.js loaded but window.p5 is missing');
 					return window.p5;
+				}
+				if (id === 'tts') {
+					var boot = window.__gsBootTts;
+					if (typeof boot !== 'function') throw new Error('TTS is not ready');
+					return boot();
 				}
 				return undefined;
 			}).then(function (lib) {
@@ -4517,19 +4558,25 @@
 				enabled[id] = !!on;
 				explicit[id] = true;
 				persist();
+				if (d.kind === 'api') setStatus(id, on ? 'loaded' : 'idle');
 				emit();
-				if (on) loadScript(id).catch(function (err) { console.error('[GS]', err); });
+				if (on && !d.lazy && d.kind !== 'api') loadScript(id).catch(function (err) { console.error('[GS]', err); });
 			},
 			load: loadScript,
 			require: gsRequire,
+			setStatus: setStatus,
 			onChange: function (fn) { listeners.push(fn); }
 		};
 		window.gsRequire = gsRequire;
 
 		LIST.forEach(function (d) {
-			// p5.js is large. It loads when a sketch calls gsRequire('p5') or
-			// the user turns the checkbox on, not on every visit.
-			if (!d.builtIn && enabled[d.id] && d.id !== 'p5') loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
+			if (d.kind === 'api') {
+				if (enabled[d.id]) setStatus(d.id, 'loaded');
+				return;
+			}
+			// p5.js and meSpeak are large. They load when scene code asks, or
+			// (p5 only) when the user turns the checkbox on. Not on every visit.
+			if (!d.builtIn && enabled[d.id] && !d.lazy && d.id !== 'p5') loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
 		});
 	})();
 	</script>

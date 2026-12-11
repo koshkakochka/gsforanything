@@ -78,6 +78,16 @@ export function createKvStore(kv) {
 	};
 }
 
+function scrubSecrets(message, env) {
+	let text = String(message || '').slice(0, 400);
+	if (env && typeof env === 'object') {
+		for (const value of Object.values(env)) {
+			if (typeof value === 'string' && value.length >= 8) text = text.split(value).join('***');
+		}
+	}
+	return text.replace(/Bearer\s+\S+/gi, 'Bearer ***');
+}
+
 function newId() {
 	const bytes = new Uint8Array(8);
 	crypto.getRandomValues(bytes);
@@ -134,7 +144,7 @@ async function cacheUpstreamGlb(store, task, fetchImpl) {
 
 let sharedMemory = null;
 
-export function createModelGen({ env = {}, fetchImpl = fetch, store, providers = [], origin = '' } = {}) {
+export function createModelGen({ env = {}, fetchImpl = fetch, store, providers = [], origin = '', allowNewTask } = {}) {
 	const list = providers.filter(Boolean);
 	if (!store) {
 		if (env.SCENES) store = createKvStore(env.SCENES);
@@ -213,11 +223,15 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 			}
 		}
 
+		if (typeof allowNewTask === 'function' && allowNewTask() === false) {
+			return { error: 'Too many new 3D generations. Wait a few minutes and try again.', status: 429, code: 'rate_limited' };
+		}
+
 		let created;
 		try {
 			created = await provider.createTask({ prompt, image, model, opts: { ...(input.opts || {}), model } }, { env, fetch: fetchImpl });
 		} catch (err) {
-			return { error: err.message || 'The model generator rejected the request.', status: 502 };
+			return { error: scrubSecrets(err.message || 'The model generator rejected the request.', env), status: 502 };
 		}
 		const task = {
 			id: newId(),
@@ -260,7 +274,7 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		}
 		task.status = remote.status || task.status;
 		task.progress = Number.isFinite(remote.progress) ? Math.max(0, Math.min(100, remote.progress)) : task.progress;
-		task.error = remote.error || null;
+		task.error = remote.error ? scrubSecrets(remote.error, env) : null;
 		task.previewUrl = remote.previewUrl || task.previewUrl;
 		if (remote.glbUrl) task.remoteGlbUrl = remote.glbUrl;
 		if (task.status === 'success') await cacheUpstreamGlb(store, task, fetchImpl);

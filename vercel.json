@@ -50,6 +50,8 @@
           "site-source/sceneSource.js",
           "site-source/desktopUi.js",
           "site-source/modelGen.js",
+          "site-source/tts.js",
+          "site-source/tripoScene.js",
           "site-source/primaryMcp.js",
           "site-source/primaryMcpNode.js",
           "site-source/primary-mcp/package.json",

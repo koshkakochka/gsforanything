@@ -173,6 +173,7 @@ const bot = await gs.chatbots.create({
 });
 bot.attach(head);
 bot.on('thinking', () => {
+	if (window.GS && window.GS.tts) window.GS.tts.stop();
 	emotion = 'thinking';
 	fullText = '…';
 	shown = 1;
@@ -190,7 +191,9 @@ bot.on('reply', (info) => {
 	bubbleAlpha = 1;
 	window.__robotEmotion = emotion;
 	window.__robotBubble = fullText;
+	if (window.GS && window.GS.tts && fullText) window.GS.tts.speak(fullText);
 });
+gs.onDispose(() => { if (window.GS && window.GS.tts) window.GS.tts.stop(); });
 
 let lastTick = performance.now();
 gs.onUpdate(() => {

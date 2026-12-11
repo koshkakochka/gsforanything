@@ -1,8 +1,13 @@
 // HTTP adapter for /api/model-gen/*. Returns a plain result the Worker and
 // Express each turn into their own response. The API key never leaves the server.
 
+import { createRateLimiter } from '../../site-source/sceneDescription.js';
 import { builtinProviders } from './providers.js';
 import { createModelGen } from './registry.js';
+
+// New (uncached) generations only. A repeated prompt is served from the store
+// and does not count. One isolate; a burst on one machine is still capped.
+const newTaskLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 4 });
 
 const CORS = {
 	'access-control-allow-origin': '*',
@@ -15,7 +20,7 @@ function jsonResult(body, status = 200) {
 	return { status, headers: { ...CORS, 'content-type': 'application/json; charset=utf-8' }, json: body };
 }
 
-export async function handleModelGenRequest({ method, path, body, origin, env, fetchImpl, providers, store } = {}) {
+export async function handleModelGenRequest({ method, path, body, origin, env, fetchImpl, providers, store, clientIp } = {}) {
 	const verb = String(method || 'GET').toUpperCase();
 	const clean = String(path || '/').replace(/\/+$/, '') || '/';
 	if (verb === 'OPTIONS') return jsonResult({ ok: true }, 204);
@@ -25,6 +30,7 @@ export async function handleModelGenRequest({ method, path, body, origin, env, f
 		providers: providers || builtinProviders(),
 		origin: origin || '',
 		store,
+		allowNewTask: () => newTaskLimit(clientIp || 'unknown'),
 	});
 
 	if (verb === 'GET' && clean === '/api/model-gen/providers') {
