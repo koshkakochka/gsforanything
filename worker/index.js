@@ -13,6 +13,7 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, handleChatbotTurn } from "./chatbots.js";
+import { handleMcpProxy, resolveHostDoh } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -379,6 +380,13 @@ async function handleApi(request, env) {
       backends: getAvailableBackends(env),
       default: (env.LLM_BACKEND || LLM_BACKEND_DEFAULT).toLowerCase(),
     });
+  }
+
+  if (method === "POST" && path === "/api/mcp/proxy") {
+    const body = await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleMcpProxy(body, { production: true, resolveAddresses: resolveHostDoh });
+    return json(result.json, result.status);
   }
 
   if (method === "GET" && path === "/api/prompts") {

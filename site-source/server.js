@@ -20,6 +20,7 @@ import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
+import { handleMcpProxy } from './mcpChat.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -651,6 +652,20 @@ app.get('/api/backends', (req, res) => {
 // them instead of a duplicated copy baked into main.js.
 app.get('/api/prompts', (req, res) => {
 	res.json({ systemPrompt: SYSTEM_PROMPT, fixCodePrompt: FIX_CODE_PROMPT, themePrompt: THEME_SYSTEM_PROMPT, chatPromptRequired: CHAT_PROMPT_REQUIRED, maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS });
+});
+
+// Browser MCP calls that fail CORS. Headers are forwarded and never logged.
+const mcpProxyProduction = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
+app.post('/api/mcp/proxy', async (req, res) => {
+	try {
+		const result = await handleMcpProxy(req.body, {
+			production: mcpProxyProduction,
+			resolveAddresses: async (hostname) => (await dns.promises.lookup(hostname, { all: true })).map((row) => row.address),
+		});
+		res.status(result.status).json(result.json);
+	} catch {
+		res.status(500).json({ error: 'The MCP proxy failed.' });
+	}
 });
 
 // Hosted MCP (Streamable HTTP). Same tools as gs-agent.mjs mcp. The pairing
