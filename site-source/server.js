@@ -9,6 +9,7 @@ import fs from 'fs';
 import selfsigned from 'selfsigned';
 import { randomBytes } from 'crypto';
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from './sceneHdri.js';
+import { normalizeSceneEnvironment } from './sceneEnvironment.js';
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
 import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PREFIX, thumbPathname, thumbStub } from './sceneThumbnail.js';
 import { historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
@@ -147,7 +148,8 @@ The scene is a Three.js WebXR application. You have access to these globals when
 - \`renderer\` — the THREE.WebGLRenderer (XR-enabled)
 - \`document\` — the page DOM. Screen UI uses \`core.ui\` (see "Desktop viewport UI"), not hand-built overlays.
 - \`hud\` — a group attached to the camera (head-locked). Add objects here ONLY when the user explicitly asks for a HUD / an element that follows them. Never use it by default.
-- \`gs\` — hot-reload helpers for this block (see "Hot reload" below).
+- \`gs\` — hot-reload helpers for this block (see "Hot reload" below). \`gs.environment\` is the same API as \`GS.environment\`.
+- \`GS\` — \`GS.environment\` sets the Environment tab colour, HDRI, fog and default lights (see "Time of day, weather and mood"). \`GS.chatbots\` creates in-scene chatbots.
 
 ## Hot reload (keep state when code is edited)
 
@@ -245,7 +247,7 @@ VR performance (Quest): at most one or two shadow-casting lights, shadow maps of
 ## Sky domes, HDRI backgrounds and render distance (IMPORTANT)
 
 The whole scene must always be visible at once: inside the sky, inside the render distance and not hidden by fog.
-- For an HDRI / 360 background with no geometry, prefer \`scene.background = texture\` (\`texture.mapping = THREE.EquirectangularReflectionMapping\`): it is infinitely far away and never cuts anything off. Don't replace an HDRI the user set in the Environment tab.
+- For an HDRI / 360 background with no geometry, prefer \`GS.environment.setHDRI\` (it updates the Environment tab and is saved with the scene). \`scene.background = texture\` (\`texture.mapping = THREE.EquirectangularReflectionMapping\`) is only for a one-off texture and is infinitely far away. Don't replace an HDRI the user set in the Environment tab unless they asked for a different time of day, weather, or mood.
 - When you build a dome (an inside-out \`SphereGeometry\` with \`side: THREE.BackSide\`, or \`GroundedSkybox\`): give it a \`name\`, set \`dome.userData.gsHdriDome = true\`, give its material \`fog: false\`, and never leave it at a fixed size. Size it from the full scene bounds after every object has been added: Box3 over everything except the dome, bounding-sphere radius × 1.5 (never smaller than the dome's starting size), centred on the bounds centre. A GroundedSkybox keeps its floor at y = 0: scale it and set \`position.y = height × scale\`. Refit whenever objects are added, moved or removed, or the scene grows.
 - Render distance: \`camera.far\` must reach the far side of everything, the dome included (distance from the camera to the bounds centre + radius, × 1.05), followed by \`camera.updateProjectionMatrix()\`. Never lower \`camera.far\` to a fixed small number. Keep \`camera.near\` at 0.1 (raise it a little only for scenes many km across). In VR three.js copies near/far into the XR session's depthNear/depthFar, so setting the camera is enough; don't call \`session.updateRenderState\` yourself.
 - Fog must not hide objects: with \`THREE.Fog\`, \`fog.far\` ≥ the scene's extent; with \`FogExp2\`, keep \`density\` ≤ about 1.5 / the scene's extent. Don't hide, cull or drop objects by distance (no LOD level that is empty, no \`visible = false\` beyond a range, no small \`frustumCulled\` tricks).
@@ -272,6 +274,24 @@ else {
   camera.updateProjectionMatrix();
 }
 \`\`\`
+
+## Time of day, weather and mood
+
+When the user asks for a time of day, weather, or mood (night, sunset, dawn, overcast, a dark alley, a bright noon), set the atmosphere with \`GS.environment\` in the same \`vr-exec\` block as the scene. That updates the Environment tab (Select Color, the HDRI preset, the URL, intensity, rotation, and Use as background) and is saved with the scene. Do not assign \`scene.background\`, \`scene.environment\`, or the default lights yourself for this.
+
+- \`GS.environment.setColor('#0b1530')\` — background colour. It is the 3D clear colour, the VR sky when no HDRI is showing, and the flat 2D page background. Night: a dark navy such as \`#0b1530\` or \`#070b14\`. Sunset: a deep warm colour such as \`#3a1d12\`. Day: a light sky such as \`#8ec5ff\`.
+- \`await GS.environment.setHDRI(presetIdOrUrl, { intensity, rotation, background })\` — a preset id or an https equirectangular URL (.hdr, .exr, .jpg, .png). \`intensity\` scales the HDRI (night about 0.25–0.45, sunset about 0.7, day about 1). \`rotation\` is degrees around the vertical axis. \`background: true\` (the default) shows it as the sky; \`false\` is lighting only. Presets are CC0 1k HDRIs from Poly Haven:
+  - \`day\` — bright midday sky (Kloofendal clear)
+  - \`sunset\` — warm Venice sunset
+  - \`night\` — starry outdoor night (Dikhololo)
+  - \`night-park\` — night park with street lamps (Blaubeuren)
+- \`GS.environment.clearHDRI()\` — remove the HDRI and show the solid colour.
+- \`GS.environment.setLights({ ambient, sun, exposure })\` — \`ambient\` is \`gsDefaultAmbient\` (default 0.6), \`sun\` is \`gsDefaultKey\` (default 0.8), \`exposure\` is tone-mapping exposure (default 1; ACES is turned on if it was off so the value is visible). Night: ambient about 0.05–0.12, sun about 0.05–0.2, exposure about 0.4–0.6. Day: leave them near the defaults.
+- \`GS.environment.setFog({ color, near, far })\` or \`{ color, density }\` (exponential), or \`null\` to clear. Match the fog colour to the background and keep \`far\` beyond the scene.
+- \`GS.environment.get()\` — \`{ color, hdri, fog, ambient, sun, exposure, presets }\`.
+- \`GS.environment.reset()\` — app defaults (the default colour, no HDRI, default lights).
+
+A night scene calls \`setColor('#0b1530')\`, \`await setHDRI('night', { intensity: 0.35, background: true })\`, and \`setLights({ ambient: 0.08, sun: 0.12, exposure: 0.5 })\`. A sunset calls \`setColor('#3a1d12')\` and \`await setHDRI('sunset', { intensity: 0.75 })\`. A bright day calls \`setColor('#8ec5ff')\`, \`await setHDRI('day')\`, and lights back near the defaults. In 2D / flat mode, \`setColor\` paints the page; the HDRI applies when the view is 3D or VR.
 
 ## How to modify the scene
 
@@ -413,6 +433,7 @@ const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; 
 - A new control scheme the user asks for: declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode?, params: [{ name, label, type: 'key' | 'number' | 'boolean' | 'select', default, min, max, step, unit, options }] })\` and read the returned handle (\`h.isDown(keyParam)\`, \`h.values\`, \`h.onChange(fn)\`, \`h.onPress(keyParam, fn)\`). Its params appear as live settings in Controls → Custom Controls. Use key params instead of hard-coded keys; \`cameraMode: 'off'\` only if the scheme moves the camera itself. Every key param also works from a game controller and VR controllers: add \`gamepad\` ('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'DUp'… | 'LS-Up' | 'LS-Down' | 'LS-Left' | 'LS-Right' | 'RS-…' | 'LS-Press') and \`xr\` ('R-Trigger' | 'L-Trigger' | 'L-Squeeze' | 'R-Squeeze' | 'L-Stick-Up'… | 'R-Stick-…' | 'A' | 'B' | 'X' | 'Y') when the generated defaults (W/A/S/D → left stick, arrows → d-pad / right stick, Space → A (gamepad and VR), F → right trigger) don't fit, and use \`h.value(name)\` (0..1) for analog movement. The user can remap those gamepad / VR bindings in the panel, so read scheme actions only through \`h.isDown\` / \`h.value\` / \`h.onPress\` (not \`gsGamepad\` buttons) and show hints from \`h.bindings(name)\` ({ gamepad, xr }). Move players in \`gs.onUpdate\` so they also move in VR.
 - When the scene's own code drives the camera (third-person / follow / chase / top-down game camera), register a camera mode instead of moving the camera unconditionally: \`const cam = gsControls.registerCameraMode({ id: 'tps', label: 'Custom 3rd Person Controls', description, params?, sticks?, activate(m), update(dt, m), deactivate(m) })\`. It adds a button next to Orbit / Map / Fly / First person / Off and activates right away; the user can switch to a built-in mode and back at any time. Move the camera only in \`update\` (runs every frame after \`gs.onUpdate\`, only while the mode is active), check \`cam.active\` in your own mouse / pointer-lock listeners, release pointer lock in \`deactivate\`. \`params\` work like defineCustomScheme's (read \`cam.isDown(name)\`, \`cam.values\`); \`cam.sticks()\` → { lx, ly, rx, ry } combines on-screen joysticks (\`sticks: true\`, also takes the VR thumbsticks from locomotion), game controller sticks and VR thumbsticks: use it for move / look (the pad and headset equivalent of mouse drag). Label it "Custom 3rd Person Controls" for a third-person camera, otherwise "Custom <kind> Controls".
 - The whole scene must be visible at once. A sky / HDRI dome (inside-out sphere or GroundedSkybox) gets \`userData.gsHdriDome = true\` and must enclose every object: size it from the full scene bounds (radius × 1.5) and refit when the scene changes. \`camera.far\` must reach past everything, dome included (never a fixed small value), and fog must not hide objects. Call \`gsFitScene()\` after building or changing a scene: it fits domes, camera.far and fog to the scene bounds.
+- Time of day, weather, or mood (night, sunset, dawn, overcast, a dark or bright scene) uses \`GS.environment\` (also \`gs.environment\`): \`setColor('#0b1530')\`, \`await setHDRI(presetOrUrl, { intensity, rotation, background })\`, \`clearHDRI()\`, \`setLights({ ambient, sun, exposure })\`, \`setFog({ color, near, far })\` or \`{ color, density }\` or \`null\`, \`get()\`, \`reset()\`. Presets (CC0 Poly Haven 1k): \`day\` (midday sky), \`sunset\` (warm Venice sunset), \`night\` (starry outdoor night), \`night-park\` (street lamps). Night is a dark navy such as \`#0b1530\` plus \`night\` or \`night-park\` at intensity about 0.35 and dimmer lights (ambient about 0.08, sun about 0.12, exposure about 0.5). Sunset uses \`sunset\` and a warm colour. Day uses \`day\` and a light sky colour. This updates the Environment tab and is saved with the scene. \`setColor\` also paints the flat 2D page. Do not set \`scene.background\` yourself for this.
 - Never use native \`alert\` / \`confirm\` / \`prompt\` (not clickable in VR): use \`await gsAlert(msg)\`, \`await gsConfirm(msg, { okLabel, cancelLabel, danger })\` (true/false) and \`await gsPrompt(msg, defaultText)\` (text or null).
 - In-scene chatbots: a request to spin up or create a bot (for example "spin up a bot named Pirate Pete") needs one vr-exec call, \`await GS.chatbots.create({ name, systemPrompt, model? })\`. Do not invent the bot's replies. It shows on the Chatbots tab. \`model\` is an optional dropdown backend key such as \`"openai-sol"\`. \`GS.chatbots.get(name)\` is that bot. \`bot.send(text)\` resolves to the reply. \`bot.on('thinking', fn)\` and \`bot.on('reply', ({ text, emotion }) => ...)\` listen. A leading \`[happy]\`, \`[sad]\`, \`[surprised]\`, \`[thinking]\`, \`[angry]\`, or \`[neutral]\` tag sets \`emotion\` and is not shown. \`bot.attach(object)\` stores a mesh on \`bot.entity\`. Replies use the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. A user message on channel chatbot that starts with \`GS_CHATBOT_TURN\` is that bot waiting for its next line: reply with only that line, no vr-exec.
 - A user message that starts with \`GS_SECURITY_REVIEW\` is a community-scene security check. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Escape quotes in snippets. Do not include vr-exec. Flag only clear abuse (exfiltration, eval of fetched strings, unknown-host network calls including an Image or a URL joined from pieces, miners, phishing redirects, a form that collects a password or account key, obfuscated payloads, infinite loops, parent frames, pairing tokens). Ordinary Three.js and gs helpers are safe.
@@ -446,6 +467,7 @@ The code runs inside an \`AsyncFunction('THREE', 'scene', 'camera', 'renderer', 
 - \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`, \`gs.assets\`; also \`window.gsState\`, \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount) and \`window.core.assets.generate3D\`. Valid — keep using them, keep \`targetSize\` / \`axis\` and the returned \`dimensions\`, and keep stable \`name\`s on objects.
 - \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`
 - \`window.gsFitScene()\` — valid page helper: fits sky / HDRI domes (\`userData.gsHdriDome = true\`), camera.far and fog to the whole scene's bounds. Keep calls to it.
+- \`GS.environment\` / \`gs.environment\` (\`setColor\`, \`setHDRI\`, \`clearHDRI\`, \`setLights\`, \`setFog\`, \`setExposure\`, \`get\`, \`reset\`) — valid. Keep them. Preset ids: \`day\`, \`sunset\`, \`night\`, \`night-park\`.
 - \`window.gsOrigin\` (origin rotation: \`root\`, \`rotation\`, \`toLocal(v)\`, \`toWorld(v)\`, \`set()\`, \`reset()\`) — valid page helper; objects added with \`scene.add\` may end up under \`gsOrigin.root\`, so find them with \`scene.getObjectByName\`.
 - \`window.gsAlert(msg)\`, \`window.gsConfirm(msg, opts)\` (Promise<boolean>) and \`window.gsPrompt(msg, defaultText)\` (Promise<string|null>) — the app's in-app pop-ups (they work in VR); valid, keep using them.
 
@@ -1238,6 +1260,11 @@ app.post('/api/community-scenes', async (req, res) => {
 		delete record.thumbnail;
 		const hdri = environmentHdriForRecord(sceneData.environmentHdri, id);
 		if (hdri) record.environmentHdri = hdri;
+		// Atmosphere (colour, fog, lights). Null / invalid is omitted so a
+		// load resets to the app defaults. See sceneEnvironment.js.
+		delete record.environment;
+		const environment = normalizeSceneEnvironment(sceneData.environment);
+		if (environment) record.environment = environment;
 		const description = sanitizeDescription(descRaw);
 		if (description) record.description = description;
 		else delete record.description;
@@ -1579,6 +1606,14 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		delete next.thumbnail;
 		delete next.environmentHdri;
 		delete next.creationContext;
+		delete next.environment;
+		if (Object.prototype.hasOwnProperty.call(body, 'environment')) {
+			const environment = normalizeSceneEnvironment(body.environment);
+			if (environment) next.environment = environment;
+		} else if (record.environment) {
+			const kept = normalizeSceneEnvironment(record.environment);
+			if (kept) next.environment = kept;
+		}
 		const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === 'string' ? record.description : '');
 		if (description) next.description = description;
 		if (tagged) applyGenreToRecord(next, tagged);

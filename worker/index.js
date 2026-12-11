@@ -1,4 +1,5 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
+import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
@@ -703,6 +704,10 @@ async function handleApi(request, env) {
     delete record.thumbnail;
     const hdri = environmentHdriForRecord(sceneData.environmentHdri, id);
     if (hdri) record.environmentHdri = hdri;
+    // Atmosphere (colour, fog, lights). Null / invalid is omitted. See sceneEnvironment.js.
+    delete record.environment;
+    const environment = normalizeSceneEnvironment(sceneData.environment);
+    if (environment) record.environment = environment;
     const description = sanitizeDescription(descRaw);
     if (description) record.description = description;
     else delete record.description;
@@ -842,6 +847,14 @@ async function handleApi(request, env) {
     delete next.thumbnail;
     delete next.environmentHdri;
     delete next.creationContext;
+    delete next.environment;
+    if (Object.prototype.hasOwnProperty.call(body, "environment")) {
+      const environment = normalizeSceneEnvironment(body.environment);
+      if (environment) next.environment = environment;
+    } else if (record.environment) {
+      const kept = normalizeSceneEnvironment(record.environment);
+      if (kept) next.environment = kept;
+    }
     const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === "string" ? record.description : "");
     if (description) next.description = description;
     if (tagged) applyGenreToRecord(next, tagged);

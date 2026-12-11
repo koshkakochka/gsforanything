@@ -16,6 +16,11 @@ import {
 import * as GSContext from './creationContext.js';
 import * as GSMerge from './communityMerge.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
+import {
+	HDRI_PRESETS, DEFAULT_BG_HSL, DEFAULT_AMBIENT, DEFAULT_SUN, DEFAULT_EXPOSURE,
+	normalizeHex, normalizeSceneEnvironment, normalizeFog, sceneEnvironmentSignature,
+	resolveHdriSource, presetIdFromUrl
+} from './sceneEnvironment.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
@@ -435,6 +440,9 @@ const dchatHdriUrl = document.getElementById('dchat-hdri-url');
 const dchatHdriUrlLoad = document.getElementById('dchat-hdri-url-load');
 const dchatHdriBg = document.getElementById('dchat-hdri-bg');
 const dchatHdriStatus = document.getElementById('dchat-hdri-status');
+const dchatHdriPresets = document.getElementById('dchat-hdri-presets');
+const dchatHdriIntensity = document.getElementById('dchat-hdri-intensity');
+const dchatHdriRotation = document.getElementById('dchat-hdri-rotation');
 
 
 // ============================================================================
@@ -860,9 +868,9 @@ let micTransient = null;
 const micStatusEl = document.getElementById('gs-mic-status');
 const vrHudMicEl = document.getElementById('gs-vr-hud-mic');
 let isVRMode = true;
-let vrBgHue = 220;       // 0-360
-let vrBgSat = 0.15;      // 0-1
-let vrBgLight = 0.12;    // 0-1
+let vrBgHue = DEFAULT_BG_HSL.h;       // 0-360
+let vrBgSat = DEFAULT_BG_HSL.s;      // 0-1
+let vrBgLight = DEFAULT_BG_HSL.l;    // 0-1
 let vrSkybox = null;     // inverted sphere to block passthrough in VR mode
 let executedCodeBlocks = [];  // vr-exec code blocks from current chat session
 // The one scene in the world. null = a blank scene (chat-built code only).
@@ -906,6 +914,10 @@ let hdriFormat = null; // 'hdr' | 'exr' | 'image' of the active HDRI
 let hdriLocalFile = null; // File picked from this computer (uploaded with Community scenes)
 let hdriSceneDesc = null; // environmentHdri of the scene that set the active HDRI, else null
 let hdriApplySeq = 0; // newest applyHdriFromUrl call wins
+let hdriIntensity = 1; // scene.environmentIntensity and backgroundIntensity
+let hdriRotationDeg = 0; // degrees around Y
+let hdriPresetId = null; // HDRI_PRESETS id when the URL is one of them
+let exposureOwnsToneMapping = false; // setExposure turned ACES on; reset may turn it off
 let pmremGenerator = null;
 const HDRI_URL_STORAGE_KEY = 'gs-hdri-url';
 let codeEditorApplying = false;
@@ -1629,11 +1641,11 @@ mobileXrGizmoScale?.addEventListener('click', () => setArGizmoMode('scale'));
 // ============================================================================
 // Named so AI scene code can find and dim them (see the photorealistic
 // lighting section of SYSTEM_PROMPT in server.js).
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+const ambientLight = new THREE.AmbientLight(0xffffff, DEFAULT_AMBIENT);
 ambientLight.name = 'gsDefaultAmbient';
 scene.add(ambientLight);
 
-const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+const directionalLight = new THREE.DirectionalLight(0xffffff, DEFAULT_SUN);
 directionalLight.name = 'gsDefaultKey';
 directionalLight.position.set(0, 2, 1);
 scene.add(directionalLight);
@@ -2814,6 +2826,9 @@ function envColorControlsEnabled() {
 function applyEnvironmentMode() {
 	const color = new THREE.Color();
 	color.setHSL(vrBgHue / 360, vrBgSat, vrBgLight);
+	// Flat 2D page (and the letterbox around a locked 2D resolution) follows
+	// the same colour as the Environment tab. The 3D view uses it below.
+	document.documentElement.style.setProperty('--gs-env-color', '#' + color.getHexString());
 
 	const inMobileXR = typeof mobileXRMode !== 'undefined' && !!mobileXRMode;
 	const inWebXR = !!(renderer && renderer.xr && renderer.xr.isPresenting);
@@ -3443,6 +3458,10 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 		if (activeScene && sceneBlocks) activeScene.codeBlocks = sceneBlocks;
 		executedCodeBlocks = sessionBlocks;
 
+		// Rebuilt from the code: a removed setColor / setLights / setFog must
+		// not leave the previous atmosphere behind. HDRI stays (the Clear
+		// button and GS.environment.clearHDRI own that) and the blocks run next.
+		resetSceneLookDefaults();
 		clearUserObjects();
 		const sc = activeScene;
 		const codes = sc?.codeBlocks || [];
@@ -3573,6 +3592,15 @@ async function clearSceneContent() {
 	)) return;
 
 	setActiveScene(null);
+	resetSceneLookDefaults();
+	hdriIntensity = 1;
+	hdriRotationDeg = 0;
+	syncHdriLookControls();
+	applyHdriIntensityRotation();
+	// A HDRI the previous scene installed goes away. The viewer's own saved
+	// URL (Environment tab → Load URL) comes back, same as loading a scene
+	// that doesn't set one.
+	restoreUserHdri();
 	recenterOrbitPivot();
 	agentLink?.publishSceneLoaded?.();
 	updateStatus('Scene cleared', 'connected');
@@ -3699,6 +3727,7 @@ function buildSceneData(name) {
 		sceneModeChosen: sceneModeHold === true,
 		createdAt: new Date().toISOString(),
 		thumbnail: pendingExportThumbnail || '',
+		environment: captureSceneEnvironment(), // null at the app defaults, so a load resets
 		...environmentHdriForScene(), // { environmentHdri } when an HDRI is active (URL ones; files on upload)
 		codeBlocks,
 		...originRotationForScene(), // { originRotation } only when rotated
@@ -3928,7 +3957,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 		}
 	}
 	setActiveScene(sc);
-	const hdriApplied = applySceneEnvironmentHdri(data);
+	const hdriApplied = applySceneEnvironment(data);
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
@@ -4297,6 +4326,7 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		lastUploadedShare = { sig: shareSignature(sceneData.codeBlocks), share };
 		if (showShare) showShareModal(share);
 		lastUploadedShare.hdriSig = uploadHdriSig;
+		lastUploadedShare.envSig = environmentShareSig();
 		return share;
 	}).catch(err => {
 		updateStatus(`${updateId ? 'Update' : 'Upload'} error: ${err.message}`, 'error');
@@ -4324,11 +4354,15 @@ function existingShareForCurrentScene() {
 	} else if (lastUploadedShare && lastUploadedShare.sig === sig) {
 		share = lastUploadedShare.share;
 	}
-	// The environment HDRI is part of what was shared too.
+	// The environment HDRI and the atmosphere (colour, fog, lights) are part
+	// of what was shared too. A night scene must not reuse a day share link.
 	const hdriSig = hdriShareSig();
+	const envSig = environmentShareSig();
 	const hdriMatches = (s) => (s === lastUploadedShare?.share ? lastUploadedShare.hdriSig : (sc?.communityHdri ?? 'null')) === hdriSig;
-	if (share && !hdriMatches(share)) {
-		share = lastUploadedShare && lastUploadedShare.sig === sig && lastUploadedShare.hdriSig === hdriSig ? lastUploadedShare.share : null;
+	const envMatches = (s) => (s === lastUploadedShare?.share ? (lastUploadedShare.envSig ?? 'null') : (sc?.communityEnv ?? 'null')) === envSig;
+	if (share && (!hdriMatches(share) || !envMatches(share))) {
+		share = lastUploadedShare && lastUploadedShare.sig === sig && lastUploadedShare.hdriSig === hdriSig && (lastUploadedShare.envSig ?? 'null') === envSig
+			? lastUploadedShare.share : null;
 	}
 	return share;
 }
@@ -4927,6 +4961,7 @@ function communitySceneFields(data, key) {
 		communityGenre: data.genre || '',
 		communitySubGenre: data.subGenre || '',
 		communityHdri: environmentHdriSignature(data.environmentHdri),
+		communityEnv: sceneEnvironmentSignature(data.environment),
 		communitySig: JSON.stringify(data.codeBlocks),
 		communityOrigin: JSON.stringify(isIdentityOriginRotation(data.originRotation) ? null : normalizeOriginRotation(data.originRotation)),
 		communityView: sceneViewSignature(rememberedSceneView(data)),
@@ -5926,6 +5961,7 @@ function makeBlockApi(rt, hot) {
 		ui: gsDesktopUi.bind(rt),
 		assets: gsAssets.bind(rt),
 		get chatbots() { return window.GS?.chatbots; },
+		get environment() { return window.GS?.environment; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
@@ -10544,6 +10580,7 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		codeBlocks: fitted.codeBlocks,
 		sceneMode: playbackSceneMode(sceneEnv.dim),
 		scene2dView: normalizeScene2dView(scene2dView),
+		environment: window.GS?.environment?.get?.() || null,
 		...(theme ? { theme } : {}),
 		modelGen: { ...readModelGenSettings(), providers: window.gsModelGenCatalog || [] },
 		chatTail
@@ -11711,7 +11748,13 @@ function clearHdriEnvironment() {
 	hdriFormat = null;
 	hdriLocalFile = null;
 	hdriSceneDesc = null;
+	hdriPresetId = null;
+	hdriIntensity = 1;
+	hdriRotationDeg = 0;
 	try { localStorage.removeItem(HDRI_URL_STORAGE_KEY); } catch { /* ignore */ }
+	applyHdriIntensityRotation();
+	syncHdriLookControls();
+	syncHdriPresetButtons();
 	applyEnvironmentMode();
 	setHdriStatus('Cleared', '');
 }
@@ -11737,7 +11780,7 @@ async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file =
 	setHdriStatus('Loading…', 'pending');
 	try {
 		const tex = await loadHdriTextureFromUrl(url, fmt);
-		if (seq !== hdriApplySeq) { tex.dispose(); return false; } // a newer HDRI (or Clear) won
+		if (seq !== hdriApplySeq) { tex.dispose(); return 'superseded'; } // a newer HDRI (or Clear) won
 		tex.mapping = THREE.EquirectangularReflectionMapping;
 		const isHdr = fmt === 'hdr' || fmt === 'exr';
 		tex.colorSpace = isHdr ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
@@ -11757,6 +11800,10 @@ async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file =
 		hdriLocalFile = objectUrl ? file : null;
 		hdriCurrentUrl = objectUrl ? null : url;
 		hdriSceneDesc = fromScene || null;
+		hdriPresetId = objectUrl ? null : presetIdFromUrl(url);
+		applyHdriIntensityRotation();
+		syncHdriLookControls();
+		syncHdriPresetButtons();
 		if (persist && !fromScene && /^https?:\/\//i.test(url)) {
 			hdriPersistUrl = url;
 			try { localStorage.setItem(HDRI_URL_STORAGE_KEY, url); } catch { /* ignore */ }
@@ -11770,7 +11817,7 @@ async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file =
 			: hdriPersistUrl ? 'Loaded (URL kept for reload)' : 'Loaded', 'ok');
 		return true;
 	} catch (err) {
-		if (seq !== hdriApplySeq) return false;
+		if (seq !== hdriApplySeq) return 'superseded';
 		console.error('HDRI load failed:', err);
 		setHdriStatus('Error: ' + (err && err.message ? err.message : err), 'error');
 		return false;
@@ -11854,7 +11901,11 @@ function restoreUserHdri() {
 	hdriCurrentUrl = null;
 	hdriFormat = null;
 	hdriLocalFile = null;
+	hdriPresetId = null;
+	applyHdriIntensityRotation();
+	syncHdriLookControls();
 	applyEnvironmentMode();
+	syncHdriPresetButtons();
 	setHdriStatus('', '');
 	return Promise.resolve(true);
 }
@@ -11878,11 +11929,15 @@ function applySceneEnvironmentHdri(data) {
 	if (hdriEquirect && hdriCurrentUrl === url) {
 		// Already showing it; just follow the scene's background choice.
 		hdriSceneDesc = hdriSceneDesc || desc;
+		hdriPresetId = presetIdFromUrl(url);
+		applyHdriIntensityRotation();
+		syncHdriPresetButtons();
 		applyEnvironmentMode();
 		return Promise.resolve('');
 	}
 	if (dchatHdriUrl && desc.kind === 'url') dchatHdriUrl.value = url;
 	return applyHdriFromUrl(url, { format: desc.format, fromScene: desc }).then((ok) => {
+		// 'superseded' means a newer setHDRI or Clear won; don't undo that load.
 		if (ok) return '';
 		if (dchatHdriBg) dchatHdriBg.checked = prevBackground;
 		hdriUseAsBackground = prevBackground;
@@ -11891,6 +11946,257 @@ function applySceneEnvironmentHdri(data) {
 		return ' (its HDRI could not be loaded, so the default environment is used)';
 	});
 }
+
+function environmentShareSig() {
+	return sceneEnvironmentSignature(captureSceneEnvironment());
+}
+
+function defaultBgHex() {
+	return hslToHex(DEFAULT_BG_HSL.h, DEFAULT_BG_HSL.s, DEFAULT_BG_HSL.l);
+}
+
+/** Colour, fog, lights and exposure back to the app defaults. HDRI is left
+ *  alone — scene loads and Clear own that. */
+function resetSceneLookDefaults() {
+	vrBgHue = DEFAULT_BG_HSL.h;
+	vrBgSat = DEFAULT_BG_HSL.s;
+	vrBgLight = DEFAULT_BG_HSL.l;
+	scene.fog = null;
+	ambientLight.intensity = DEFAULT_AMBIENT;
+	directionalLight.intensity = DEFAULT_SUN;
+	directionalLight.color.set(0xffffff);
+	ambientLight.color.set(0xffffff);
+	applyExposure(DEFAULT_EXPOSURE);
+	applyEnvironmentMode();
+	renderDomEnv();
+}
+
+function applyExposure(value) {
+	const v = Math.min(8, Math.max(0, Number(value)));
+	const next = Number.isFinite(v) ? v : DEFAULT_EXPOSURE;
+	if (next !== DEFAULT_EXPOSURE && renderer.toneMapping === THREE.NoToneMapping) {
+		renderer.toneMapping = THREE.ACESFilmicToneMapping;
+		exposureOwnsToneMapping = true;
+	} else if (next === DEFAULT_EXPOSURE && exposureOwnsToneMapping) {
+		renderer.toneMapping = THREE.NoToneMapping;
+		exposureOwnsToneMapping = false;
+	}
+	renderer.toneMappingExposure = next;
+}
+
+function setBackgroundHex(hex) {
+	const c = new THREE.Color(hex);
+	const hsl = { h: 0, s: 0, l: 0 };
+	c.getHSL(hsl);
+	vrBgHue = hsl.h * 360;
+	vrBgSat = hsl.s;
+	vrBgLight = hsl.l;
+	applyEnvironmentMode();
+	renderDomEnv();
+}
+
+function readFogRecord() {
+	if (!scene.fog) return null;
+	const color = '#' + scene.fog.color.getHexString();
+	if (scene.fog.isFogExp2) return { type: 'exp2', color, density: scene.fog.density };
+	return { type: 'linear', color, near: scene.fog.near, far: scene.fog.far };
+}
+
+function applyFogRecord(fog) {
+	if (!fog) { scene.fog = null; return; }
+	const color = new THREE.Color(fog.color);
+	if (fog.type === 'exp2') scene.fog = new THREE.FogExp2(color, fog.density);
+	else scene.fog = new THREE.Fog(color, fog.near, fog.far);
+}
+
+function applyLightsFromEnv(env) {
+	ambientLight.intensity = env && env.ambient != null ? env.ambient : DEFAULT_AMBIENT;
+	directionalLight.intensity = env && env.sun != null ? env.sun : DEFAULT_SUN;
+	applyExposure(env && env.exposure != null ? env.exposure : DEFAULT_EXPOSURE);
+}
+
+function applyHdriIntensityRotation() {
+	const intensity = Number.isFinite(hdriIntensity) ? hdriIntensity : 1;
+	const rad = ((Number(hdriRotationDeg) || 0) * Math.PI) / 180;
+	scene.environmentIntensity = intensity;
+	scene.backgroundIntensity = intensity;
+	if (scene.environmentRotation) scene.environmentRotation.y = rad;
+	if (scene.backgroundRotation) scene.backgroundRotation.y = rad;
+}
+
+function syncHdriLookControls() {
+	if (dchatHdriIntensity) dchatHdriIntensity.value = String(hdriIntensity);
+	if (dchatHdriRotation) dchatHdriRotation.value = String(hdriRotationDeg);
+}
+
+function syncHdriPresetButtons() {
+	if (!dchatHdriPresets) return;
+	for (const btn of dchatHdriPresets.querySelectorAll('[data-hdri-preset]')) {
+		const on = btn.dataset.hdriPreset === hdriPresetId;
+		btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+		btn.classList.toggle('accent', on);
+	}
+}
+
+/** What buildSceneData stores. Null when colour, fog, lights, exposure and
+ *  the HDRI look are still the app defaults (the HDRI URL is separate). */
+function captureSceneEnvironment() {
+	const raw = {};
+	const hex = hslToHex(vrBgHue, vrBgSat, vrBgLight);
+	if (hex !== defaultBgHex()) raw.color = hex;
+	if (hdriPresetId) raw.preset = hdriPresetId;
+	if (hdriEquirect && Math.abs(hdriIntensity - 1) > 1e-3) raw.intensity = hdriIntensity;
+	if (hdriEquirect && Math.abs(hdriRotationDeg) > 1e-3) raw.rotation = hdriRotationDeg;
+	const fog = readFogRecord();
+	if (fog) raw.fog = fog;
+	if (Math.abs(ambientLight.intensity - DEFAULT_AMBIENT) > 1e-3) raw.ambient = ambientLight.intensity;
+	if (Math.abs(directionalLight.intensity - DEFAULT_SUN) > 1e-3) raw.sun = directionalLight.intensity;
+	if (Math.abs(renderer.toneMappingExposure - DEFAULT_EXPOSURE) > 1e-3) raw.exposure = renderer.toneMappingExposure;
+	return normalizeSceneEnvironment(raw);
+}
+
+/**
+ * A loaded scene brings its atmosphere. Colour, fog, lights and exposure
+ * reset to the app defaults when the scene doesn't set them, so a night
+ * scene doesn't leak into the next one. HDRI still follows
+ * applySceneEnvironmentHdri (a scene URL, or the viewer's own saved URL).
+ */
+function applySceneEnvironment(data) {
+	const env = normalizeSceneEnvironment(data && data.environment);
+	if (env && env.color) setBackgroundHex(env.color);
+	else resetSceneLookDefaults();
+	applyFogRecord(env && env.fog);
+	applyLightsFromEnv(env);
+	hdriIntensity = env && env.intensity != null ? env.intensity : 1;
+	hdriRotationDeg = env && env.rotation != null ? env.rotation : 0;
+	syncHdriLookControls();
+	return applySceneEnvironmentHdri(data).then((note) => {
+		if (env && env.preset) hdriPresetId = env.preset;
+		else if (hdriCurrentUrl) hdriPresetId = presetIdFromUrl(hdriCurrentUrl);
+		applyHdriIntensityRotation();
+		syncHdriPresetButtons();
+		return note;
+	});
+}
+
+function environmentSnapshot() {
+	const hex = hslToHex(vrBgHue, vrBgSat, vrBgLight);
+	let hdri = null;
+	if (hdriEquirect && (hdriCurrentUrl || hdriLocalFile)) {
+		hdri = {
+			preset: hdriPresetId,
+			url: hdriCurrentUrl,
+			format: hdriFormat,
+			background: !!hdriUseAsBackground,
+			intensity: hdriIntensity,
+			rotation: hdriRotationDeg,
+			name: hdriLocalFile ? hdriLocalFile.name : null
+		};
+	}
+	return {
+		color: hex,
+		hdri,
+		fog: readFogRecord(),
+		ambient: ambientLight.intensity,
+		sun: directionalLight.intensity,
+		exposure: renderer.toneMappingExposure,
+		presets: HDRI_PRESETS.map((p) => ({ id: p.id, label: p.label, mood: p.mood }))
+	};
+}
+
+function noteEnvironmentChanged() {
+	try { agentLink?.noteSceneChanged?.(); } catch { /* agent link may not be up yet */ }
+}
+
+const GSEnvironment = {
+	setColor(color) {
+		const hex = normalizeHex(color);
+		if (!hex) throw new Error("GS.environment.setColor expects a colour like '#0b1530'");
+		setBackgroundHex(hex);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	async setHDRI(presetIdOrUrl, opts = {}) {
+		const src = resolveHdriSource(presetIdOrUrl);
+		if (!src) throw new Error("GS.environment.setHDRI expects a preset id (day, sunset, night, night-park) or an https URL");
+		const options = opts && typeof opts === 'object' ? opts : {};
+		const background = options.background !== false;
+		if (dchatHdriBg) dchatHdriBg.checked = background;
+		hdriUseAsBackground = background;
+		if (options.intensity != null && Number.isFinite(Number(options.intensity))) {
+			hdriIntensity = Math.min(8, Math.max(0, Number(options.intensity)));
+		}
+		if (options.rotation != null && Number.isFinite(Number(options.rotation))) {
+			let d = ((Number(options.rotation) % 360) + 360) % 360;
+			if (d > 180) d -= 360;
+			hdriRotationDeg = Math.round(d * 1000) / 1000;
+		}
+		syncHdriLookControls();
+		if (dchatHdriUrl) dchatHdriUrl.value = src.url;
+		const same = hdriEquirect && hdriCurrentUrl === src.url;
+		if (!same) {
+			const fromScene = options.persist ? null : {
+				kind: 'url', url: src.url, format: src.format || hdriFormatFromName(src.url), background
+			};
+			const ok = await applyHdriFromUrl(src.url, {
+				persist: !!options.persist,
+				fromScene,
+				format: src.format || undefined
+			});
+			if (!ok) throw new Error('GS.environment.setHDRI could not load ' + (src.label || src.url));
+		} else {
+			if (!options.persist) {
+				hdriSceneDesc = { kind: 'url', url: src.url, format: src.format || hdriFormat, background };
+			}
+			hdriPresetId = src.preset;
+			applyHdriIntensityRotation();
+			applyEnvironmentMode();
+			syncHdriPresetButtons();
+		}
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	clearHDRI() {
+		clearHdriEnvironment();
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	setFog(fog) {
+		if (fog == null) applyFogRecord(null);
+		else {
+			const next = normalizeFog(fog);
+			if (!next) throw new Error('GS.environment.setFog expects { color, near, far }, { color, density }, or null');
+			applyFogRecord(next);
+		}
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	setLights(opts = {}) {
+		const o = opts && typeof opts === 'object' ? opts : {};
+		if (o.ambient != null && Number.isFinite(Number(o.ambient))) ambientLight.intensity = Math.min(20, Math.max(0, Number(o.ambient)));
+		const sun = o.sun != null ? o.sun : o.key;
+		if (sun != null && Number.isFinite(Number(sun))) directionalLight.intensity = Math.min(20, Math.max(0, Number(sun)));
+		if (o.exposure != null) applyExposure(o.exposure);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	setExposure(value) {
+		if (!Number.isFinite(Number(value))) throw new Error('GS.environment.setExposure expects a number');
+		applyExposure(value);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	/** App defaults: solid background colour, no HDRI, default lights. */
+	reset() {
+		resetSceneLookDefaults();
+		clearHdriEnvironment();
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	get() { return environmentSnapshot(); }
+};
+window.GS = window.GS || {};
+window.GS.environment = GSEnvironment;
 
 // ============================================================================
 // GS version badge + picker (Meta Settings tab)
@@ -12026,6 +12332,33 @@ function initGsVersionPicker() {
 }
 
 function initHdriControls() {
+	if (dchatHdriPresets) {
+		for (const preset of HDRI_PRESETS) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'dchat-btn secondary';
+			btn.dataset.hdriPreset = preset.id;
+			btn.textContent = preset.label;
+			btn.title = preset.credit;
+			btn.setAttribute('aria-pressed', 'false');
+			btn.addEventListener('click', () => {
+				GSEnvironment.setHDRI(preset.id, { persist: true }).catch((err) => {
+					setHdriStatus(err.message || String(err), 'error');
+				});
+			});
+			dchatHdriPresets.appendChild(btn);
+		}
+	}
+	const onLook = () => {
+		const intensity = Number(dchatHdriIntensity && dchatHdriIntensity.value);
+		const rotation = Number(dchatHdriRotation && dchatHdriRotation.value);
+		if (Number.isFinite(intensity)) hdriIntensity = Math.min(8, Math.max(0, intensity));
+		if (Number.isFinite(rotation)) hdriRotationDeg = rotation;
+		applyHdriIntensityRotation();
+		noteEnvironmentChanged();
+	};
+	if (dchatHdriIntensity) dchatHdriIntensity.addEventListener('input', onLook);
+	if (dchatHdriRotation) dchatHdriRotation.addEventListener('input', onLook);
 	if (dchatHdriBg) {
 		hdriUseAsBackground = dchatHdriBg.checked;
 		dchatHdriBg.addEventListener('change', () => {
@@ -12077,15 +12410,8 @@ if (dchatCodeEditor && dchatCodeHighlight) {
 // Environment tab: the "Select Color" bar (native color input overlaid
 // on the active-color preview). AR / VR / Exit VR are in the top bar, not here.
 dchatColorPicker.addEventListener('input', () => {
-	const hex = dchatColorPicker.value;
-	const c = new THREE.Color(hex);
-	const hsl = { h: 0, s: 0, l: 0 };
-	c.getHSL(hsl);
-	vrBgHue = hsl.h * 360;
-	vrBgSat = hsl.s;
-	vrBgLight = hsl.l;
-	applyEnvironmentMode();
-	renderDomEnv();
+	setBackgroundHex(dchatColorPicker.value);
+	noteEnvironmentChanged();
 });
 dchatResetCameraBtn.addEventListener('click', resetCameraView);
 

@@ -9,6 +9,7 @@ for f in index.html main.js version.js versions.json syntaxHighlight.js htmlInCa
   cp "$SRC/$f" public/
 done
 cp "$SRC/sceneHdri.js" public/ # environment HDRI saved with scenes
+cp "$SRC/sceneEnvironment.js" public/ # GS.environment colour / HDRI presets saved with scenes
 mkdir -p public/examples
 cp "$SRC/examples/talkingRobot.js" public/examples/talkingRobot.js
 mkdir -p public/primaryMCP/files

@@ -18,6 +18,7 @@
           "site-source/vrWindows.js",
           "site-source/exporter.js",
           "site-source/sceneHdri.js",
+          "site-source/sceneEnvironment.js",
           "site-source/sceneExportPolicy.js",
           "site-source/sceneThumbnail.js",
           "site-source/sceneDescription.js",

@@ -36,7 +36,7 @@
 		/* Above the WebGL canvas (z-index auto) and below scene UI (980) and the chat (1000).
 		   Flat mode fills the visible viewport (100dvh) inside the safe area. The canvas
 		   box matches that size exactly; the bitmap is not stretched with object-fit. */
-		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: #111; pointer-events: none; box-sizing: border-box; }
+		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: var(--gs-env-color, #5a5f68); pointer-events: none; box-sizing: border-box; }
 		#gs-2d-root.gs-2d-flat {
 			display: block;
 			pointer-events: auto;
@@ -49,7 +49,7 @@
 			min-width: 0;
 			min-height: 0;
 		}
-		#gs-2d-root.gs-2d-flat canvas { display: block; touch-action: none; background: #111; }
+		#gs-2d-root.gs-2d-flat canvas { display: block; touch-action: none; background: var(--gs-env-color, #5a5f68); }
 		#gs-2d-root.gs-2d-window { display: block; position: fixed; left: 0; top: 0; width: 1280px; height: 720px; transform: translateX(-12000px); pointer-events: none; }
 		#gs-2d-root.gs-2d-window canvas { width: 100%; height: 100%; display: block; }
 		/* Same CSS box as the flat page, parked offscreen, so 2.5D maps that layout 1:1. */
@@ -1216,6 +1216,12 @@
 			letter-spacing: 0.02em;
 			text-shadow: 0 0 4px rgba(0, 0, 0, 0.9), 0 1px 2px rgba(0, 0, 0, 0.85);
 		}
+		.dchat-hdri-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+		.dchat-hdri-presets .dchat-btn { flex: 1 1 auto; min-height: 36px; }
+		.dchat-hdri-presets .dchat-btn[aria-pressed="true"] { outline: 2px solid #fff; }
+		.dchat-hdri-look { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; font-size: 12px; color: rgba(255,255,255,0.75); }
+		.dchat-hdri-look label { display: flex; align-items: center; gap: 6px; }
+		.dchat-hdri-look input { width: 72px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg); color: var(--dchat-text); font-size: 12px; }
 
 		#dchat-color-picker {
 			position: absolute;
@@ -3794,7 +3800,12 @@
 				<div id="dchat-hdri">
 					<div class="dchat-section-label" style="margin-bottom:8px">360 / HDRI Environment</div>
 					<div style="font-size:12px;color:rgba(255,255,255,0.72);margin-bottom:8px">
-						Equirectangular image for lighting and optional background (.hdr, .exr, .jpg, .png).
+						Equirectangular image for lighting and optional background (.hdr, .exr, .jpg, .png). Presets are CC0 HDRIs from Poly Haven.
+					</div>
+					<div id="dchat-hdri-presets" class="dchat-hdri-presets" role="group" aria-label="HDRI presets"></div>
+					<div class="dchat-hdri-look">
+						<label>Intensity <input type="number" id="dchat-hdri-intensity" min="0" max="4" step="0.05" value="1" aria-label="HDRI intensity" /></label>
+						<label>Rotation <input type="number" id="dchat-hdri-rotation" min="-180" max="180" step="1" value="0" aria-label="HDRI rotation in degrees" /></label>
 					</div>
 					<input type="file" id="dchat-hdri-file" accept=".hdr,.exr,.jpg,.jpeg,.png,.webp,image/*,application/octet-stream" hidden />
 					<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px">
