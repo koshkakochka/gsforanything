@@ -6,6 +6,7 @@ import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previou
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
+import { commentsKey, effectiveSceneMode, handleCommunityExtras, listIdentityFields, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from "../site-source/communityComments.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
 import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { createAgentHub } from "../site-source/agentHub.js";
@@ -309,6 +310,23 @@ async function kvGetJson(env, key) {
 
 async function readIndex(env, key) {
   return (await kvGetJson(env, key)) || [];
+}
+
+async function saveCommunityThumbnail(env, id, record, parsed, mode) {
+  const had = !!(record.thumbnail && record.thumbnail.stored === "separate");
+  const rev = had ? (Number(record.thumbnail && record.thumbnail.rev) || 0) + 1 : 0;
+  await env.SCENES.put(thumbKey(id), parsed.bytes, { metadata: { contentType: parsed.contentType, size: parsed.bytes.byteLength, mode } });
+  const extra = { contentType: parsed.contentType, size: parsed.bytes.byteLength, mode };
+  if (rev > 0) extra.rev = rev;
+  record.thumbnail = thumbStub(id, extra);
+  if (!storedSceneMode(record)) record.sceneMode = mode;
+  stampSceneIdentity(record);
+  await env.SCENES.put(`cs:${id}`, JSON.stringify(record));
+  const index = await readIndex(env, "cs-index");
+  const next = index.map((s) => s.id === id ? { ...s, hasThumbnail: true, thumbRev: rev, sceneMode: storedSceneMode(record) || mode } : s);
+  await env.SCENES.put("cs-index", JSON.stringify(next));
+  const fields = versionedThumbFields(id, true, record.version, rev);
+  return { thumbUrl: fields.thumbUrl, thumbRev: rev };
 }
 
 // Keep the last few replaced copies beside the record (not inside it, so a
@@ -681,6 +699,33 @@ async function handleApi(request, env) {
     return json({ ok: true, id: incident.id, reviewStatus: "reported" });
   }
 
+  if (path.startsWith("/api/community/") && !path.startsWith("/api/community-scenes") && !path.startsWith("/api/community-themes")) {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const body = method === "GET" || method === "DELETE" ? {} : await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleCommunityExtras({
+      method,
+      path,
+      body,
+      ip: clientIpFromHeaders(request.headers),
+      ownerKey: request.headers.get(OWNER_KEY_HEADER) || "",
+      getScene: (id) => kvGetJson(env, `cs:${id}`),
+      isOwner: (record, key) => isSceneOwner(record, key),
+      loadComments: async (id) => {
+        const raw = await kvGetJson(env, commentsKey(id));
+        return Array.isArray(raw) ? raw : [];
+      },
+      saveComments: (id, list) => env.SCENES.put(commentsKey(id), JSON.stringify(list)),
+      thumbState: async (_id, record) => {
+        const t = record && record.thumbnail;
+        return { hasThumbnail: !!(t && t.stored === "separate"), mode: (t && t.mode) || "" };
+      },
+      saveThumbnail: (id, record, parsed, mode) => saveCommunityThumbnail(env, id, record, parsed, mode),
+    });
+    if (result) return json(result.body, result.status);
+  }
+
   if (path === "/api/community-scenes" && method === "POST") {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -714,11 +759,13 @@ async function handleApi(request, env) {
     const tagged = sanitizeGenre({ genre: genreRaw, subGenre: subGenreRaw });
     if (tagged.error) return json({ error: tagged.error }, 400);
     applyGenreToRecord(record, tagged);
+    stampSceneIdentity(record);
     const parsedThumb = parseThumbnailPayload(thumbRaw);
     let hasThumbnail = false;
+    const previewMode = storedSceneMode(record);
     if (parsedThumb && parsedThumb.bytes) {
-      await env.SCENES.put(thumbKey(id), parsedThumb.bytes, { metadata: { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength } });
-      record.thumbnail = thumbStub(id, { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength });
+      await env.SCENES.put(thumbKey(id), parsedThumb.bytes, { metadata: { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength, mode: previewMode || "" } });
+      record.thumbnail = thumbStub(id, { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength, ...(previewMode ? { mode: previewMode } : {}) });
       hasThumbnail = true;
     }
     if (creationContext != null) {
@@ -731,7 +778,7 @@ async function handleApi(request, env) {
     record.version = 1;
     const encoded = JSON.stringify(record);
     await env.SCENES.put(`cs:${id}`, encoded);
-    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, version: 1, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record) };
+    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, version: 1, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record), ...listIdentityFields(record) };
     const index = await readIndex(env, "cs-index");
     index.unshift(meta);
     await env.SCENES.put("cs-index", JSON.stringify(index));
@@ -762,7 +809,8 @@ async function handleApi(request, env) {
       allowExport: exportAllowed(s),
       description: descriptionForList(s.description),
       ...genreListFields(s),
-      ...versionedThumbFields(s.id, s.hasThumbnail, s.version),
+      ...versionedThumbFields(s.id, s.hasThumbnail, s.version, s.thumbRev),
+      ...listIdentityFields(s),
       ...listItemTimestamps(s),
       version: uploadVersionOf(s),
       ...sceneUrls(request, s.id),
@@ -785,8 +833,10 @@ async function handleApi(request, env) {
     else delete pub.thumbnail;
     if (pub.description == null) pub.description = descriptionForList(record.description);
     Object.assign(pub, genreListFields(record));
+    pub.sceneMode = effectiveSceneMode(record);
+    pub.authorName = sanitizeDisplayName(record.authorName) || "";
     const hasThumb = !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb;
-    return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version), ...sceneUrls(request, id) });
+    return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version, record.thumbnail && record.thumbnail.rev), ...sceneUrls(request, id) });
   }
 
   // Replace the scene content of an existing upload. Same id and share link.
@@ -862,13 +912,20 @@ async function handleApi(request, env) {
     const hdriPlan = nextEnvironmentHdri(record, split, id);
     if (hdriPlan.bytes === "clear") await env.SCENES.delete(hdriKey(id));
     if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+    stampSceneIdentity(next);
     let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === "separate");
+    const previewMode = storedSceneMode(next) || (record.thumbnail && record.thumbnail.mode) || "";
     if (newThumb) {
-      await env.SCENES.put(thumbKey(id), newThumb.bytes, { metadata: { contentType: newThumb.contentType, size: newThumb.bytes.byteLength } });
-      next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+      await env.SCENES.put(thumbKey(id), newThumb.bytes, { metadata: { contentType: newThumb.contentType, size: newThumb.bytes.byteLength, mode: previewMode } });
+      next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength, ...(previewMode ? { mode: previewMode } : {}) });
       hasThumbnail = true;
     } else if (hasThumbnail) {
-      next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+      next.thumbnail = versionedThumbStub(id, version, {
+        contentType: record.thumbnail.contentType,
+        size: record.thumbnail.size,
+        ...(record.thumbnail.mode ? { mode: record.thumbnail.mode } : {}),
+        ...(record.thumbnail.rev ? { rev: record.thumbnail.rev } : {}),
+      });
     }
     if (ctxEncoded != null) {
       await env.SCENES.put(contextKey(id), ctxEncoded);
@@ -876,7 +933,7 @@ async function handleApi(request, env) {
     } else if (record.creationContext) next.creationContext = record.creationContext;
     const encoded = JSON.stringify(next);
     await env.SCENES.put(`cs:${id}`, encoded);
-    const meta = { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(next) };
+    const meta = { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", thumbRev: Number(next.thumbnail && next.thumbnail.rev) || 0, ...genreListFields(next), ...listIdentityFields(next) };
     const index = await readIndex(env, "cs-index");
     const replaced = index.some((s) => s.id === id);
     const nextIndex = replaced ? index.map((s) => s.id === id ? { ...s, ...meta } : s) : [meta, ...index];
@@ -885,7 +942,7 @@ async function handleApi(request, env) {
       ok: true,
       url: `${requestOrigin(request)}/api/community-scenes/${id}`,
       pathname: meta.pathname,
-      scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: meta.size, allowExport, description: description || "", ...genreListFields(next), ...versionedThumbFields(id, hasThumbnail, version) },
+      scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: meta.size, allowExport, description: description || "", ...genreListFields(next), ...listIdentityFields(next), ...versionedThumbFields(id, hasThumbnail, version, next.thumbnail && next.thumbnail.rev) },
       allowExport,
       version,
       description: description || "",
@@ -949,7 +1006,7 @@ async function handleApi(request, env) {
       ok: true,
       url: `${requestOrigin(request)}/api/community-scenes/${id}`,
       pathname: meta.pathname,
-      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...versionedThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate"), record.version) },
+      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...listIdentityFields(record), ...versionedThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate"), record.version, record.thumbnail && record.thumbnail.rev) },
       allowExport,
       description: descriptionForList(record.description),
       ...genreListFields(record),

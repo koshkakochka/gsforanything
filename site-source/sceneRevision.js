@@ -33,10 +33,14 @@ export function uploadVersionOf(record) {
 
 /** Thumbnail list fields. After the first update the URL carries ?v= so a
  *  year-long immutable cache of the original image does not hide the new one. */
-export function versionedThumbFields(id, hasThumbnail, version) {
+export function versionedThumbFields(id, hasThumbnail, version, thumbRev = 0) {
 	const fields = listThumbFields(id, !!hasThumbnail);
 	const v = uploadVersionOf({ version });
 	if (fields.thumbUrl && v > 1) fields.thumbUrl = `${fields.thumbUrl}?v=${v}`;
+	const rev = Number(thumbRev);
+	if (fields.thumbUrl && Number.isInteger(rev) && rev > 0) {
+		fields.thumbUrl += `${fields.thumbUrl.includes('?') ? '&' : '?'}r=${rev}`;
+	}
 	return fields;
 }
 

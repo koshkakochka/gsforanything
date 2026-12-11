@@ -97,7 +97,13 @@ export function publicThumbnailField(record) {
 	if (!record) return undefined;
 	const t = record.thumbnail;
 	if (t && typeof t === 'object' && t.stored === 'separate' && t.url) {
-		return { stored: 'separate', url: t.url, ...(t.contentType ? { contentType: t.contentType } : {}), ...(t.size ? { size: t.size } : {}) };
+		return {
+			stored: 'separate',
+			url: t.url,
+			...(t.contentType ? { contentType: t.contentType } : {}),
+			...(t.size ? { size: t.size } : {}),
+			...(t.mode === '2d' || t.mode === '2.5d' || t.mode === '3d' ? { mode: t.mode } : {}),
+		};
 	}
 	if (record.id && (record.hasThumbnail || (typeof t === 'string' && t.startsWith('data:image/')))) {
 		return thumbStub(record.id);
