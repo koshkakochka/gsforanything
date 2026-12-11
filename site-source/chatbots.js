@@ -2,6 +2,8 @@
 // from POST /api/chatbots so the model key stays on the server. The Chatbots
 // tab is one subtab per bot plus a Group view of every message.
 
+import { callEnabledTool, enabledToolDefs, fillMcpCall, MCP_MAX_STEPS } from "./mcpChat.js";
+
 const COLORS = ["#f472b6", "#38bdf8", "#a3e635", "#fbbf24", "#c4b5fd", "#fb7185", "#2dd4bf", "#fdba74"];
 const CHATBOT_MODEL_DEFAULT = "openai-sol";
 const GENERATED = ["Nova", "Pip", "Lumen", "Moss", "Quinn", "Wren", "Sable", "Indy"];
@@ -35,6 +37,7 @@ export function groupTranscript(bots) {
 				ts: message.ts,
 				role: message.role,
 				text: message.text,
+				mcpCall: message.mcpCall,
 				botId: bot.id,
 				botName: bot.name,
 				color: bot.color,
@@ -143,7 +146,11 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			who.textContent = row.role === "user" ? (view === "group" ? `You → ${row.botName}` : "You") : row.botName;
 			const body = document.createElement("div");
 			body.className = "gs-chatbot-text";
-			body.textContent = row.text;
+			if (row.mcpCall) {
+				const details = document.createElement("details");
+				fillMcpCall(details, row.mcpCall);
+				body.appendChild(details);
+			} else body.textContent = row.text;
 			item.append(who, body);
 			box.appendChild(item);
 		}
@@ -160,6 +167,11 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		return chosen || CHATBOT_MODEL_DEFAULT;
 	}
 
+	function botUsesMcp(bot) {
+		if (typeof bot?.mcp === "boolean") return bot.mcp;
+		return !!document.getElementById("gs-chatbots-use-mcp")?.checked;
+	}
+
 	async function askModel(bot) {
 		const backend = bot.pinnedModel || selectedModel();
 		const response = await fetch("/api/chatbots", {
@@ -168,15 +180,21 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			body: JSON.stringify({
 				model: backend,
 				systemPrompt: bot.systemPrompt,
-				messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
+				messages: bot.messages.filter((message) => !message.pending).map((message) => {
+					if (message.role === "tool") return { role: "tool", toolCallId: message.toolCallId, name: message.name, content: message.text, isError: !!message.mcpCall?.error };
+					if (message.toolCalls) return { role: "assistant", content: message.text || "", toolCalls: message.toolCalls };
+					return { role: message.role === "user" ? "user" : "assistant", content: message.text };
+				}),
+				tools: botUsesMcp(bot) ? enabledToolDefs() : [],
 			}),
 		});
 		const data = await response.json().catch(() => ({}));
 		if (!response.ok) throw new Error(data.error || "The chatbot did not answer.");
 		const reply = String(data.text || "").trim();
-		if (!reply) throw new Error("The chatbot returned nothing.");
+		const toolCalls = Array.isArray(data.toolCalls) ? data.toolCalls : [];
+		if (!reply && !toolCalls.length) throw new Error("The chatbot returned nothing.");
 		if (data.model) bot.model = data.model;
-		return reply;
+		return { text: reply, toolCalls };
 	}
 
 	async function askAgent(bot) {
@@ -221,10 +239,44 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				reply = await askAgent(bot);
 			} catch (err) {
 				const fallback = await askModel(bot);
-				reply = `${err.message || "The external agent did not reply."} Answering with the chatbot model instead.\n${fallback}`;
+				reply = `${err.message || "The external agent did not reply."} Answering with the chatbot model instead.\n${fallback.text || ""}`;
 			}
+		} else if (botUsesMcp(bot)) {
+			let steps = 0;
+			let turn = await askModel(bot);
+			while (turn.toolCalls?.length && steps < MCP_MAX_STEPS) {
+				steps++;
+				pushBotMessage(bot, { role: "assistant", text: turn.text || "", toolCalls: turn.toolCalls, ts: Date.now() });
+				for (const call of turn.toolCalls) {
+					let resultText = "";
+					let isError = false;
+					try {
+						const ran = await callEnabledTool(call.name, call.arguments);
+						resultText = ran.text || "";
+						isError = !!ran.isError;
+					} catch (err) {
+						resultText = err.message || "The tool call failed.";
+						isError = true;
+					}
+					pushBotMessage(bot, {
+						role: "tool",
+						text: resultText,
+						toolCallId: call.id,
+						name: call.name,
+						ts: Date.now(),
+						mcpCall: { name: call.name, args: call.arguments, result: resultText, error: isError },
+					});
+					render();
+				}
+				if (steps >= MCP_MAX_STEPS) {
+					reply = turn.text || "Stopped after too many tool calls.";
+					break;
+				}
+				turn = await askModel(bot);
+			}
+			if (!reply) reply = turn.text || "";
 		} else {
-			reply = await askModel(bot);
+			reply = (await askModel(bot)).text;
 		}
 		const parsed = splitEmotion(reply);
 		pushBotMessage(bot, { role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
@@ -248,6 +300,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			pinnedModel: opts.model ? String(opts.model).slice(0, 80) : "",
 			systemPrompt: String(opts.systemPrompt || opts.prompt || "You are a character in this GS scene. Stay in character and answer in a few sentences.").slice(0, 4000),
 			messages: [],
+			mcp: typeof opts.mcp === "boolean" ? opts.mcp : undefined,
 			listeners: { reply: new Set(), thinking: new Set() },
 			entity: null,
 		};
@@ -361,6 +414,13 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		if (connect && !connect.hidden) connect.click();
 		else if (newer && !newer.hidden) newer.click();
 	});
+	const mcpBox = document.getElementById("gs-chatbots-use-mcp");
+	if (mcpBox) {
+		try { mcpBox.checked = localStorage.getItem("gs.chatbots.mcp") === "1"; } catch { /* storage blocked */ }
+		mcpBox.addEventListener("change", () => {
+			try { localStorage.setItem("gs.chatbots.mcp", mcpBox.checked ? "1" : "0"); } catch { /* storage blocked */ }
+		});
+	}
 	const useBox = document.getElementById("gs-chatbots-use-agent");
 	const modelSel = document.getElementById("gs-chatbots-model");
 	if (useBox) {

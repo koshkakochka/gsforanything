@@ -16,14 +16,34 @@ function clip(value, max) {
 	return text.length > max ? text.slice(0, max) : text;
 }
 
+function cleanToolCalls(input) {
+	if (!Array.isArray(input)) return [];
+	const out = [];
+	for (const call of input.slice(0, 8)) {
+		const name = clip(call?.name, 80);
+		if (!name) continue;
+		const args = call.arguments && typeof call.arguments === "object" ? call.arguments : {};
+		out.push({ id: clip(call.id, 80) || name, name, arguments: args });
+	}
+	return out;
+}
+
 function cleanMessages(input) {
 	if (!Array.isArray(input)) return [];
 	const out = [];
-	for (const item of input.slice(-16)) {
-		if (!item || (item.role !== "user" && item.role !== "assistant")) continue;
-		const content = clip(item.content, 2000);
-		if (!content) continue;
-		out.push({ role: item.role, content });
+	for (const item of input.slice(-24)) {
+		if (!item) continue;
+		if (item.role === "tool") {
+			const content = clip(item.content, 2000);
+			if (!item.toolCallId) continue;
+			out.push({ role: "tool", toolCallId: clip(item.toolCallId, 80), name: clip(item.name, 80), content, isError: !!item.isError });
+			continue;
+		}
+		if (item.role !== "user" && item.role !== "assistant") continue;
+		const content = clip(typeof item.content === "string" ? item.content : "", 2000);
+		const toolCalls = item.role === "assistant" ? cleanToolCalls(item.toolCalls) : [];
+		if (!content && !toolCalls.length) continue;
+		out.push({ role: item.role, content, ...(toolCalls.length ? { toolCalls } : {}) });
 	}
 	return out;
 }
@@ -44,7 +64,8 @@ export async function handleChatbotTurn(env, body, ip, callLLM) {
 	}
 	const systemPrompt = clip(body?.systemPrompt, 4000) || "You are a character in a GS scene. Answer in a few sentences.";
 	const messages = cleanMessages(body?.messages);
-	if (!messages.length || messages[messages.length - 1].role !== "user") {
+	const last = messages[messages.length - 1];
+	if (!messages.length || (last.role !== "user" && last.role !== "tool")) {
 		return { status: 400, body: { error: "Send a user message for the chatbot to answer." } };
 	}
 	const requested = clip(body?.model, 80);
@@ -70,7 +91,7 @@ export async function handleChatbotTurn(env, body, ip, callLLM) {
 	}
 	let result;
 	try {
-		result = await callLLM(env, systemPrompt, messages, 600, backend);
+		result = await callLLM(env, systemPrompt, messages, 600, backend, body?.tools);
 	} catch (err) {
 		return { status: 502, body: { error: err?.message || "The chatbot model failed." } };
 	}
@@ -79,6 +100,7 @@ export async function handleChatbotTurn(env, body, ip, callLLM) {
 		return { status: result.status || 502, body: { error: String(message).slice(0, 300) } };
 	}
 	const text = replyText(result?.data).trim();
-	if (!text) return { status: 502, body: { error: "The chatbot model returned nothing." } };
-	return { status: 200, body: { text: text.slice(0, 4000), model: backend } };
+	const toolCalls = Array.isArray(result?.data?.toolCalls) ? result.data.toolCalls.slice(0, 8) : [];
+	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." } };
+	return { status: 200, body: { text: text.slice(0, 4000), model: backend, ...(toolCalls.length ? { toolCalls } : {}) } };
 }

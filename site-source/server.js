@@ -20,7 +20,7 @@ import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
-import { handleMcpProxy } from './mcpChat.js';
+import { handleMcpProxy, messagesForProvider, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolsForProvider } from './mcpChat.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -474,9 +474,10 @@ Top-level \`await\` IS allowed because the function is async.
 const FABLE_THINKING_BUDGET = 4096;
 
 // Shared function: call Claude API and return parsed response
-function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claude-sonnet-5') {
+function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claude-sonnet-5', tools) {
 	return new Promise((resolve, reject) => {
 		const isFable = model === 'claude-fable-5-1';
+		const claudeTools = toolsForProvider(tools, 'claude');
 		const postBody = JSON.stringify({
 			model,
 			// Fable 5.1: max_tokens is a shared cap over thinking + the actual
@@ -493,7 +494,8 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 			// Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
 			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
 			system: systemPrompt,
-			messages: messages
+			messages: messagesForProvider(messages, 'claude'),
+			...(claudeTools.length ? { tools: claudeTools } : {})
 		});
 
 		const apiReq = https.request({
@@ -532,6 +534,8 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 						// Adaptive-thinking models (Fable 5.1) can put a "thinking"
 						// block before the "text" block - reorder so content[0] is
 						// always the text block, since the client reads it directly.
+						const toolCalls = toolCallsFromAnthropic(parsed);
+						if (toolCalls.length) parsed.toolCalls = toolCalls;
 						if (Array.isArray(parsed.content)) {
 							const textBlock = parsed.content.find(b => b.type === 'text');
 							if (textBlock && parsed.content[0] !== textBlock) {
@@ -555,16 +559,18 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 // Shared function: call an OpenAI-compatible Chat Completions API (OpenAI or
 // xAI at api.x.ai) and normalize the response into the same
 // { content: [{ text }] } shape the client expects from Claude.
-function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname) {
+function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools) {
 	return new Promise((resolve, reject) => {
 		const label = hostname === 'api.x.ai' ? 'xAI' : 'OpenAI';
+		const openaiTools = toolsForProvider(tools, 'openai');
 		const postBody = JSON.stringify({
 			model,
 			max_completion_tokens: maxTokens,
 			messages: [
 				{ role: 'system', content: systemPrompt },
-				...messages.map(m => ({ role: m.role, content: m.content }))
-			]
+				...messagesForProvider(messages, 'openai')
+			],
+			...(openaiTools.length ? { tools: openaiTools, tool_choice: 'auto' } : {})
 		});
 
 		const apiReq = https.request({
@@ -585,8 +591,9 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 					if (apiRes.statusCode >= 400) {
 						resolve({ error: true, status: apiRes.statusCode, data: { error: { message: parsed.error?.message || body } } });
 					} else {
+						const toolCalls = toolCallsFromChatCompletion(parsed);
 						const text = parsed.choices?.[0]?.message?.content || '';
-						resolve({ error: false, data: { content: [{ text }] } });
+						resolve({ error: false, data: { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) } });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response from ${label}: ${body.slice(0, 200)}`));
@@ -600,17 +607,21 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 	});
 }
 
-function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL) {
-	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.openai.com');
+function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL, tools) {
+	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.openai.com', tools);
 }
 
-function callXaiAPI(systemPrompt, messages, maxTokens = 16384, model = 'grok-4.7') {
-	return callOpenAICompatibleAPI(XAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.x.ai');
+function callXaiAPI(systemPrompt, messages, maxTokens = 16384, model = 'grok-4.7', tools) {
+	return callOpenAICompatibleAPI(XAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.x.ai', tools);
 }
 
 // Dispatches to whichever backend was requested (falls back to LLM_BACKEND
 // if the client didn't specify one), keeping a uniform response shape.
-function callLLM(systemPrompt, messages, maxTokens = 16384, backend) {
+function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
+	const toolDefs = Array.isArray(tools) ? tools : [];
+	if (toolDefs.length) {
+		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
+	}
 	const chosen = (backend || LLM_BACKEND).toLowerCase();
 
 	if (chosen === 'agent') {
@@ -629,17 +640,17 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend) {
 	const entry = BACKENDS[chosen] || BACKENDS.claude;
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } });
-		return callOpenAIAPI(systemPrompt, messages, maxTokens, entry.model);
+		return callOpenAIAPI(systemPrompt, messages, maxTokens, entry.model, toolDefs);
 	}
 
 	if (entry.provider === 'xai') {
 		if (!XAI_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'XAI_API_KEY is not configured on the server.' } } });
-		return callXaiAPI(systemPrompt, messages, maxTokens, entry.model);
+		return callXaiAPI(systemPrompt, messages, maxTokens, entry.model, toolDefs);
 	}
 
 	if (!CLAUDE_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'CLAUDE_API_KEY is not configured on the server.' } } });
 	const model = entry.model;
-	return callClaudeAPI(systemPrompt, messages, maxTokens, model);
+	return callClaudeAPI(systemPrompt, messages, maxTokens, model, toolDefs);
 }
 
 // Tells the client which backends are actually usable, to populate the model dropdown.
@@ -743,7 +754,7 @@ app.post('/api/chat', async (req, res) => {
 		const resolved = resolveChatPrompt(systemPrompt);
 		if (resolved.error) return res.status(400).json({ error: resolved.error });
 
-		const data = await callLLM(resolved.prompt, messages, 16384, backend);
+		const data = await callLLM(resolved.prompt, messages, 16384, backend, req.body.tools);
 
 		if (data.error) {
 			return res.status(data.status).json({

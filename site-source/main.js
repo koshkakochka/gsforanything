@@ -20,7 +20,7 @@ import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
-import { mountMcpSettings, fillMcpCall } from './mcpChat.js';
+import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -776,9 +776,10 @@ async function listOllamaModels() {
 // Calls Ollama directly from the browser and normalizes the response into
 // the same { content: [{ text }] } shape the rest of the chat code expects
 // from the server-proxied backends.
-async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 16384) {
+async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 16384, tools) {
 	if (!IS_LOCAL_PAGE) throw new Error(OLLAMA_UNAVAILABLE_HOSTED_MSG);
 	if (!model) throw new Error('No Ollama model selected.');
+	const ollamaTools = toolsForProvider(tools, 'ollama');
 	let res;
 	try {
 		res = await fetchWithTimeout(`${OLLAMA_BASE_URL}/api/chat`, {
@@ -788,7 +789,8 @@ async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 1
 				model,
 				stream: false,
 				options: { num_predict: maxTokens },
-				messages: [{ role: 'system', content: systemPrompt }, ...chatMessages]
+				messages: messagesForProvider([{ role: 'system', content: systemPrompt }, ...chatMessages], 'ollama'),
+				...(ollamaTools.length ? { tools: ollamaTools } : {})
 			})
 		}, 120000); // generous - local inference can be slow, especially cold-loading a model
 	} catch (networkErr) {
@@ -802,7 +804,8 @@ async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 1
 		throw new Error(`Ollama returned non-JSON (${res.status}): ${text.slice(0, 150)}`);
 	}
 	if (!res.ok) throw new Error(data.error || `Ollama error: ${res.status}`);
-	return { content: [{ text: data.message?.content || '' }] };
+	const toolCalls = toolCallsFromChatCompletion({ choices: [{ message: data.message }] });
+	return { content: [{ text: data.message?.content || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
 }
 let keyboardShift = false;    // uppercase next character key
 let keyboardSymbols = false;  // symbol layer toggled on
@@ -7102,46 +7105,72 @@ async function sendMessage(userMessage, queued) {
 		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 		if (typeof notedUser[0]?.content === 'string') agentLink?.mirror('user', notedUser[0].content);
 
-		let data;
-		if (selectedBackend === 'ollama') {
-			data = await callOllamaDirect(
-				ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '',
-				withGsSettingsNote(messages.map(m => ({ role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) }))),
-				selectedOllamaModel
-			);
-		} else {
+		const scenePayload = () => withGsSettingsNote(messages.map(m => {
+			if (m.role === 'tool') return { role: 'tool', toolCallId: m.toolCallId, name: m.name, content: m.content, isError: !!m.isError };
+			if (m.toolCalls) return { role: 'assistant', content: m.content, toolCalls: m.toolCalls };
+			return { role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) };
+		}));
+		const mcpTools = () => enabledToolDefs();
+		const requestSceneModel = async () => {
+			if (selectedBackend === 'ollama') {
+				return callOllamaDirect(
+					ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '',
+					scenePayload(),
+					selectedOllamaModel,
+					16384,
+					mcpTools()
+				);
+			}
 			const response = await fetch('/api/chat', {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json'
-				},
+				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					// The editor settings note (Environment 2D/3D, Dependencies,
 					// gamepad helper) rides on the newest user message only.
-					messages: withGsSettingsNote(messages.map(m => ({
-						role: m.role,
-						content: m.content
-					}))),
+					messages: scenePayload(),
 					backend: selectedBackend,
+					tools: mcpTools(),
 					// Custom Scene chat prompt from Chat → Prompt (omitted = default).
 					...ChatPrompt.requestFields()
 				})
 			});
-
-			// Read as text first to avoid opaque JSON parse errors
 			const responseText = await response.text();
-			try {
-				data = JSON.parse(responseText);
-			} catch (parseErr) {
-				throw new Error(`Server returned non-JSON (${response.status}): ${responseText.slice(0, 120)}`);
-			}
+			let parsed;
+			try { parsed = JSON.parse(responseText); } catch { throw new Error(`Server returned non-JSON (${response.status}): ${responseText.slice(0, 120)}`); }
+			if (!response.ok) throw new Error(parsed.error || `API error: ${response.status}`);
+			return parsed;
+		};
 
-			if (!response.ok) {
-				throw new Error(data.error || `API error: ${response.status}`);
+		let data = await requestSceneModel();
+		let steps = 0;
+		while (Array.isArray(data.toolCalls) && data.toolCalls.length && steps < MCP_MAX_STEPS) {
+			if (turnEpoch !== sceneEpoch) return;
+			steps++;
+			const preamble = data.content?.[0]?.text || '';
+			messages.push({ role: 'assistant', content: preamble, toolCalls: data.toolCalls });
+			if (preamble) displayMessages.push({ role: 'assistant', content: preamble });
+			for (const call of data.toolCalls) {
+				let resultText = '';
+				let isError = false;
+				try {
+					const ran = await callEnabledTool(call.name, call.arguments);
+					resultText = ran.text || '';
+					isError = !!ran.isError;
+				} catch (err) {
+					resultText = err.message || 'The tool call failed.';
+					isError = true;
+				}
+				displayMessages.push({ role: 'assistant', mcpCall: { name: call.name, args: call.arguments, result: resultText, error: isError } });
+				messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: resultText, isError });
+				try { GSContext.recordNote(`MCP ${call.name}: ${String(resultText).slice(0, 200)}`); } catch { /* context log is optional */ }
+				renderDomChat();
 			}
+			if (steps >= MCP_MAX_STEPS) break;
+			updateStatus('Using a tool…', '');
+			data = await requestSceneModel();
 		}
 		if (turnEpoch !== sceneEpoch) return;
-		const rawText = data.content[0]?.text || 'No response';
+		const rawText = data.content?.[0]?.text || (data.toolCalls?.length ? 'Stopped after too many tool calls.' : 'No response');
 		await applyModelReply(rawText, { turnEpoch, turnBackend, turnModel });
 		agentLink?.mirror('assistant', rawText);
 

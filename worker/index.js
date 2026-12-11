@@ -13,7 +13,7 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, handleChatbotTurn } from "./chatbots.js";
-import { handleMcpProxy, resolveHostDoh } from "../site-source/mcpChat.js";
+import { handleMcpProxy, messagesForProvider, resolveHostDoh, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -104,8 +104,9 @@ function getAvailableBackends(env) {
   return out;
 }
 
-async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
+async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   const isFable = model === "claude-fable-5-1";
+  const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -120,7 +121,8 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
       // Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
       ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
       system: systemPrompt,
-      messages,
+      messages: messagesForProvider(messages, "claude"),
+      ...(claudeTools.length ? { tools: claudeTools } : {}),
     }),
   });
   const text = await res.text();
@@ -131,6 +133,8 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
     throw new Error(`Invalid JSON response: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) return { error: true, status: res.status, data: parsed };
+  const toolCalls = toolCallsFromAnthropic(parsed);
+  if (toolCalls.length) parsed.toolCalls = toolCalls;
   if (Array.isArray(parsed.content)) {
     const textBlock = parsed.content.find((b) => b.type === "text");
     if (textBlock && parsed.content[0] !== textBlock) {
@@ -140,8 +144,9 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
   return { error: false, data: parsed };
 }
 
-async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname) {
+async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools) {
   const label = hostname === "api.x.ai" ? "xAI" : "OpenAI";
+  const openaiTools = toolsForProvider(tools, "openai");
   const res = await fetch(`https://${hostname}/v1/chat/completions`, {
     method: "POST",
     headers: {
@@ -153,8 +158,9 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
       max_completion_tokens: maxTokens,
       messages: [
         { role: "system", content: systemPrompt },
-        ...messages.map((m) => ({ role: m.role, content: m.content })),
+        ...messagesForProvider(messages, "openai"),
       ],
+      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto" } : {}),
     }),
   });
   const text = await res.text();
@@ -167,19 +173,24 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
   if (res.status >= 400) {
     return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
   }
+  const toolCalls = toolCallsFromChatCompletion(parsed);
   const answer = parsed.choices?.[0]?.message?.content || "";
-  return { error: false, data: { content: [{ text: answer }] } };
+  return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
-function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model) {
-  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.openai.com");
+function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.openai.com", tools);
 }
 
-function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model) {
-  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.x.ai");
+function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.x.ai", tools);
 }
 
-function callLLM(env, systemPrompt, messages, maxTokens, backend) {
+function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
+  const toolDefs = Array.isArray(tools) ? tools : [];
+  if (toolDefs.length) {
+    systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
+  }
   const chosen = (backend || env.LLM_BACKEND || LLM_BACKEND_DEFAULT).toLowerCase();
   if (chosen === "agent") {
     return Promise.resolve({
@@ -202,19 +213,19 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend) {
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } });
     }
     const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
-    return callOpenAIAPI(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model);
+    return callOpenAIAPI(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
   }
   if (entry.provider === "xai") {
     if (!env.XAI_API_KEY) {
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } });
     }
-    return callXaiAPI(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model);
+    return callXaiAPI(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs);
   }
   if (!env.CLAUDE_API_KEY) {
     return Promise.resolve({ error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } });
   }
   const model = entry.model;
-  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model);
+  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
 }
 
 function newSceneId() {
@@ -447,7 +458,8 @@ async function handleApi(request, env) {
           prompt = resolved.prompt;
         }
         const maxTokens = path === "/api/chat" ? 16384 : 4096;
-        data = await callLLM(env, prompt, body.messages, maxTokens, body.backend);
+        const tools = path === "/api/chat" && Array.isArray(body.tools) ? body.tools : [];
+        data = await callLLM(env, prompt, body.messages, maxTokens, body.backend, tools);
       } else {
         const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = body;
         if (!failingCode || !errorMessage) return json({ error: "failingCode and errorMessage are required" }, 400);
