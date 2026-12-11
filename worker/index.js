@@ -14,7 +14,8 @@ import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
-import { chatbotClientIp, handleChatbotTurn } from "./chatbots.js";
+import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
+import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
@@ -263,6 +264,214 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
   return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
 }
 
+function normalizedAnthropic(parsed) {
+  const toolCalls = toolCallsFromAnthropic(parsed);
+  const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === "text" && block.text).map((block) => block.text).join("") : "";
+  return { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+function normalizedOpenAI(parsed) {
+  const toolCalls = toolCallsFromChatCompletion(parsed);
+  const answer = parsed?.choices?.[0]?.message?.content || "";
+  return { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+async function classifyStreamResponse(res, kind) {
+  if (!res.ok) {
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
+    return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+  }
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
+    const parsed = await res.json();
+    const normalized = kind === "anthropic" ? normalizedAnthropic(parsed) : kind === "responses" ? normalizedResponses(parsed) : normalizedOpenAI(parsed);
+    return { legacy: eventsFromLegacyChat(normalized) };
+  }
+  return { kind, response: res };
+}
+
+function normalizedResponses(parsed) {
+  const { text, toolCalls } = toolCallsFromResponses(parsed);
+  return { content: [{ text: text || "" }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
+  const openaiTools = toolsForProvider(tools, "openai");
+  const res = await fetch(`https://${hostname}/v1/chat/completions`, {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_completion_tokens: maxTokens,
+      stream: true,
+      ...(hostname === "api.openai.com" ? { stream_options: { include_usage: true } } : {}),
+      messages: [
+        { role: "system", content: systemPrompt },
+        ...messagesForProvider(messages, "openai"),
+      ],
+      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto" } : {}),
+    }),
+  });
+  return classifyStreamResponse(res, "openai");
+}
+
+async function fetchOpenAIResponsesStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
+  const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+  const res = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_output_tokens: maxTokens,
+      reasoning: { effort: "low" },
+      stream: true,
+      input,
+      tools: flatTools,
+    }),
+  });
+  return classifyStreamResponse(res, "responses");
+}
+
+async function fetchAnthropicStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
+  const isFable = model === "claude-fable-5-1";
+  const claudeTools = toolsForProvider(tools, "claude");
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+      stream: true,
+      ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
+      ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
+      system: systemPrompt,
+      messages: messagesForProvider(messages, "claude"),
+      ...(claudeTools.length ? { tools: claudeTools } : {}),
+    }),
+  });
+  return classifyStreamResponse(res, "anthropic");
+}
+
+// Opens a provider stream. JSON from a provider that ignored stream:true is
+// converted into the same events so the client still finishes the turn.
+async function openChatStream(env, systemPrompt, messages, maxTokens, backend, tools, signal) {
+  const toolDefs = Array.isArray(tools) ? tools : [];
+  if (toolDefs.length) {
+    systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
+  }
+  const chosen = (backend || env.LLM_BACKEND || LLM_BACKEND_DEFAULT).toLowerCase();
+  if (chosen === "agent" || chosen === "ollama") return callLLM(env, systemPrompt, messages, maxTokens, chosen, []);
+  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  if (entry.provider === "openai") {
+    if (!env.OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } };
+    const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
+    if (toolDefs.length) return fetchOpenAIResponsesStream(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs, signal);
+    return fetchOpenAIStream(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, "api.openai.com", [], signal);
+  }
+  if (entry.provider === "xai") {
+    if (!env.XAI_API_KEY) return { error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } };
+    return fetchOpenAIStream(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, "api.x.ai", toolDefs, signal);
+  }
+  if (!env.CLAUDE_API_KEY) return { error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } };
+  return fetchAnthropicStream(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+}
+
+function sseResponse(source, abort, request) {
+  const encoder = new TextEncoder();
+  const onAbort = () => abort.abort();
+  request.signal.addEventListener("abort", onAbort);
+  const body = new ReadableStream({
+    async start(controller) {
+      try {
+        const events = source.legacy
+          ? source.legacy
+          : source.kind === "anthropic"
+            ? normalizeAnthropicStream(source.response.body, abort.signal)
+            : source.kind === "responses"
+              ? normalizeResponsesStream(source.response.body, abort.signal)
+            : source.kind === "workers"
+              ? normalizeWorkersAiStream(source.response.body, abort.signal)
+              : normalizeOpenAIStream(source.response.body, abort.signal);
+        for await (const event of events) controller.enqueue(encoder.encode(encodeSseEvent(event)));
+      } catch (err) {
+        if (err?.name !== "AbortError") {
+          try { controller.enqueue(encoder.encode(encodeSseEvent({ type: "error", message: String(err.message || err).slice(0, 300) }))); } catch { /* closed */ }
+        }
+      } finally {
+        request.signal.removeEventListener("abort", onAbort);
+        try { controller.close(); } catch { /* closed */ }
+      }
+    },
+    cancel() { abort.abort(); },
+  });
+  return new Response(body, { headers: { ...sseHeaders(), "access-control-allow-origin": "*" } });
+}
+
+async function streamChat(env, { prompt, messages, maxTokens, backend, tools }, request) {
+  const abort = new AbortController();
+  const onAbort = () => abort.abort();
+  request.signal.addEventListener("abort", onAbort);
+  try {
+    const opened = await openChatStream(env, prompt, messages, maxTokens, backend, tools, abort.signal);
+    if (opened.error) return json({ error: opened.data?.error?.message || `API error: ${opened.status}` }, opened.status || 500);
+    return sseResponse(opened, abort, request);
+  } catch (err) {
+    if (err?.name === "AbortError") return new Response(null, { status: 499 });
+    return json({ error: err.message || "The model stream failed." }, 500);
+  } finally {
+    request.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function streamPreparedChatbot(env, prepared, request) {
+  const abort = new AbortController();
+  const onAbort = () => abort.abort();
+  request.signal.addEventListener("abort", onAbort);
+  try {
+    if (prepared.workersModel && env?.AI && typeof env.AI.run === "function") {
+      try {
+        const out = await env.AI.run(prepared.workersModel, {
+          messages: [{ role: "system", content: prepared.systemPrompt }, ...prepared.messages],
+          max_tokens: 400,
+          stream: true,
+        });
+        const readable = out && typeof out.getReader === "function" ? out : (out?.body && typeof out.body.getReader === "function" ? out.body : null);
+        if (readable) return sseResponse({ kind: "workers", response: { body: readable } }, abort, request);
+        const text = chatbotModelText(out).trim();
+        if (!text) return json({ error: "The chatbot model returned nothing." }, 502);
+        return sseResponse({ legacy: eventsFromLegacyChat({ text: text.slice(0, 4000) }) }, abort, request);
+      } catch (err) {
+        if (err?.name === "AbortError") return new Response(null, { status: 499 });
+        return null;
+      }
+    }
+    const opened = await openChatStream(env, prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
+    if (opened.error) return json({ error: String(opened.data?.error?.message || "The chatbot model failed.").slice(0, 300) }, opened.status || 502);
+    return sseResponse(opened, abort, request);
+  } catch (err) {
+    if (err?.name === "AbortError") return new Response(null, { status: 499 });
+    return null;
+  } finally {
+    request.signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function newSceneId() {
   const bytes = new Uint8Array(4);
   crypto.getRandomValues(bytes);
@@ -497,7 +706,13 @@ async function handleApi(request, env) {
   if (method === "POST" && path === "/api/chatbots") {
     const body = await readJsonBody(request);
     if (body == null) return json({ error: "Invalid JSON" }, 400);
-    const result = await handleChatbotTurn(env, body, chatbotClientIp(request), callLLM);
+    const prepared = prepareChatbotTurn(env, body, chatbotClientIp(request));
+    if (prepared.error) return json(prepared.error.body, prepared.error.status);
+    if (body.stream) {
+      const streamed = await streamPreparedChatbot(env, prepared, request);
+      if (streamed) return streamed;
+    }
+    const result = await completePreparedChatbot(env, prepared, callLLM);
     return json(result.body, result.status);
   }
 
@@ -517,6 +732,7 @@ async function handleApi(request, env) {
         }
         const maxTokens = path === "/api/chat" ? 16384 : 4096;
         const tools = path === "/api/chat" && Array.isArray(body.tools) ? body.tools : [];
+        if (body.stream) return streamChat(env, { prompt, messages: body.messages, maxTokens, backend: body.backend, tools }, request);
         data = await callLLM(env, prompt, body.messages, maxTokens, body.backend, tools);
       } else {
         const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = body;

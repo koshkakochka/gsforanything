@@ -5,6 +5,8 @@ import {
 	closedThemeBlocks,
 	closedVrExecBodies,
 	createAnthropicReducer,
+	createResponsesReducer,
+	normalizeResponsesStream,
 	createOpenAIReducer,
 	createOllamaReducer,
 	createVrExecQueue,
@@ -78,6 +80,26 @@ const openai = [
 {
 	const events = await collect(normalizeOpenAIStream(streamFrom(openai, { gapMs: 5 })));
 	assert.deepEqual(events.filter((event) => event.type === 'delta').map((event) => event.text), ['Hello', ' there']);
+}
+
+{
+	const reducer = createResponsesReducer();
+	const events = [];
+	for (const data of [
+		'{"type":"response.output_text.delta","delta":"Hi"}',
+		'{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_9","name":"look"}}',
+		'{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\\"n\\":"}',
+		'{"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\\"n\\":1}"}',
+		'{"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":3}}}',
+	]) events.push(...reducer.push(data));
+	assert.deepEqual(events.map((event) => event.type), ['delta', 'tool_call', 'done']);
+	assert.equal(events[0].text, 'Hi');
+	assert.equal(events[1].name, 'look');
+	assert.deepEqual(events[1].arguments, { n: 1 });
+	assert.equal(events[1].id, 'call_9');
+	const streamed = await collect(normalizeResponsesStream(streamFrom(['data: {"type":"response.output_text.delta","delta":"Yo"}\n\n', 'data: {"type":"response.completed","response":{}}\n\n'])));
+	assert.equal(streamed[0].text, 'Yo');
+	assert.equal(streamed.at(-1).type, 'done');
 }
 
 {

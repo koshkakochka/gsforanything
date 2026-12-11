@@ -48,7 +48,7 @@ function cleanMessages(input) {
 	return out;
 }
 
-function replyText(data) {
+export function chatbotModelText(data) {
 	if (!data) return "";
 	if (typeof data === "string") return data;
 	const block = Array.isArray(data.content) ? data.content.find((part) => part && part.text) : null;
@@ -58,40 +58,50 @@ function replyText(data) {
 	return "";
 }
 
-export async function handleChatbotTurn(env, body, ip, callLLM) {
+export function prepareChatbotTurn(env, body, ip) {
 	if (!chatbotLimit(ip || "unknown")) {
-		return { status: 429, body: { error: "Too many chatbot messages. Wait a minute and try again." } };
+		return { error: { status: 429, body: { error: "Too many chatbot messages. Wait a minute and try again." } } };
 	}
 	const systemPrompt = clip(body?.systemPrompt, 4000) || "You are a character in a GS scene. Answer in a few sentences.";
 	const messages = cleanMessages(body?.messages);
 	const last = messages[messages.length - 1];
 	if (!messages.length || (last.role !== "user" && last.role !== "tool")) {
-		return { status: 400, body: { error: "Send a user message for the chatbot to answer." } };
+		return { error: { status: 400, body: { error: "Send a user message for the chatbot to answer." } } };
 	}
 	const requested = clip(body?.model, 80);
-	if (requested.startsWith("@cf/") && env?.AI && typeof env.AI.run === "function") {
+	let backend = (requested || FALLBACK_BACKEND).toLowerCase();
+	if (backend === "agent" || backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
+	if (backend === "agent" || backend === "ollama") backend = FALLBACK_BACKEND;
+	return {
+		systemPrompt,
+		messages,
+		backend,
+		tools: body?.tools,
+		workersModel: requested.startsWith("@cf/") ? requested : "",
+	};
+}
+
+export async function completePreparedChatbot(env, prepared, callLLM) {
+	if (prepared.workersModel && env?.AI && typeof env.AI.run === "function") {
 		try {
-			const out = await env.AI.run(requested, {
-				messages: [{ role: "system", content: systemPrompt }, ...messages],
+			const out = await env.AI.run(prepared.workersModel, {
+				messages: [{ role: "system", content: prepared.systemPrompt }, ...prepared.messages],
 				max_tokens: 400,
 				temperature: 0.6,
 			});
-			const text = replyText(out).trim();
+			const text = chatbotModelText(out).trim();
 			if (!text) return { status: 502, body: { error: "The chatbot model returned nothing." } };
-			return { status: 200, body: { text: text.slice(0, 4000), model: requested } };
+			return { status: 200, body: { text: text.slice(0, 4000), model: prepared.workersModel } };
 		} catch (err) {
 			return { status: 502, body: { error: err?.message || "The chatbot model failed." } };
 		}
 	}
-	let backend = (requested || FALLBACK_BACKEND).toLowerCase();
-	if (backend === "agent" || backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
-	if (backend === "agent" || backend === "ollama") backend = FALLBACK_BACKEND;
 	if (typeof callLLM !== "function") {
 		return { status: 503, body: { error: "Chatbots are not available on this server." } };
 	}
 	let result;
 	try {
-		result = await callLLM(env, systemPrompt, messages, 600, backend, body?.tools);
+		result = await callLLM(env, prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools);
 	} catch (err) {
 		return { status: 502, body: { error: err?.message || "The chatbot model failed." } };
 	}
@@ -99,8 +109,14 @@ export async function handleChatbotTurn(env, body, ip, callLLM) {
 		const message = result.data?.error?.message || "The chatbot model failed.";
 		return { status: result.status || 502, body: { error: String(message).slice(0, 300) } };
 	}
-	const text = replyText(result?.data).trim();
+	const text = chatbotModelText(result?.data).trim();
 	const toolCalls = Array.isArray(result?.data?.toolCalls) ? result.data.toolCalls.slice(0, 8) : [];
 	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." } };
-	return { status: 200, body: { text: text.slice(0, 4000), model: backend, ...(toolCalls.length ? { toolCalls } : {}) } };
+	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(toolCalls.length ? { toolCalls } : {}) } };
+}
+
+export async function handleChatbotTurn(env, body, ip, callLLM) {
+	const prepared = prepareChatbotTurn(env, body, ip);
+	if (prepared.error) return prepared.error;
+	return completePreparedChatbot(env, prepared, callLLM);
 }

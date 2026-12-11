@@ -23,6 +23,7 @@ import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
+import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -399,7 +400,7 @@ When the user asks to spin up, create, or add a chatbot (for example "spin up a 
 await GS.chatbots.create({ name: "Pirate Pete", systemPrompt: "You are Pirate Pete. Stay in character." });
 \`\`\`
 
-\`model\` is optional and is a Model-menu backend key such as \`"openai-sol"\`. The bot appears on the Chatbots tab. \`gs.chatbots\` is the same API. \`GS.chatbots.get(name)\` returns the same handle. \`bot.send(text)\` and \`bot.say(text)\` return a promise of the reply. \`bot.on('thinking', fn)\` fires when a turn starts and \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply arrives. \`emotion\` is \`happy\`, \`sad\`, \`surprised\`, \`thinking\`, \`angry\`, or \`neutral\` when the reply starts with that tag in square brackets; the tag is removed from the shown text. \`bot.attach(object)\` remembers a Three.js object on the handle (\`bot.entity\`). Replies follow the Chatbots tab: the external-agent checkbox when it is on, otherwise the chatbot Model menu. Pass \`speak: true\` (optional \`voice\`, \`rate\`) to speak each reply with \`GS.tts\`. The talking-robot example calls \`GS.tts.speak\` on each reply and \`GS.tts.stop\` when the next turn starts.
+\`model\` is optional and is a Model-menu backend key such as \`"openai-sol"\`. The bot appears on the Chatbots tab. \`gs.chatbots\` is the same API. \`GS.chatbots.get(name)\` returns the same handle. \`bot.send(text)\` and \`bot.say(text)\` return a promise of the reply. \`bot.on('thinking', fn)\` fires when a turn starts. \`bot.on('token', ({ text, delta, emotion }) => ...)\` and \`bot.on('stream', ...)\` fire as each token arrives, so a speech bubble can update live. \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply is complete. \`emotion\` is \`happy\`, \`sad\`, \`surprised\`, \`thinking\`, \`angry\`, or \`neutral\` when the reply starts with that tag in square brackets; the tag is removed from the shown text. \`bot.attach(object)\` remembers a Three.js object on the handle (\`bot.entity\`). Replies follow the Chatbots tab: the external-agent checkbox when it is on, otherwise the chatbot Model menu. Pass \`speak: true\` (optional \`voice\`, \`rate\`) to speak each reply with \`GS.tts\`. The talking-robot example calls \`GS.tts.speak\` on each reply and \`GS.tts.stop\` when the next turn starts.
 
 ## Community security review
 
@@ -438,7 +439,7 @@ const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; 
 - The whole scene must be visible at once. A sky / HDRI dome (inside-out sphere or GroundedSkybox) gets \`userData.gsHdriDome = true\` and must enclose every object: size it from the full scene bounds (radius × 1.5) and refit when the scene changes. \`camera.far\` must reach past everything, dome included (never a fixed small value), and fog must not hide objects. Call \`gsFitScene()\` after building or changing a scene: it fits domes, camera.far and fog to the scene bounds.
 - Time of day, weather, or mood (night, sunset, dawn, overcast, a dark or bright scene) uses \`GS.environment\` (also \`gs.environment\`): \`setColor('#0b1530')\`, \`await setHDRI(presetOrUrl, { intensity, rotation, background })\`, \`clearHDRI()\`, \`setLights({ ambient, sun, exposure })\`, \`setFog({ color, near, far })\` or \`{ color, density }\` or \`null\`, \`get()\`, \`reset()\`. Presets (CC0 Poly Haven 1k): \`day\` (midday sky), \`sunset\` (warm Venice sunset), \`night\` (starry outdoor night), \`night-park\` (street lamps). Night is a dark navy such as \`#0b1530\` plus \`night\` or \`night-park\` at intensity about 0.35 and dimmer lights (ambient about 0.08, sun about 0.12, exposure about 0.5). Sunset uses \`sunset\` and a warm colour. Day uses \`day\` and a light sky colour. This updates the Environment tab and is saved with the scene. \`setColor\` also paints the flat 2D page. Do not set \`scene.background\` yourself for this.
 - Never use native \`alert\` / \`confirm\` / \`prompt\` (not clickable in VR): use \`await gsAlert(msg)\`, \`await gsConfirm(msg, { okLabel, cancelLabel, danger })\` (true/false) and \`await gsPrompt(msg, defaultText)\` (text or null).
-- In-scene chatbots: a request to spin up or create a bot (for example "spin up a bot named Pirate Pete") needs one vr-exec call, \`await GS.chatbots.create({ name, systemPrompt, model? })\`. Do not invent the bot's replies. It shows on the Chatbots tab. \`model\` is an optional dropdown backend key such as \`"openai-sol"\`. \`GS.chatbots.get(name)\` is that bot. \`bot.send(text)\` resolves to the reply. \`bot.on('thinking', fn)\` and \`bot.on('reply', ({ text, emotion }) => ...)\` listen. A leading \`[happy]\`, \`[sad]\`, \`[surprised]\`, \`[thinking]\`, \`[angry]\`, or \`[neutral]\` tag sets \`emotion\` and is not shown. \`bot.attach(object)\` stores a mesh on \`bot.entity\`. Replies use the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. Pass \`speak: true\` to speak each reply with \`GS.tts\`. A user message on channel chatbot that starts with \`GS_CHATBOT_TURN\` is that bot waiting for its next line: reply with only that line, no vr-exec.
+- In-scene chatbots: a request to spin up or create a bot (for example "spin up a bot named Pirate Pete") needs one vr-exec call, \`await GS.chatbots.create({ name, systemPrompt, model? })\`. Do not invent the bot's replies. It shows on the Chatbots tab. \`model\` is an optional dropdown backend key such as \`"openai-sol"\`. \`GS.chatbots.get(name)\` is that bot. \`bot.send(text)\` resolves to the reply. \`bot.on('thinking', fn)\` fires when a turn starts, \`bot.on('token', ({ text, delta, emotion }) => ...)\` and \`bot.on('stream', ...)\` fire for each token, and \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply is complete. A leading \`[happy]\`, \`[sad]\`, \`[surprised]\`, \`[thinking]\`, \`[angry]\`, or \`[neutral]\` tag sets \`emotion\` and is not shown. \`bot.attach(object)\` stores a mesh on \`bot.entity\`. Replies use the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. Pass \`speak: true\` to speak each reply with \`GS.tts\`. A user message on channel chatbot that starts with \`GS_CHATBOT_TURN\` is that bot waiting for its next line: reply with only that line, no vr-exec.
 - Speech: \`await GS.tts.speak(text, { voice, rate })\` and \`GS.tts.stop()\`. Uses speechSynthesis when the browser has it, otherwise in-browser meSpeak (or meSpeak whenever the TTS dependency is on). Voice input pauses while it speaks. Do not call \`speechSynthesis\` yourself.
 - Tripo AI, only when the Dependencies note says it is on: \`const model = await GS.tripo.textTo3D(prompt, { onProgress, model })\` and \`GS.tripo.imageTo3D(url, opts)\` return a THREE.Group with \`userData.glbUrl\`. Proxied and cached; no API key in the scene. \`scene.add(model)\`. About 4 new models every 10 minutes. If Tripo AI is off, do not call \`GS.tripo\`.
 - A user message that starts with \`GS_SECURITY_REVIEW\` is a community-scene security check. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Escape quotes in snippets. Do not include vr-exec. Flag only clear abuse (exfiltration, eval of fetched strings, unknown-host network calls including an Image or a URL joined from pieces, miners, phishing redirects, a form that collects a password or account key, obfuscated payloads, infinite loops, parent frames, pairing tokens). Ordinary Three.js and gs helpers are safe.
@@ -706,6 +707,164 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 	return callClaudeAPI(systemPrompt, messages, maxTokens, model, toolDefs);
 }
 
+function normalizedAnthropic(parsed) {
+	const toolCalls = toolCallsFromAnthropic(parsed);
+	const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === 'text' && block.text).map((block) => block.text).join('') : '';
+	return { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+function normalizedOpenAI(parsed) {
+	const toolCalls = toolCallsFromChatCompletion(parsed);
+	const answer = parsed?.choices?.[0]?.message?.content || '';
+	return { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+async function classifyStreamResponse(res, kind) {
+	if (!res.ok) {
+		const text = await res.text();
+		let parsed = null;
+		try { parsed = JSON.parse(text); } catch { parsed = null; }
+		const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
+		return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+	}
+	const ct = (res.headers.get('content-type') || '').toLowerCase();
+	if (ct.includes('application/json') && !ct.includes('text/event-stream')) {
+		const parsed = await res.json();
+		const normalized = kind === 'anthropic' ? normalizedAnthropic(parsed) : kind === 'responses' ? normalizedResponses(parsed) : normalizedOpenAI(parsed);
+		return { legacy: eventsFromLegacyChat(normalized) };
+	}
+	return { kind, response: res };
+}
+
+async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
+	const openaiTools = toolsForProvider(tools, 'openai');
+	const res = await fetch(`https://${hostname}/v1/chat/completions`, {
+		method: 'POST',
+		signal,
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+		body: JSON.stringify({
+			model,
+			max_completion_tokens: maxTokens,
+			stream: true,
+			...(hostname === 'api.openai.com' ? { stream_options: { include_usage: true } } : {}),
+			messages: [{ role: 'system', content: systemPrompt }, ...messagesForProvider(messages, 'openai')],
+			...(openaiTools.length ? { tools: openaiTools, tool_choice: 'auto' } : {})
+		})
+	});
+	return classifyStreamResponse(res, 'openai');
+}
+
+function normalizedResponses(parsed) {
+	const { text, toolCalls } = toolCallsFromResponses(parsed);
+	return { content: [{ text: text || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, model, tools, signal) {
+	const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+	const res = await fetch('https://api.openai.com/v1/responses', {
+		method: 'POST',
+		signal,
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_API_KEY}` },
+		body: JSON.stringify({
+			model,
+			max_output_tokens: maxTokens,
+			reasoning: { effort: 'low' },
+			stream: true,
+			input,
+			tools: flatTools
+		})
+	});
+	return classifyStreamResponse(res, 'responses');
+}
+
+async function fetchAnthropicStream(systemPrompt, messages, maxTokens, model, tools, signal) {
+	const isFable = model === 'claude-fable-5-1';
+	const claudeTools = toolsForProvider(tools, 'claude');
+	const res = await fetch('https://api.anthropic.com/v1/messages', {
+		method: 'POST',
+		signal,
+		headers: { 'Content-Type': 'application/json', 'x-api-key': CLAUDE_API_KEY, 'anthropic-version': '2023-06-01' },
+		body: JSON.stringify({
+			model,
+			max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+			stream: true,
+			...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
+			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
+			system: systemPrompt,
+			messages: messagesForProvider(messages, 'claude'),
+			...(claudeTools.length ? { tools: claudeTools } : {})
+		})
+	});
+	return classifyStreamResponse(res, 'anthropic');
+}
+
+async function openChatStream(systemPrompt, messages, maxTokens, backend, tools, signal) {
+	const toolDefs = Array.isArray(tools) ? tools : [];
+	if (toolDefs.length) {
+		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
+	}
+	const chosen = (backend || LLM_BACKEND).toLowerCase();
+	if (chosen === 'agent' || chosen === 'ollama') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
+	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	if (entry.provider === 'openai') {
+		if (!OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } };
+		if (toolDefs.length) return fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+		return fetchOpenAIStream(OPENAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, 'api.openai.com', [], signal);
+	}
+	if (entry.provider === 'xai') {
+		if (!XAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'XAI_API_KEY is not configured on the server.' } } };
+		return fetchOpenAIStream(XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, 'api.x.ai', toolDefs, signal);
+	}
+	if (!CLAUDE_API_KEY) return { error: true, status: 400, data: { error: { message: 'CLAUDE_API_KEY is not configured on the server.' } } };
+	return fetchAnthropicStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+}
+
+function pipeSse(req, res, source, abort) {
+	res.status(200);
+	const headers = sseHeaders();
+	for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+	res.flushHeaders?.();
+	const onClose = () => { if (!res.writableEnded) abort.abort(); };
+	req.on('close', onClose);
+	const generator = source.legacy
+		? (async function* () { yield* source.legacy; })()
+		: source.kind === 'anthropic'
+			? normalizeAnthropicStream(source.response.body, abort.signal)
+			: source.kind === 'responses'
+				? normalizeResponsesStream(source.response.body, abort.signal)
+				: normalizeOpenAIStream(source.response.body, abort.signal);
+	(async () => {
+		try {
+			for await (const event of generator) {
+				if (!res.write(encodeSseEvent(event))) await new Promise((resolve) => res.once('drain', resolve));
+			}
+		} catch (err) {
+			if (err?.name !== 'AbortError' && !res.writableEnded) res.write(encodeSseEvent({ type: 'error', message: String(err.message || err).slice(0, 300) }));
+		} finally {
+			req.off?.('close', onClose);
+			if (!res.writableEnded) res.end();
+		}
+	})();
+}
+
+async function streamChat(req, res, { prompt, messages, maxTokens, backend, tools }) {
+	const abort = new AbortController();
+	try {
+		const opened = await openChatStream(prompt, messages, maxTokens, backend, tools, abort.signal);
+		if (opened.error) {
+			res.status(opened.status || 500).json({ error: opened.data?.error?.message || `API error: ${opened.status}` });
+			return;
+		}
+		pipeSse(req, res, opened, abort);
+	} catch (err) {
+		if (err?.name === 'AbortError') {
+			if (!res.headersSent) res.status(499).end();
+			return;
+		}
+		if (!res.headersSent) res.status(500).json({ error: err.message || 'The model stream failed.' });
+	}
+}
+
 // Tells the client which backends are actually usable, to populate the model dropdown.
 app.get('/api/backends', (req, res) => {
 	res.json({ backends: getAvailableBackends(), default: LLM_BACKEND });
@@ -811,6 +970,11 @@ app.post('/api/chat', async (req, res) => {
 		// Optional custom Scene chat prompt from Chat → Prompt (see resolveChatPrompt).
 		const resolved = resolveChatPrompt(systemPrompt);
 		if (resolved.error) return res.status(400).json({ error: resolved.error });
+
+		if (req.body?.stream) {
+			await streamChat(req, res, { prompt: resolved.prompt, messages, maxTokens: 16384, backend, tools: req.body.tools });
+			return;
+		}
 
 		const data = await callLLM(resolved.prompt, messages, 16384, backend, req.body.tools);
 
@@ -925,6 +1089,10 @@ app.post('/api/theme-chat', async (req, res) => {
 		const { messages, backend } = req.body;
 		if (!messages || !Array.isArray(messages)) {
 			return res.status(400).json({ error: 'Messages array is required' });
+		}
+		if (req.body?.stream) {
+			await streamChat(req, res, { prompt: THEME_SYSTEM_PROMPT, messages, maxTokens: 4096, backend, tools: [] });
+			return;
 		}
 		const data = await callLLM(THEME_SYSTEM_PROMPT, messages, 4096, backend);
 		if (data.error) {

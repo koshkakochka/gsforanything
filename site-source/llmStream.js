@@ -293,12 +293,79 @@ async function* linesFrom(readable, signal) {
 	if (buf) yield buf.replace(/\r$/, '');
 }
 
+export function createResponsesReducer() {
+	const calls = new Map();
+	let usage = null;
+	let finished = false;
+	const flush = () => {
+		const events = [];
+		for (const [key, call] of calls) {
+			if (call.emitted || !call.name) continue;
+			call.emitted = true;
+			const args = parseToolArgs(call.arguments);
+			if (!args) continue;
+			events.push({ type: 'tool_call', id: call.id || String(key), name: call.name, arguments: args });
+		}
+		return events;
+	};
+	return {
+		push(dataStr) {
+			const events = [];
+			let json;
+			try { json = JSON.parse(dataStr); } catch { return events; }
+			if (json.type === 'error' || json.error) {
+				const message = json.error?.message || json.message || 'The model returned an error.';
+				events.push({ type: 'error', message: String(message).slice(0, 300) });
+				return events;
+			}
+			if (json.type === 'response.output_text.delta' && json.delta) events.push({ type: 'delta', text: json.delta });
+			if (json.type === 'response.output_item.added' && json.item?.type === 'function_call') {
+				const id = json.item.call_id || json.item.id || `tool_${json.output_index || 0}`;
+				calls.set(json.item.id || id, { id, name: json.item.name || '', arguments: json.item.arguments || '', emitted: false });
+			}
+			if (json.type === 'response.function_call_arguments.delta' || json.type === 'response.function_call_arguments.done') {
+				const key = json.item_id || json.output_index || 0;
+				const cur = calls.get(key) || { id: json.item_id || `tool_${key}`, name: json.name || '', arguments: '', emitted: false };
+				if (json.type === 'response.function_call_arguments.done' && json.arguments) cur.arguments = json.arguments;
+				else if (json.delta) cur.arguments += json.delta;
+				if (json.name) cur.name = json.name;
+				calls.set(key, cur);
+			}
+			const usageBlock = json.response?.usage || json.usage;
+			if (usageBlock && (json.type === 'response.completed' || json.type === 'response.done')) {
+				usage = { inputTokens: usageBlock.input_tokens ?? null, outputTokens: usageBlock.output_tokens ?? null };
+			}
+			if (json.type === 'response.completed' || json.type === 'response.done') {
+				finished = true;
+				events.push(...flush(), { type: 'done', usage });
+			}
+			return events;
+		},
+		finish() {
+			if (finished) return [];
+			finished = true;
+			return [...flush(), { type: 'done', usage }];
+		},
+	};
+}
+
 export async function* normalizeOpenAIStream(readable, signal) {
 	const reducer = createOpenAIReducer();
 	for await (const line of linesFrom(readable, signal)) {
 		if (!line.startsWith('data:')) continue;
 		const data = line.slice(5).trimStart();
 		if (!data) continue;
+		for (const event of reducer.push(data)) yield event;
+	}
+	for (const event of reducer.finish()) yield event;
+}
+
+export async function* normalizeResponsesStream(readable, signal) {
+	const reducer = createResponsesReducer();
+	for await (const line of linesFrom(readable, signal)) {
+		if (!line.startsWith('data:')) continue;
+		const data = line.slice(5).trimStart();
+		if (!data || data === '[DONE]') continue;
 		for (const event of reducer.push(data)) yield event;
 	}
 	for (const event of reducer.finish()) yield event;
