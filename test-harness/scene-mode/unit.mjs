@@ -1,4 +1,4 @@
-import { decideSceneMode, explicitSceneMode, playbackSceneMode, codeRequestsScene2d } from '../../site-source/sceneMode.js';
+import { decideSceneMode, explicitSceneMode, playbackSceneMode, codeRequestsScene2d, rememberedSceneView, sceneViewSignature } from '../../site-source/sceneMode.js';
 
 let fails = 0, n = 0;
 const ok = (name, cond, extra = '') => { n++; if (!cond) fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`); };
@@ -28,6 +28,20 @@ for (const prompt of ['a VR world I can walk through', 'a museum walkthrough', '
 }
 ok('vague prompt defaults to 3D', decideSceneMode({ prompt: 'something nice', preference: 'auto' }).source === 'default');
 ok('missing mode plays as 3D', playbackSceneMode(undefined) === '3d' && playbackSceneMode('nope') === '3d' && playbackSceneMode('2d') === '2d' && playbackSceneMode('2.5d') === '2.5d');
+ok('a scene saved before view memory has no snapshot', rememberedSceneView({ sceneMode: '2d', sceneModePreference: '2d', scene2dView: 'flat' }) === null && rememberedSceneView({ name: 'Old' }) === null && rememberedSceneView(null) === null);
+ok('a saved explicit 2D flat view round-trips', (() => {
+	const view = rememberedSceneView({ sceneMode: '2d', sceneModePreference: '2d', scene2dView: 'flat', sceneModeChosen: true });
+	return view && view.mode === '2d' && view.preference === '2d' && view.view === 'flat' && view.chosen === true;
+})());
+ok('a saved Auto preference keeps the playing mode', (() => {
+	const view = rememberedSceneView({ sceneMode: '3d', sceneModePreference: 'auto', scene2dView: 'window', sceneModeChosen: false });
+	return view && view.mode === '3d' && view.preference === 'auto' && view.view === 'window' && view.chosen === false;
+})());
+ok('2.5D and In 3D are kept', (() => {
+	const half = rememberedSceneView({ sceneMode: '2.5d', sceneModePreference: '2.5d', scene2dView: 'flat', sceneModeChosen: true });
+	const win = rememberedSceneView({ sceneMode: '2d', sceneModePreference: '2d', scene2dView: 'window', sceneModeChosen: true });
+	return half.mode === '2.5d' && half.chosen === true && win.view === 'window' && sceneViewSignature(half) !== sceneViewSignature(win);
+})());
 ok('gs 2d access is detected', codeRequestsScene2d("const { canvas } = gs['2d'];") && codeRequestsScene2d('gs["2d"].ctx.fillRect(0,0,1,1)'));
 ok('plain THREE code is not 2D', codeRequestsScene2d('scene.add(new THREE.Mesh())') === false);
 

@@ -27,7 +27,7 @@ import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
 import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
 import { uploadVersionOf } from './sceneRevision.js';
-import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d } from './sceneMode.js';
+import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d, rememberedSceneView, sceneViewSignature } from './sceneMode.js';
 import { createScene2dRuntime } from './scene2d.js';
 import { createScene25d } from './scene25d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
@@ -3587,6 +3587,8 @@ function setActiveScene(sc) {
 	sceneEpoch += 1;
 	communityLoadTicket += 1; // a slower Community fetch must not replace this scene
 	sceneModeHold = false;
+	sceneViewLocked = false;
+	sceneViewRemembered = false;
 	restoreSavedPlayback();
 	clearUserObjects();
 	executedCodeBlocks = [];
@@ -3692,6 +3694,9 @@ function buildSceneData(name) {
 		sceneMode: playbackSceneMode(sceneEnv.dim),
 		sceneModePreference: normalizeSceneModePreference(sceneModePreference),
 		scene2dView: normalizeScene2dView(scene2dView),
+		// Present only on saves from this version. Load uses it to restore the
+		// view for this scene and to skip auto-detect. Older files omit it.
+		sceneModeChosen: sceneModeHold === true,
 		createdAt: new Date().toISOString(),
 		thumbnail: pendingExportThumbnail || '',
 		...environmentHdriForScene(), // { environmentHdri } when an HDRI is active (URL ones; files on upload)
@@ -3927,8 +3932,13 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
+	// A scene saved with view settings wins over the 3D auto-open. Older
+	// scenes have no sceneModeChosen and keep that auto-switch. Neither path
+	// writes the viewer's saved Environment default.
+	const rememberedView = applyRememberedSceneView(data);
 	await runLoadedSceneCode(sc);
-	settleLoadedScene(sc);
+	if (!rememberedView) settleLoadedScene(sc);
+	else if (sceneEnv.dim === '2.5d') update25dCamera();
 	customControls.setPendingSceneValues(null);
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
@@ -4308,7 +4318,8 @@ function existingShareForCurrentScene() {
 	let share = null;
 	if (sc && sc.communityId && executedCodeBlocks.length === 0
 		&& JSON.stringify(sc.codeBlocks) === sc.communitySig
-		&& JSON.stringify(originRotationActive() ? originRotation.rotation : null) === (sc.communityOrigin ?? 'null')) {
+		&& JSON.stringify(originRotationActive() ? originRotation.rotation : null) === (sc.communityOrigin ?? 'null')
+		&& sceneViewMatchesShare(sc.communityView)) {
 		share = sharePayloadFromMeta({ id: sc.communityId, name: sc.name, allowExport: sc.communityAllowExport }, sc);
 	} else if (lastUploadedShare && lastUploadedShare.sig === sig) {
 		share = lastUploadedShare.share;
@@ -4918,6 +4929,7 @@ function communitySceneFields(data, key) {
 		communityHdri: environmentHdriSignature(data.environmentHdri),
 		communitySig: JSON.stringify(data.codeBlocks),
 		communityOrigin: JSON.stringify(isIdentityOriginRotation(data.originRotation) ? null : normalizeOriginRotation(data.originRotation)),
+		communityView: sceneViewSignature(rememberedSceneView(data)),
 		...(data.editorUrl ? { editorUrl: data.editorUrl } : {}),
 		...(data.viewUrl ? { viewUrl: data.viewUrl } : {})
 	};
@@ -5772,6 +5784,13 @@ let scene2dView = 'flat';
 // scene is open. A loaded scene may still change the view for itself, but
 // not after this, and never by writing the saved default.
 let sceneModeHold = false;
+// Set when a saved scene restores an explicit choice. Code that touches
+// gs['2d'] / gs['2.5d'] must not retarget the view. A later click clears it,
+// so a new request can still switch the way it does today.
+let sceneViewLocked = false;
+// Set when a saved scene brought its own view. The post-load 3D auto-open
+// stays off for that scene. Cleared when the scene is replaced.
+let sceneViewRemembered = false;
 // Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
 // top-bar toggle can switch back without asking the model again.
 const sceneVersionCache = Object.create(null);
@@ -8471,9 +8490,26 @@ function originRotationForScene() {
 	return originRotationActive() ? { originRotation: originRotation.rotation } : {};
 }
 
+/** The view settings as they are now, for share-reuse checks. */
+function currentSceneViewSignature() {
+	return sceneViewSignature({
+		mode: playbackSceneMode(sceneEnv.dim),
+		preference: normalizeSceneModePreference(sceneModePreference),
+		view: normalizeScene2dView(scene2dView),
+		chosen: sceneModeHold === true,
+	});
+}
+
+// An older share has no stored view. Reuse it until the person picks a mode
+// for this scene. A saved view must still match.
+function sceneViewMatchesShare(storedSig) {
+	if (storedSig == null) return sceneModeHold !== true;
+	return storedSig === currentSceneViewSignature();
+}
+
 /** Signature for "has this scene changed since it was shared?" */
 function shareSignature(codeBlocks) {
-	return JSON.stringify([codeBlocks, originRotationActive() ? originRotation.rotation : null, renderFarBase !== RENDER_FAR ? renderFarBase : null]);
+	return JSON.stringify([codeBlocks, originRotationActive() ? originRotation.rotation : null, renderFarBase !== RENDER_FAR ? renderFarBase : null, currentSceneViewSignature()]);
 }
 
 window.gsOrigin = {
@@ -9090,7 +9126,7 @@ async function rerunCurrentScene() {
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 		applyScene2dPresentation();
-		if (!sceneModeHold) settleLoadedScene(activeScene);
+		if (!sceneModeHold && !sceneViewRemembered) settleLoadedScene(activeScene);
 		if (sceneEnv.dim === '2.5d') update25dCamera();
 		notifyCodeEditorExternalChange();
 		const btn = document.getElementById('gs-rerun-btn');
@@ -9175,6 +9211,7 @@ if (statusChat && typeof MutationObserver === 'function') {
 
 function setSceneModePreference(next, { persist = true } = {}) {
 	sceneModeHold = true;
+	sceneViewLocked = false;
 	sceneModePreference = normalizeSceneModePreference(next);
 	if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 	if (persist) {
@@ -9184,7 +9221,10 @@ function setSceneModePreference(next, { persist = true } = {}) {
 }
 
 function setScene2dView(next, { persist = true, user = false, auto = false } = {}) {
-	if (user || !auto) sceneModeHold = true;
+	if (user || !auto) {
+		sceneModeHold = true;
+		sceneViewLocked = false;
+	}
 	scene2dView = normalizeScene2dView(next);
 	if (persist) {
 		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
@@ -9237,7 +9277,7 @@ function applyTemporaryMode(mode, view) {
 // written to the saved default. gs['2.5d'] keeps 2.5D. A call to
 // setPreference / setView, or a manual toggle, sets sceneModeHold and is kept.
 function presentLoadedScene() {
-	if (sceneModeHold) return;
+	if (sceneModeHold || sceneViewRemembered) return;
 	if (scene25dLive) {
 		applyTemporaryMode('2.5d');
 		return;
@@ -9258,7 +9298,24 @@ function settleLoadedScene(record) {
 	requestAnimationFrame(() => presentLoadedScene(record));
 }
 
+function applyRememberedSceneView(data) {
+	const view = rememberedSceneView(data);
+	if (!view) return false;
+	sceneModePreference = view.preference;
+	sceneEnv.dim = view.mode;
+	scene2dView = view.view;
+	sceneModeHold = view.chosen;
+	sceneViewLocked = view.chosen;
+	sceneViewRemembered = true;
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+	return true;
+}
+
 function applyLoadedSceneMode(data) {
+	if (applyRememberedSceneView(data)) return;
+	// A record from before scenes stored a chosen flag. Missing mode plays
+	// as 3D. This does not write the viewer's saved Environment default.
 	const mode = playbackSceneMode(data && data.sceneMode);
 	sceneEnv.dim = mode;
 	if (data && (data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '2.5d' || data.sceneModePreference === '3d')) {
@@ -9267,10 +9324,9 @@ function applyLoadedSceneMode(data) {
 		sceneModePreference = mode;
 	}
 	if (data && (data.scene2dView === 'flat' || data.scene2dView === 'window')) scene2dView = data.scene2dView;
-	try {
-		localStorage.setItem('gs.sceneModePreference', sceneModePreference);
-		localStorage.setItem('gs.scene2dView', scene2dView);
-	} catch { /* storage blocked */ }
+	sceneModeHold = false;
+	sceneViewLocked = false;
+	sceneViewRemembered = false;
 	applyScene2dPresentation();
 }
 
@@ -9289,6 +9345,7 @@ function ensureScene25dFromCode() {
 	if (!gs25dApi) return;
 	if (_rerunHoldMode) return;
 	if (sceneEnv.dim === '2.5d' || sceneEnv.dim === '2d') return;
+	if (sceneViewLocked) return;
 	sceneEnv.dim = '2.5d';
 	applyScene2dPresentation();
 	renderSceneViewToggle();
@@ -9301,6 +9358,7 @@ function ensureScene2dFromCode() {
 	// Already showing this canvas (flat, in the 3D panel, or on the 2.5D
 	// board). An onUpdate that reads gs['2d'] must not snap the view back.
 	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') return;
+	if (sceneViewLocked) return;
 	sceneEnv.dim = '2d';
 	scene2dView = 'flat';
 	applyScene2dPresentation();
@@ -9466,10 +9524,38 @@ window.gsSceneMode = {
 	preference: () => sceneModePreference,
 	playing: () => sceneEnv.dim,
 	view: () => scene2dView,
+	chosen: () => sceneModeHold === true,
+	remembered: () => sceneViewRemembered === true,
 	setPreference: (v) => setSceneModePreference(v),
 	setView: (v) => setScene2dView(v),
 	setStatus: (text) => setSceneViewStatus(text),
 	applyRecord: (data) => applyLoadedSceneMode(data),
+	capture() {
+		const data = buildSceneData(activeScene?.name || 'Captured');
+		return {
+			name: data.name,
+			sceneMode: data.sceneMode,
+			sceneModePreference: data.sceneModePreference,
+			scene2dView: data.scene2dView,
+			sceneModeChosen: data.sceneModeChosen,
+			codeBlocks: data.codeBlocks,
+		};
+	},
+	async load(data) {
+		const result = await loadSceneData(data, (data && data.name) || 'Loaded');
+		return {
+			name: result?.sc?.name || '',
+			playing: sceneEnv.dim,
+			preference: sceneModePreference,
+			view: scene2dView,
+			chosen: sceneModeHold === true,
+			remembered: sceneViewRemembered === true,
+		};
+	},
+	release() {
+		setActiveScene(null);
+		return { playing: sceneEnv.dim, preference: sceneModePreference, view: scene2dView, chosen: sceneModeHold === true };
+	},
 	choose: (id) => chooseScenePresentation(id),
 	// Lets a test (or a later switch) restore a version without the model.
 	preloadVersion(mode, blocks) {
