@@ -22,6 +22,7 @@ export { AgentHub };
 // experiments, or a deploy that has not picked up the migration yet).
 const memoryAgentHub = createAgentHub({ storeLabel: "memory" });
 const memoryMcpSessions = memoryMcpStore();
+const memoryMcpStreams = new Map();
 const memoryMcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 
 const descriptionPatchLimit = createRateLimiter();
@@ -1061,7 +1062,7 @@ async function routePrimaryMcp(request, env) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const method = request.method.toUpperCase();
   const accept = request.headers.get("accept") || "";
-  const sse = method === "GET" && path === "/primaryMCP" && /text\/event-stream/i.test(accept) && !/text\/html/i.test(accept);
+  const sse = method === "GET" && (path === "/primaryMCP" || path === "/primaryMCP/sse") && /text\/event-stream/i.test(accept) && !/text\/html/i.test(accept);
   const needsHub = method === "POST" || method === "DELETE" || sse;
   if (needsHub && env.AGENT_HUB) {
     const id = env.AGENT_HUB.idFromName("gs-agent-hub");
@@ -1079,12 +1080,14 @@ async function routePrimaryMcp(request, env) {
   return mcpToWorkerResponse(await handlePrimaryMcp({
     method: request.method,
     path: url.pathname,
+    search: url.search,
     headers,
     body,
     rawLength,
     origin: url.origin,
     hub: memoryAgentHub,
     store: memoryMcpSessions,
+    streams: memoryMcpStreams,
     allow: memoryMcpLimit,
     env,
     prompts: async () => ({

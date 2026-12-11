@@ -4,13 +4,17 @@
 // never on a disk. A tool cannot touch a scene until gs_pair succeeds.
 
 import { createModelGen } from "../worker/modelGenerators/registry.js";
-import { handleAgentHttp } from "./agentApi.js";
+import { handleAgentHttp, tokenFrom } from "./agentApi.js";
 
 export const MCP_SERVER_NAME = "gsforanything";
 export const MCP_SERVER_VERSION = "1.0.0";
 export const MCP_PROTOCOL_DEFAULT = "2025-03-26";
-export const MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2025-06-18", "2024-11-05"];
+// Latest first. 2025-06-18 and 2025-11-25 do not allow JSON-RPC batches.
+// 2024-10-07 is the oldest version current Inspector builds still accept.
+export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+export const MCP_PROTOCOL_LATEST = MCP_PROTOCOL_VERSIONS[0];
 export const MCP_CANONICAL_URL = "https://gsforanything.com/primaryMCP";
+const MCP_INSTRUCTIONS = "No token is required to connect. Call gs_pair with the pairing code from the GS window (Model → External agent) before any scene tool. A client that already paired can instead send Authorization: Bearer <agentToken> and X-GS-Session-Id: <sessionId>. gs_prompts does not need a paired session.";
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const BODY_MAX = 200_000;
 const MIRROR_LOG_MAX = 40;
@@ -39,7 +43,7 @@ const ZIP_NAME = "gsforanything-mcp.zip";
 const CORS = {
 	"access-control-allow-origin": "*",
 	"access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-	"access-control-allow-headers": "content-type, accept, mcp-session-id, mcp-protocol-version, authorization",
+	"access-control-allow-headers": "content-type, accept, mcp-session-id, mcp-protocol-version, authorization, last-event-id, x-gs-session-id, x-gs-session-token",
 	"access-control-expose-headers": "mcp-session-id, mcp-protocol-version",
 	"access-control-max-age": "86400",
 };
@@ -82,9 +86,54 @@ function clientIp(headers, explicit) {
 }
 
 function wantsHtml(accept) {
-	const value = String(accept || "");
+	const value = String(accept || "").trim();
+	if (!value || value === "*/*") return true;
 	if (/text\/event-stream/i.test(value) && !/text\/html/i.test(value)) return false;
-	return /text\/html/i.test(value) || value === "" || value === "*/*" || !/text\/event-stream/i.test(value);
+	return /text\/html/i.test(value);
+}
+
+function acceptOf(header) {
+	const value = String(header || "*/*");
+	const parts = value.split(",").map((part) => part.split(";")[0].trim().toLowerCase());
+	const any = parts.includes("*/*");
+	return {
+		json: any || parts.includes("application/json"),
+		sse: any || parts.includes("text/event-stream"),
+	};
+}
+
+function originAllowed(originHeader) {
+	if (!originHeader) return true;
+	if (originHeader === "null") return false;
+	try {
+		const url = new URL(originHeader);
+		return url.protocol === "https:" || url.protocol === "http:";
+	} catch {
+		return false;
+	}
+}
+
+function batchingAllowed(version) {
+	return version === "2025-03-26" || version === "2024-11-05" || version === "2024-10-07";
+}
+
+function negotiateInitialize(requested) {
+	if (!requested) return MCP_PROTOCOL_DEFAULT;
+	if (MCP_PROTOCOL_VERSIONS.includes(requested)) return requested;
+	return MCP_PROTOCOL_LATEST;
+}
+
+function blankSession(id, version) {
+	return {
+		id,
+		createdAt: Date.now(),
+		protocolVersion: version || MCP_PROTOCOL_DEFAULT,
+		clientInfo: null,
+		agentToken: "",
+		gsSessionId: "",
+		agentName: "",
+		mirrorLog: [],
+	};
 }
 
 function jsonRpc(id, result) {
@@ -117,8 +166,15 @@ export function mcpManifest(origin) {
 		name: MCP_SERVER_NAME,
 		version: MCP_SERVER_VERSION,
 		transport: "streamable-http",
-		protocol: MCP_PROTOCOL_DEFAULT,
+		protocol: MCP_PROTOCOL_LATEST,
+		protocols: MCP_PROTOCOL_VERSIONS,
 		url: endpointOf(origin),
+		legacySse: `${endpointOf(origin)}/sse`,
+		auth: {
+			connect: "No bearer token is required to initialize, list tools, or call gs_prompts.",
+			pair: "Call the gs_pair tool with the one-time pairing code from the GS window (Model → External agent).",
+			token: "A client that already called POST /api/agent/pair can send Authorization: Bearer <agentToken> (or X-GS-Session-Token) and X-GS-Session-Id: <sessionId>. The token is checked against that GS session and stored on the MCP session.",
+		},
 		tools: MCP_TOOLS.map((tool) => ({ name: tool.name, description: tool.description })),
 	};
 }
@@ -148,7 +204,8 @@ code { background: #1e2030; padding: 0.1em 0.35em; border-radius: 4px; }
 </head>
 <body>
 <h1>GS primary MCP</h1>
-<p>This is the hosted MCP server for <a href="https://gsforanything.com">GS</a>. An agent connects with Streamable HTTP, then calls <code>gs_pair</code> with the pairing code from the GS window (Model → External agent). Until that code is accepted, no tool can read or change a scene.</p>
+<p>This is the hosted MCP server for <a href="https://gsforanything.com">GS</a>. An agent connects with Streamable HTTP (protocol <code>2025-11-25</code>, <code>2025-06-18</code>, or <code>2025-03-26</code>). No bearer token is required to connect. Call <code>gs_pair</code> with the pairing code from the GS window (Model → External agent). Until that code is accepted, no tool can read or change a scene. A client that already paired through <code>POST /api/agent/pair</code> can send <code>Authorization: Bearer &lt;agentToken&gt;</code> and <code>X-GS-Session-Id: &lt;sessionId&gt;</code> instead of calling <code>gs_pair</code>.</p>
+<p>Older HTTP+SSE clients can <code>GET /primaryMCP/sse</code>. The stream's <code>endpoint</code> event is the URL for JSON-RPC posts.</p>
 <p>In-scene chatbots: when Chatbots → Use external agent is on, GS posts a user message on <code>channel=chatbot</code> that starts with <code>GS_CHATBOT_TURN</code> and includes the bot name, system prompt, history, and the new line. Watch with <code>gs_wait</code> <code>channel=chatbot</code> <code>waitFor=user</code>, then answer with <code>gs_chatbot_reply</code> (the bot's line only, no vr-exec). <code>gs_chatbot</code> creates a bot. Scene code uses <code>GS.chatbots.get(name)</code>, <code>bot.send(text)</code>, <code>bot.on('reply')</code>, <code>bot.on('thinking')</code>, and <code>bot.attach(object)</code>. A leading <code>[happy]</code>, <code>[sad]</code>, <code>[surprised]</code>, <code>[thinking]</code>, <code>[angry]</code>, or <code>[neutral]</code> tag sets the emotion and is not shown.</p>
 <p>Endpoint: <a href="${esc(here)}">${esc(here)}</a></p>
 <h2>Client config</h2>
@@ -473,41 +530,56 @@ async function runTool(ctx, session, name, args) {
 	}
 }
 
-function negotiateVersion(requested) {
-	if (!requested) return MCP_PROTOCOL_DEFAULT;
-	if (MCP_PROTOCOL_VERSIONS.includes(requested)) return requested;
-	return "";
+async function maybeBindToken(ctx, session) {
+	if (!session || session.agentToken) return session;
+	const token = tokenFrom(ctx.headers || {}, ctx.searchParams, "POST");
+	const gsId = String(ctx.headers?.["x-gs-session-id"] || "").trim();
+	if (!token || !/^s_[0-9a-f]{16}$/.test(gsId)) return session;
+	try {
+		const status = await agentCall(ctx, { agentToken: token, gsSessionId: gsId }, "GET", `/api/agent/sessions/${gsId}`);
+		if (status?.you !== "agent") return session;
+		session.agentToken = token;
+		session.gsSessionId = gsId;
+		session.agentName = status.agentName || session.agentName || "";
+		await ctx.store.put(session.id, session);
+	} catch { /* leave unpaired; gs_pair still works */ }
+	return session;
 }
 
 async function handleRpc(ctx, message, sessionId) {
-	if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+	if (!message || typeof message !== "object" || message.jsonrpc !== "2.0") {
 		return { http: 400, body: jsonRpcError(message?.id, -32600, "Invalid Request"), sessionId };
+	}
+	if (typeof message.method !== "string") {
+		if (message.id != null && ("result" in message || "error" in message)) {
+			return { http: 202, body: null, sessionId };
+		}
+		return { http: 400, body: jsonRpcError(message.id, -32600, "Invalid Request"), sessionId };
 	}
 	const id = message.id;
 	const isNotification = id == null;
 	if (message.method === "initialize") {
-		const requested = message.params?.protocolVersion || MCP_PROTOCOL_DEFAULT;
-		const version = negotiateVersion(requested);
-		if (!version) return { http: 400, body: jsonRpcError(id, -32602, `Unsupported protocol version ${requested}`), sessionId };
-		const created = {
-			id: randomId(),
-			createdAt: Date.now(),
-			protocolVersion: version,
-			clientInfo: message.params?.clientInfo || null,
-			agentToken: "",
-			gsSessionId: "",
-			agentName: "",
-			mirrorLog: [],
-		};
+		if (isNotification) return { http: 400, body: jsonRpcError(null, -32600, "Invalid Request"), sessionId };
+		const version = negotiateInitialize(message.params?.protocolVersion || MCP_PROTOCOL_DEFAULT);
+		let created = sessionId ? await freshSession(ctx.store, sessionId) : null;
+		if (!created) created = blankSession(randomId(), version);
+		created.protocolVersion = version;
+		created.clientInfo = message.params?.clientInfo || null;
 		await ctx.store.put(created.id, created);
+		await maybeBindToken(ctx, created);
 		return {
 			http: 200,
 			sessionId: created.id,
 			protocol: version,
 			body: jsonRpc(id, {
 				protocolVersion: version,
-				capabilities: { tools: { listChanged: false } },
+				capabilities: {
+					tools: { listChanged: false },
+					resources: { listChanged: false },
+					prompts: { listChanged: false },
+				},
 				serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
+				instructions: MCP_INSTRUCTIONS,
 			}),
 		};
 	}
@@ -515,43 +587,184 @@ async function handleRpc(ctx, message, sessionId) {
 	const session = await freshSession(ctx.store, sessionId);
 	if (!session) return { http: 404, body: jsonRpcError(id, -32001, "Unknown or expired MCP session"), sessionId };
 	const headerVersion = ctx.protocolHeader;
-	if (headerVersion && !negotiateVersion(headerVersion)) {
+	if (headerVersion && !MCP_PROTOCOL_VERSIONS.includes(headerVersion)) {
 		return { http: 400, body: jsonRpcError(id, -32602, `Unsupported protocol version ${headerVersion}`), sessionId };
 	}
-	if (message.method === "notifications/initialized" || message.method === "notifications/cancelled") {
-		return { http: 202, body: null, sessionId };
-	}
+	await maybeBindToken(ctx, session);
+	if (isNotification) return { http: 202, body: null, sessionId };
 	if (message.method === "ping") return { http: 200, body: jsonRpc(id, {}), sessionId };
 	if (message.method === "tools/list") return { http: 200, body: jsonRpc(id, { tools: MCP_TOOLS }), sessionId };
-	if (message.method === "logging/setLevel") return { http: isNotification ? 202 : 200, body: isNotification ? null : jsonRpc(id, {}), sessionId };
+	if (message.method === "resources/list") return { http: 200, body: jsonRpc(id, { resources: [] }), sessionId };
+	if (message.method === "resources/templates/list") return { http: 200, body: jsonRpc(id, { resourceTemplates: [] }), sessionId };
+	if (message.method === "prompts/list") return { http: 200, body: jsonRpc(id, { prompts: [] }), sessionId };
+	if (message.method === "logging/setLevel") return { http: 200, body: jsonRpc(id, {}), sessionId };
 	if (message.method === "tools/call") {
 		const name = message.params?.name;
+		if (typeof name !== "string" || !name) {
+			return { http: 200, body: jsonRpcError(id, -32602, "Invalid params: tools/call requires a tool name"), sessionId };
+		}
 		const out = await runTool(ctx, session, name, message.params?.arguments);
 		return { http: 200, body: jsonRpc(id, out), sessionId };
 	}
-	if (isNotification) return { http: 202, body: null, sessionId };
 	return { http: 200, body: jsonRpcError(id, -32601, `Method not found: ${message.method}`), sessionId };
 }
 
-function sseStream(sessionId) {
+function sseHeaders(protocol, extra = {}) {
+	return {
+		"content-type": "text/event-stream; charset=utf-8",
+		"cache-control": "no-cache, no-transform",
+		"x-accel-buffering": "no",
+		...(protocol ? { "mcp-protocol-version": protocol } : {}),
+		...extra,
+	};
+}
+
+function listenStream(sessionId, protocol) {
 	const encoder = new TextEncoder();
 	let timer = null;
+	let closed = false;
 	const stream = new ReadableStream({
 		start(controller) {
 			const send = (chunk) => {
-				try { controller.enqueue(encoder.encode(chunk)); } catch { /* closed */ }
+				if (closed) return;
+				try { controller.enqueue(encoder.encode(chunk)); } catch { closed = true; }
 			};
+			// Comment plus an empty-data priming event. Neither is a JSON-RPC message.
 			send(`: gs primary MCP\n\n`);
-			timer = setInterval(() => send(`event: ping\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`), 15000);
+			send(`id: ${sessionId}:0\ndata: \n\n`);
+			timer = setInterval(() => send(`: ping ${Date.now()}\n\n`), 15000);
 			timer.unref?.();
 		},
-		cancel() { if (timer) clearInterval(timer); },
+		cancel() {
+			closed = true;
+			if (timer) clearInterval(timer);
+		},
 	});
-	return result(200, stream, {
-		"content-type": "text/event-stream; charset=utf-8",
-		"x-accel-buffering": "no",
-		"mcp-protocol-version": MCP_PROTOCOL_DEFAULT,
-	}, sessionId || undefined);
+	return result(200, stream, sseHeaders(protocol), sessionId || undefined);
+}
+
+function messageStream(messages, sessionId, protocol) {
+	const encoder = new TextEncoder();
+	const stream = new ReadableStream({
+		start(controller) {
+			controller.enqueue(encoder.encode("id: 0\ndata: \n\n"));
+			let n = 0;
+			for (const message of messages) {
+				n += 1;
+				controller.enqueue(encoder.encode(`id: ${n}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`));
+			}
+			controller.close();
+		},
+	});
+	return result(200, stream, sseHeaders(protocol), sessionId || undefined);
+}
+
+function finishRpc(status, bodies, { sessionId, protocol, accept, batched }) {
+	const extra = protocol ? { "mcp-protocol-version": protocol } : {};
+	if (!bodies.length) return result(status >= 400 ? status : 202, null, extra, sessionId || undefined);
+	const useSse = accept.sse && (!accept.json || (batched && bodies.length > 1));
+	if (useSse) return messageStream(bodies, sessionId, protocol);
+	const payload = bodies.length === 1 ? bodies[0] : bodies;
+	const http = bodies.some((row) => row && row.result) ? 200 : status;
+	return jsonResult(http, payload, sessionId || undefined, extra);
+}
+
+async function versionForMessages(ctx, sessionId, messages) {
+	const header = ctx.protocolHeader || "";
+	if (header && MCP_PROTOCOL_VERSIONS.includes(header)) return header;
+	const session = sessionId ? await freshSession(ctx.store, sessionId) : null;
+	if (session?.protocolVersion && MCP_PROTOCOL_VERSIONS.includes(session.protocolVersion)) return session.protocolVersion;
+	const init = messages.find((message) => message && message.method === "initialize");
+	if (init) return negotiateInitialize(init.params?.protocolVersion || MCP_PROTOCOL_DEFAULT);
+	return MCP_PROTOCOL_DEFAULT;
+}
+
+async function handlePost(ctx, input, sessionId, options = {}) {
+	const accept = options.legacy ? { json: true, sse: false } : acceptOf(ctx.headers?.accept);
+	if (!options.legacy && !accept.json && !accept.sse) {
+		return jsonResult(406, jsonRpcError(null, -32600, "Accept must include application/json or text/event-stream"), sessionId || undefined);
+	}
+	const ctype = String(ctx.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
+	if (ctype && ctype !== "application/json") {
+		return jsonResult(415, jsonRpcError(null, -32600, "Content-Type must be application/json"), sessionId || undefined);
+	}
+	if (input.body === undefined) return jsonResult(400, jsonRpcError(null, -32700, "Parse error"), sessionId || undefined);
+	if (input.rawLength > BODY_MAX) return jsonResult(413, jsonRpcError(null, -32600, "Request body is too large"), sessionId || undefined);
+	const batched = Array.isArray(input.body);
+	const messages = batched ? input.body : [input.body];
+	if (!messages.length || messages.some((message) => !message || typeof message !== "object")) {
+		return jsonResult(400, jsonRpcError(null, -32600, "Invalid Request"), sessionId || undefined);
+	}
+	if (ctx.protocolHeader && !MCP_PROTOCOL_VERSIONS.includes(ctx.protocolHeader)) {
+		return jsonResult(400, jsonRpcError(null, -32602, `Unsupported protocol version ${ctx.protocolHeader}`), sessionId || undefined);
+	}
+	const hinted = await versionForMessages(ctx, sessionId, messages);
+	if (batched && !batchingAllowed(hinted)) {
+		return jsonResult(400, jsonRpcError(null, -32600, `JSON-RPC batching is not supported for protocol ${hinted}`), sessionId || undefined, {
+			"mcp-protocol-version": hinted,
+		});
+	}
+	const responses = [];
+	let http = 200;
+	let activeSession = sessionId;
+	let protocol = "";
+	for (const message of messages) {
+		let one;
+		try {
+			one = await handleRpc(ctx, message, activeSession);
+		} catch (err) {
+			one = { http: 500, body: jsonRpcError(message?.id, -32603, err?.message || "Internal error"), sessionId: activeSession };
+		}
+		if (one.sessionId) activeSession = one.sessionId;
+		if (one.protocol) protocol = one.protocol;
+		if (one.http >= 400 && (http < 400 || one.http > http)) http = one.http;
+		if (one.body) responses.push(one.body);
+	}
+	return finishRpc(http, responses, {
+		sessionId: activeSession,
+		protocol: protocol || hinted,
+		accept,
+		batched,
+	});
+}
+
+function relayLegacy(outcome, streams) {
+	const sessionId = outcome.headers?.["mcp-session-id"] || "";
+	const sink = sessionId && streams ? streams.get(sessionId) : null;
+	if (!sink || outcome.body == null || outcome.body instanceof ReadableStream || outcome.body instanceof Uint8Array || typeof outcome.body === "string") {
+		return outcome;
+	}
+	const messages = Array.isArray(outcome.body) ? outcome.body : [outcome.body];
+	for (const message of messages) {
+		if (message && typeof message === "object") sink.send(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+	}
+	const headers = { ...outcome.headers };
+	delete headers["content-type"];
+	return result(outcome.status >= 400 ? outcome.status : 202, null, headers, sessionId || undefined);
+}
+
+function legacyListen(sessionId, endpoint, protocol, streams) {
+	const encoder = new TextEncoder();
+	let timer = null;
+	let closed = false;
+	const stream = new ReadableStream({
+		start(controller) {
+			const send = (chunk) => {
+				if (closed) return;
+				try { controller.enqueue(encoder.encode(chunk)); } catch { closed = true; }
+			};
+			if (streams) streams.set(sessionId, { send, close() { if (!closed) { closed = true; if (timer) clearInterval(timer); try { controller.close(); } catch { /* closed */ } } } });
+			send(`event: endpoint\ndata: ${endpoint}\n\n`);
+			timer = setInterval(() => send(`: ping ${Date.now()}\n\n`), 15000);
+			timer.unref?.();
+		},
+		cancel() {
+			closed = true;
+			if (timer) clearInterval(timer);
+			streams?.delete(sessionId);
+		},
+	});
+	return result(200, stream, sseHeaders(protocol), sessionId);
 }
 
 export async function handlePrimaryMcp(input) {
@@ -559,7 +772,8 @@ export async function handlePrimaryMcp(input) {
 	const path = String(input.path || "/").replace(/\/+$/, "") || "/";
 	const headers = input.headers || {};
 	const origin = String(input.origin || "").replace(/\/+$/, "");
-	const sessionId = headers["mcp-session-id"] || "";
+	const searchParams = new URLSearchParams(String(input.search || "").replace(/^\?/, ""));
+	const sessionId = headers["mcp-session-id"] || searchParams.get("sessionId") || "";
 	const ctx = {
 		hub: input.hub,
 		store: input.store,
@@ -568,56 +782,65 @@ export async function handlePrimaryMcp(input) {
 		env: input.env || {},
 		prompts: input.prompts,
 		protocolHeader: headers["mcp-protocol-version"] || "",
+		headers,
+		searchParams,
+		streams: input.streams || null,
 	};
+	if (method !== "OPTIONS" && !originAllowed(headers.origin || "")) {
+		return jsonResult(403, jsonRpcError(null, -32600, "Invalid Origin"), sessionId || undefined);
+	}
 	if (method !== "OPTIONS" && input.allow && !input.allow(ctx.ip)) {
 		return jsonResult(429, jsonRpcError(null, -32029, "Too many requests. Wait a minute and try again."), sessionId || undefined);
 	}
 	if (method === "OPTIONS") return result(204, null);
 
-	if (method === "GET" && (path === "/primaryMCP/manifest.json")) {
+	if (method === "GET" && path === "/primaryMCP/manifest.json") {
 		return jsonResult(200, mcpManifest(origin));
 	}
 	if (method === "GET" && (path === "/primaryMCP/files" || path.startsWith("/primaryMCP/files/"))) {
 		return serveFiles(input, origin, path);
 	}
-	if (method === "GET" && path === "/primaryMCP") {
-		if (!wantsHtml(headers.accept || "")) {
-			if (!sessionId) return jsonResult(400, { error: "Mcp-Session-Id header is required" });
-			const session = await freshSession(ctx.store, sessionId);
-			if (!session) return jsonResult(404, { error: "Unknown or expired MCP session" });
-			return sseStream(sessionId);
+	if (method === "GET" && path === "/primaryMCP/sse") {
+		if (wantsHtml(headers.accept || "")) {
+			return result(200, docsHtml(origin), { "content-type": "text/html; charset=utf-8" });
 		}
-		return result(200, docsHtml(origin), { "content-type": "text/html; charset=utf-8" });
+		if (!acceptOf(headers.accept || "").sse) return result(405, null, { allow: "GET, POST, DELETE" });
+		const created = blankSession(randomId(), MCP_PROTOCOL_DEFAULT);
+		await ctx.store.put(created.id, created);
+		const endpoint = `${origin}/primaryMCP/message?sessionId=${encodeURIComponent(created.id)}`;
+		return legacyListen(created.id, endpoint, created.protocolVersion, ctx.streams);
 	}
-	if (method === "DELETE" && path === "/primaryMCP") {
+	if (method === "GET" && path === "/primaryMCP") {
+		if (wantsHtml(headers.accept || "")) {
+			return result(200, docsHtml(origin), { "content-type": "text/html; charset=utf-8" });
+		}
+		if (!acceptOf(headers.accept || "").sse) return result(405, null, { allow: "GET, POST, DELETE" });
+		if (!sessionId) return jsonResult(400, jsonRpcError(null, -32000, "Mcp-Session-Id header is required"));
 		const session = await freshSession(ctx.store, sessionId);
-		if (!session) return jsonResult(404, { error: "Unknown or expired MCP session" });
+		if (!session) return jsonResult(404, jsonRpcError(null, -32001, "Unknown or expired MCP session"), sessionId);
+		if (ctx.protocolHeader && !MCP_PROTOCOL_VERSIONS.includes(ctx.protocolHeader)) {
+			return jsonResult(400, jsonRpcError(null, -32602, `Unsupported protocol version ${ctx.protocolHeader}`), sessionId);
+		}
+		return listenStream(sessionId, session.protocolVersion || MCP_PROTOCOL_DEFAULT);
+	}
+	if (method === "DELETE" && (path === "/primaryMCP" || path === "/primaryMCP/sse")) {
+		if (!sessionId) return jsonResult(400, jsonRpcError(null, -32000, "Mcp-Session-Id header is required"));
+		const session = await freshSession(ctx.store, sessionId);
+		if (!session) return jsonResult(404, jsonRpcError(null, -32001, "Unknown or expired MCP session"), sessionId);
 		if (session.agentToken && session.gsSessionId) {
 			try { await agentCall(ctx, session, "POST", `/api/agent/sessions/${session.gsSessionId}/disconnect`, {}); } catch { /* already gone */ }
 		}
+		ctx.streams?.get(session.id)?.close?.();
+		ctx.streams?.delete(session.id);
 		await ctx.store.delete(session.id);
 		return result(204, null);
 	}
-	if (method !== "POST" || path !== "/primaryMCP") return jsonResult(404, { error: "Not found" });
-	if (input.body === undefined) return jsonResult(400, jsonRpcError(null, -32700, "Parse error"));
-	if (input.rawLength > BODY_MAX) return jsonResult(413, jsonRpcError(null, -32600, "Request body is too large"));
-	const messages = Array.isArray(input.body) ? input.body : [input.body];
-	if (!messages.length) return jsonResult(400, jsonRpcError(null, -32600, "Invalid Request"));
-	const responses = [];
-	let http = 200;
-	let activeSession = sessionId;
-	let protocol = "";
-	for (const message of messages) {
-		const one = await handleRpc(ctx, message, activeSession);
-		if (one.sessionId) activeSession = one.sessionId;
-		if (one.protocol) protocol = one.protocol;
-		if (one.http >= 400) http = one.http;
-		if (one.body) responses.push(one.body);
+	if (method === "POST" && (path === "/primaryMCP" || path === "/primaryMCP/message")) {
+		const outcome = await handlePost(ctx, input, sessionId, { legacy: path === "/primaryMCP/message" });
+		if (path === "/primaryMCP/message") return relayLegacy(outcome, ctx.streams);
+		return outcome;
 	}
-	if (!responses.length) return result(202, null, {}, activeSession || undefined);
-	const extra = protocol ? { "mcp-protocol-version": protocol } : {};
-	const payload = Array.isArray(input.body) ? responses : responses[0];
-	return jsonResult(responses.length && http < 400 ? 200 : http, payload, activeSession || undefined, extra);
+	return jsonResult(404, { error: "Not found" });
 }
 
 async function serveFiles(input, origin, path) {
@@ -664,6 +887,7 @@ export async function sendMcpNodeResult(res, resultValue) {
 	if (resultValue.body instanceof ReadableStream) {
 		res.writeHead(resultValue.status, resultValue.headers);
 		const reader = resultValue.body.getReader();
+		res.on("close", () => { reader.cancel().catch(() => {}); });
 		try {
 			while (true) {
 				const { done, value } = await reader.read();
@@ -671,6 +895,7 @@ export async function sendMcpNodeResult(res, resultValue) {
 				if (!res.write(Buffer.from(value))) await new Promise((resolve) => res.once("drain", resolve));
 			}
 		} catch { /* client disconnected */ }
+		finally { reader.cancel().catch(() => {}); }
 		res.end();
 		return;
 	}

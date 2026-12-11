@@ -17,6 +17,7 @@ export class AgentHub {
 		this.hub = null;
 		this.saveChain = Promise.resolve();
 		this.mcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
+		this.mcpStreams = new Map();
 		this.ready = ctx.blockConcurrencyWhile(() => this.load());
 	}
 
@@ -69,6 +70,7 @@ export class AgentHub {
 				hub: this.hub,
 				store: durableMcpStore(this.ctx.storage),
 				allow: this.mcpLimit,
+				streams: this.mcpStreams,
 			})));
 		}
 		return workerAgentResponse(this.hub, request, { env: this.env });
@@ -93,12 +95,14 @@ async function describePrimaryMcp(request, env, extra) {
 	return {
 		method: request.method,
 		path: url.pathname,
+		search: url.search,
 		headers,
 		body,
 		rawLength,
 		origin: url.origin,
 		hub: extra.hub,
 		store: extra.store,
+		streams: extra.streams,
 		allow: extra.allow,
 		env,
 		prompts: async () => ({

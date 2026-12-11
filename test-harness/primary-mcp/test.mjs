@@ -23,14 +23,14 @@ async function listen(hub) {
 	return { server, base };
 }
 
-async function rpc(base, body, sessionId, accept = 'application/json, text/event-stream') {
-	const headers = { 'content-type': 'application/json', accept };
+async function rpc(base, body, sessionId, accept = 'application/json, text/event-stream', extraHeaders = {}, path = '/primaryMCP') {
+	const headers = { 'content-type': 'application/json', accept, ...extraHeaders };
 	if (sessionId) headers['mcp-session-id'] = sessionId;
-	const res = await fetch(`${base}/primaryMCP`, { method: 'POST', headers, body: JSON.stringify(body) });
+	const res = await fetch(`${base}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
 	const text = await res.text();
 	let json = null;
 	try { json = text ? JSON.parse(text) : null; } catch { json = null; }
-	return { status: res.status, session: res.headers.get('mcp-session-id'), json, text };
+	return { status: res.status, session: res.headers.get('mcp-session-id'), json, text, contentType: res.headers.get('content-type') };
 }
 
 test('initialize, tools/list, and scene calls require a pairing code', async () => {
@@ -140,6 +140,144 @@ test('initialize, tools/list, and scene calls require a pairing code', async () 
 		assert.equal(sse.status, 200);
 		assert.match(sse.headers.get('content-type'), /text\/event-stream/);
 		ac.abort();
+	} finally {
+		server.closeAllConnections?.();
+		server.close();
+	}
+});
+
+test('streamable HTTP negotiates protocol, batches, and auth headers', async () => {
+	const hub = createAgentHub();
+	const { server, base } = await listen(hub);
+	try {
+		const latest = await rpc(base, {
+			jsonrpc: '2.0', id: 1, method: 'initialize',
+			params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'inspector', version: '0' } },
+		});
+		assert.equal(latest.status, 200);
+		assert.equal(latest.json.result.protocolVersion, '2025-11-25');
+		assert.equal(latest.json.result.serverInfo.name, 'gsforanything');
+		assert.ok(latest.json.result.instructions);
+		await rpc(base, { jsonrpc: '2.0', method: 'notifications/initialized' }, latest.session);
+
+		const offered = await rpc(base, {
+			jsonrpc: '2.0', id: 1, method: 'initialize',
+			params: { protocolVersion: '1999-01-01', capabilities: {}, clientInfo: { name: 'old', version: '0' } },
+		});
+		assert.equal(offered.status, 200);
+		assert.equal(offered.json.result.protocolVersion, '2025-11-25');
+
+		const badHeader = await rpc(base, { jsonrpc: '2.0', id: 2, method: 'ping' }, latest.session, 'application/json, text/event-stream', {
+			'mcp-protocol-version': '1999-01-01',
+		});
+		assert.equal(badHeader.status, 400);
+		assert.equal(badHeader.json.error.code, -32602);
+
+		const ping = await rpc(base, { jsonrpc: '2.0', id: 2, method: 'ping' }, latest.session, 'application/json, text/event-stream', {
+			'mcp-protocol-version': '2025-11-25',
+		});
+		assert.equal(ping.status, 200);
+		assert.deepEqual(ping.json.result, {});
+
+		const batchRejected = await rpc(base, [
+			{ jsonrpc: '2.0', id: 3, method: 'ping' },
+			{ jsonrpc: '2.0', id: 4, method: 'ping' },
+		], latest.session);
+		assert.equal(batchRejected.status, 400);
+		assert.equal(batchRejected.json.error.code, -32600);
+
+		const march = await rpc(base, {
+			jsonrpc: '2.0', id: 1, method: 'initialize',
+			params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'batch', version: '0' } },
+		});
+		const batchOk = await rpc(base, [
+			{ jsonrpc: '2.0', id: 8, method: 'ping' },
+			{ jsonrpc: '2.0', id: 9, method: 'tools/list' },
+		], march.session, 'application/json');
+		assert.equal(batchOk.status, 200);
+		assert.ok(Array.isArray(batchOk.json));
+		assert.equal(batchOk.json[0].id, 8);
+		assert.ok(batchOk.json[1].result.tools.length > 0);
+
+		const sseOnly = await rpc(base, { jsonrpc: '2.0', id: 5, method: 'ping' }, latest.session, 'text/event-stream');
+		assert.equal(sseOnly.status, 200);
+		assert.match(sseOnly.contentType, /text\/event-stream/);
+		assert.match(sseOnly.text, /event: message/);
+		assert.match(sseOnly.text, /"id":5/);
+
+		const unacceptable = await rpc(base, { jsonrpc: '2.0', id: 6, method: 'ping' }, latest.session, 'text/plain');
+		assert.equal(unacceptable.status, 406);
+
+		const badOrigin = await fetch(`${base}/primaryMCP`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', origin: 'not a url' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+		});
+		assert.equal(badOrigin.status, 403);
+		const browserOrigin = await rpc(base, {
+			jsonrpc: '2.0', id: 1, method: 'initialize',
+			params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'browser', version: '0' } },
+		}, null, 'application/json, text/event-stream', { origin: 'https://example.com' });
+		assert.equal(browserOrigin.status, 200);
+		assert.equal(browserOrigin.json.result.protocolVersion, '2025-06-18');
+
+		const resources = await rpc(base, { jsonrpc: '2.0', id: 7, method: 'resources/list' }, latest.session);
+		assert.deepEqual(resources.json.result, { resources: [] });
+		const prompts = await rpc(base, { jsonrpc: '2.0', id: 8, method: 'prompts/list' }, latest.session);
+		assert.deepEqual(prompts.json.result, { prompts: [] });
+		const harmless = await rpc(base, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'gs_prompts', arguments: {} } }, latest.session);
+		assert.equal(harmless.json.result.isError, false, harmless.json.result?.content?.[0]?.text);
+		assert.match(harmless.json.result.content[0].text, /scene rules/);
+
+		const removed = await fetch(`${base}/primaryMCP`, { method: 'DELETE', headers: { 'mcp-session-id': latest.session } });
+		assert.equal(removed.status, 204);
+		const gone = await rpc(base, { jsonrpc: '2.0', id: 10, method: 'ping' }, latest.session);
+		assert.equal(gone.status, 404);
+		assert.equal(gone.json.error.code, -32001);
+
+		const created = hub.createSession('127.0.0.1');
+		const paired = hub.pair(created.pairingCode, 'token client', '127.0.0.1');
+		assert.equal(paired.ok, true);
+		const tokenInit = await rpc(base, {
+			jsonrpc: '2.0', id: 1, method: 'initialize',
+			params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'token', version: '0' } },
+		}, null, 'application/json, text/event-stream', {
+			authorization: `Bearer ${paired.agentToken}`,
+			'x-gs-session-id': paired.sessionId,
+		});
+		const status = await rpc(base, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'gs_status', arguments: {} } }, tokenInit.session);
+		assert.equal(status.json.result.isError, false, status.json.result?.content?.[0]?.text);
+		assert.match(status.json.result.content[0].text, /token client/);
+
+		const sseRes = await fetch(`${base}/primaryMCP/sse`, { headers: { accept: 'text/event-stream' } });
+		assert.equal(sseRes.status, 200);
+		const reader = sseRes.body.getReader();
+		const decoder = new TextDecoder();
+		let buf = '';
+		const deadline = Date.now() + 3000;
+		while (!buf.includes('event: endpoint') && Date.now() < deadline) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			buf += decoder.decode(chunk.value, { stream: true });
+		}
+		const endpoint = buf.split('\n').map((line) => line.trim()).find((line) => line.startsWith('data:'))?.slice(5).trim();
+		assert.match(endpoint, /\/primaryMCP\/message\?sessionId=mcp_/);
+		const legacyInit = await fetch(endpoint, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'legacy', version: '0' } } }),
+		});
+		assert.equal(legacyInit.status, 202);
+		let rest = '';
+		const deadline2 = Date.now() + 3000;
+		while (!rest.includes('"protocolVersion"') && Date.now() < deadline2) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			rest += decoder.decode(chunk.value, { stream: true });
+		}
+		assert.match(rest, /event: message/);
+		assert.match(rest, /"protocolVersion":"2025-03-26"/);
+		await reader.cancel();
 	} finally {
 		server.closeAllConnections?.();
 		server.close();
