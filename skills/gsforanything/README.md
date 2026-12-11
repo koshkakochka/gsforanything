@@ -32,6 +32,24 @@ Cursor / other clients (`mcp.json`):
 { "mcpServers": { "gsforanything": { "command": "node", "args": ["/path/to/gs-agent.mjs", "mcp"] } } }
 ```
 
+## Hosted endpoint
+
+The same tools are served at `https://gsforanything.com/primaryMCP` (dev: `https://dev.gsforanything.com/primaryMCP`) over Streamable HTTP. No token is required to connect. Call `gs_pair` with the code from the GS window, or send `Authorization: Bearer <agentToken>` and `X-GS-Session-Id: <sessionId>` if you already paired through `POST /api/agent/pair`.
+
+Claude Code:
+
+```json
+{ "mcpServers": { "gsforanything": { "type": "http", "url": "https://gsforanything.com/primaryMCP" } } }
+```
+
+Cursor:
+
+```json
+{ "mcpServers": { "gsforanything": { "url": "https://gsforanything.com/primaryMCP" } } }
+```
+
+A generic client uses that URL as its Streamable HTTP endpoint. `GET /primaryMCP/sse` is the legacy HTTP+SSE transport.
+
 ## Community scene security review
 
 Uploads are scanned on the server before they are stored. Loading a community scene scans it again with the model selected in GS (or the paired external agent) before any of that code runs. A message that starts with `GS_SECURITY_REVIEW` is that check. Answer it with `gs_security_verdict` and no `vr-exec`. A timeout or a bad reply blocks the load. The person can report the scene from the block dialog.

@@ -15,7 +15,7 @@ When they ask to spin up a chatbot, call `gs_chatbot` (or send vr-exec `await GS
 
 If Chatbots → Use external agent is on, a user message on `channel=chatbot` starts with `GS_CHATBOT_TURN` and carries the bot name, system prompt, history, and the new line. Watch with `gs_wait` `channel=chatbot` `waitFor=user`, then reply with `gs_chatbot_reply` and only the bot's next line. Do not include `vr-exec`.
 
-The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP). Dev is `https://dev.gsforanything.com/primaryMCP`. A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. `gs_pair` still needs the code from the GS window. Downloads and a short page are on that URL.
+The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP, also `https://dev.gsforanything.com/primaryMCP`). A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. No bearer token is required to connect. `gs_pair` still needs the code from the GS window. A client that already paired can send `Authorization: Bearer <agentToken>` and `X-GS-Session-Id` instead. Downloads and a short page are on that URL.
 
 ## Install
 

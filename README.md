@@ -21,6 +21,39 @@ See `python run.py --help` for the full flag list.
 
 The site can be the API and an external tool the model. In the Model menu choose **External agent**, copy the pairing code, and connect Claude Code, Grok Build, or GrokBot with the skill in [`skills/gsforanything/SKILL.md`](skills/gsforanything/SKILL.md). Cloud providers and bring-your-own-key / Ollama stay in the menu. The WebXR scene is unchanged: agent replies that contain `vr-exec` blocks run in the headset the same way a cloud reply does.
 
+## Hosted MCP (`/primaryMCP`)
+
+Streamable HTTP (MCP `2025-11-25`, `2025-06-18`, and `2025-03-26`). Production is `https://gsforanything.com/primaryMCP`. Dev is `https://dev.gsforanything.com/primaryMCP`. A browser GET shows a short page. `POST` is JSON-RPC. `GET` with `Accept: text/event-stream` opens the server stream after initialize. `DELETE` ends the MCP session. Older clients can `GET /primaryMCP/sse` (the `endpoint` event is where they POST).
+
+Connecting does not require a bearer token. Scene tools stay refused until one of these:
+
+- `gs_pair` with the one-time code from the GS window (Model → External agent). The agent token stays on the MCP session and is not returned to the client.
+- `Authorization: Bearer <agentToken>` (or `X-GS-Session-Token`) plus `X-GS-Session-Id: <sessionId>` from a session already created with `POST /api/agent/pair`.
+
+`gs_prompts` is safe to call before pairing. The same rules are in `GET /primaryMCP/manifest.json`.
+
+Claude Code (`.mcp.json` or `claude mcp add --transport http`):
+
+```json
+{
+  "mcpServers": {
+    "gsforanything": { "type": "http", "url": "https://gsforanything.com/primaryMCP" }
+  }
+}
+```
+
+Cursor / Grok Build (`~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "gsforanything": { "url": "https://gsforanything.com/primaryMCP" }
+  }
+}
+```
+
+Generic Streamable HTTP client: URL `https://gsforanything.com/primaryMCP`, no headers. Use `https://dev.gsforanything.com/primaryMCP` when the GS window is open on the dev site. `gs_pair` talks to the host you connected to.
+
 ## HTTPS is always on
 
 The server always listens over `https://`, using a self-signed certificate
