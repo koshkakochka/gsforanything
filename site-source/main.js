@@ -618,6 +618,10 @@ let messages = [];       // Full messages for API context (includes raw code blo
 let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
+// Scene messages sent while a reply is in flight. The input is cleared by the
+// caller, so each one is drawn immediately and sent, in order, when the
+// current request finishes.
+let sceneSendQueue = [];
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
 installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
@@ -3584,6 +3588,7 @@ function setActiveScene(sc) {
 /** Chat back to a fresh start: API history, bubbles (desktop + VR) and the
  *  creation-context session log. */
 function resetSceneChat() {
+	sceneSendQueue = [];
 	messages = [];
 	displayMessages = [{ role: 'assistant', content: WELCOME_MSG }];
 	GSContext.resetSession();
@@ -6990,32 +6995,56 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 // ============================================================================
 // Claude API Integration (via proxy server)
 // ============================================================================
-async function sendMessage(userMessage) {
-	if (isLoading) return;
-	if (!userMessage.trim() && pendingAttachments.length === 0) return;
-	try { applyPromptSceneMode(typeof userMessage === 'string' ? userMessage : ''); } catch (err) { console.error('scene mode decision failed:', err); }
+function pumpSceneSendQueue() {
+	if (isLoading || sceneSendQueue.length === 0) return;
+	const next = sceneSendQueue.shift();
+	void sendMessage(next.text, next);
+}
 
-	// Fold attachments into this message, then clear the staging area - see
-	// buildUserContent() for how each attachment kind/backend is shaped.
-	const attachments = pendingAttachments;
-	pendingAttachments = [];
-	renderAttachmentChips();
+async function sendMessage(userMessage, queued) {
+	const text = typeof userMessage === 'string' ? userMessage : '';
+	let attachments;
+	let bubbleShown = false;
+	if (queued) {
+		attachments = queued.attachments || [];
+		bubbleShown = true;
+	} else {
+		if (!text.trim() && pendingAttachments.length === 0) return;
+		try { applyPromptSceneMode(text); } catch (err) { console.error('scene mode decision failed:', err); }
+		// Fold attachments into this message, then clear the staging area - see
+		// buildUserContent() for how each attachment kind/backend is shaped.
+		attachments = pendingAttachments;
+		pendingAttachments = [];
+		renderAttachmentChips();
+		if (isLoading) {
+			displayMessages.push({
+				role: 'user',
+				content: text,
+				attachments: attachments.slice()
+			});
+			sceneSendQueue.push({ text, attachments });
+			renderDomChat();
+			return;
+		}
+	}
 
-	const { content: userContent, images: ollamaImages } = buildUserContent(userMessage, attachments, selectedBackend);
+	const { content: userContent, images: ollamaImages } = buildUserContent(text, attachments, selectedBackend);
 	const turnBackend = selectedBackend;
 	const turnModel = getActiveModelDisplayName();
 	// A reply that lands after another scene was loaded belongs to the old
 	// scene's chat: drop it instead of adding it (and its code) to this one.
 	const turnEpoch = sceneEpoch;
-	GSContext.recordUserTurn({ text: userMessage, attachments, backend: turnBackend, model: turnModel });
+	GSContext.recordUserTurn({ text, attachments, backend: turnBackend, model: turnModel });
 
-	// Add user message to both arrays
+	// Add user message to both arrays. A queued send already drew its bubble.
 	messages.push({ role: 'user', content: userContent, ...(ollamaImages ? { images: ollamaImages } : {}) });
-	displayMessages.push({
-		role: 'user',
-		content: userMessage,
-		attachments: attachments.slice()
-	});
+	if (!bubbleShown) {
+		displayMessages.push({
+			role: 'user',
+			content: text,
+			attachments: attachments.slice()
+		});
+	}
 
 	// Set loading state BEFORE rendering so the model-aware thinking indicator
 	// is drawn immediately — otherwise it only appears on the next render (which
@@ -7029,15 +7058,15 @@ async function sendMessage(userMessage) {
 	let keepLoading = false;
 	try {
 		if (selectedBackend === 'agent') {
-			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(userMessage, userContent, attachments) }]);
-			const text = typeof noted[0]?.content === 'string' ? noted[0].content : userMessage;
-			await agentLink.postUser(text, { turnEpoch, turnBackend, turnModel });
+			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
+			const agentText = typeof noted[0]?.content === 'string' ? noted[0].content : text;
+			await agentLink.postUser(agentText, { turnEpoch, turnBackend, turnModel });
 			keepLoading = true;
 			updateStatus('Waiting for external agent...', '');
 			return;
 		}
 
-		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(userMessage, userContent, attachments) }]);
+		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 		if (typeof notedUser[0]?.content === 'string') agentLink?.mirror('user', notedUser[0].content);
 
 		let data;
@@ -7096,6 +7125,7 @@ async function sendMessage(userMessage) {
 			isLoading = false;
 			sendButton.disabled = false;
 			renderDomChat();
+			pumpSceneSendQueue();
 		}
 		syncRerunButton();
 	}
