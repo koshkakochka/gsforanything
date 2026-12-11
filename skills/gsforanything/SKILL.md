@@ -11,6 +11,8 @@ Cloud models and Ollama stay available in the Model menu. This skill does not us
 
 When a user message starts with `GS_SECURITY_REVIEW`, that is a community-scene security check, not a request to change the scene. Reply with `gs_security_verdict` only (`safe`, and `findings` of `{reason, lines, snippet}`). Do not include `vr-exec`. If you do not answer, GS blocks the load.
 
+When they ask for a time of day, weather, or mood (night, sunset, a dark alley, a bright noon), set the atmosphere in the same `vr-exec` block with `GS.environment`. `setColor('#0b1530')` is the background (3D, VR sky, and the flat 2D page). `await setHDRI(presetOrUrl, { intensity, rotation, background })` loads a preset or an https equirectangular image. Presets, CC0 1k HDRIs from Poly Haven: `day` (midday sky), `sunset` (warm Venice sunset), `night` (starry outdoor night), `night-park` (street lamps). Night is a dark navy such as `#0b1530`, `setHDRI('night', { intensity: 0.35 })`, and `setLights({ ambient: 0.08, sun: 0.12, exposure: 0.5 })`. Sunset uses `sunset` and a warm colour. `clearHDRI()`, `setFog({ color, near, far })` or `{ color, density }` or `null`, `get()`, and `reset()` are the rest. The same calls are `gs_environment` (it posts that vr-exec). `gs_scene` includes the current `environment`. This uses the Environment tab, so Select Color, the preset, the URL, and Use as background stay in sync, and the atmosphere is saved with the scene.
+
 When they ask to spin up a chatbot, call `gs_chatbot` (or send vr-exec `await GS.chatbots.create({ name, systemPrompt })`). The bot answers on the Chatbots tab. Do not write its lines yourself. Scene code can `GS.chatbots.get(name)`, `await bot.send(text)`, `bot.on('thinking', fn)`, `bot.on('reply', ({ text, emotion }) => ...)`, and `bot.attach(object)`. A leading `[happy]`, `[sad]`, `[surprised]`, `[thinking]`, `[angry]`, or `[neutral]` tag sets `emotion` and is stripped from the shown line. Replies follow the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off.
 
 If Chatbots → Use external agent is on, a user message on `channel=chatbot` starts with `GS_CHATBOT_TURN` and carries the bot name, system prompt, history, and the new line. Watch with `gs_wait` `channel=chatbot` `waitFor=user`, then reply with `gs_chatbot_reply` and only the bot's next line. Do not include `vr-exec`.
@@ -226,7 +228,7 @@ Each command prints JSON. `timedOut: true` means you should call `wait` again. L
 
 ## MCP tools
 
-`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, `gs_scene`, `gs_disconnect`.
+`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, `gs_scene`, `gs_environment`, `gs_disconnect`.
 
 The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`. Add `"channel": "theme"` to wait, reply, send, transcript, or mirror when the turn belongs to the Theme tab. `gs_mirror` takes `userText` and `replyText`.
 

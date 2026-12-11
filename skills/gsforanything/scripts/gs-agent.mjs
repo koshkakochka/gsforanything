@@ -317,14 +317,44 @@ const TOOLS = [
 	{ name: "gs_reply", description: "Post an assistant reply. Scene channel (default): include ```vr-exec to change the scene. Read sceneMode from gs_scene first: 3D (or missing) uses THREE; 2D uses gs['2d'] (canvas, ctx, onUpdate, input) and does not need WebXR. An explicit 2D or 3D in what they say wins; otherwise a platformer, puzzle, card game, tic tac toe, or UI tool is 2D, isometric or a side-scroller with 3D graphics is 2.5D (call gs['2.5d']: setSize, layer for parallax scenery, raisedBox, raisedButton, raisedPanel, raisedText and token; thickness follows each object so slabs, capsules and disc rims all show side walls under the shared oblique camera; same 2D layout, taps and fit, including portrait; the helper insets each piece by the shear so a wall never covers a neighbor's face or label; do not pass a tiny depth), and a VR world or walkthrough is 3D. A block that reads gs['2d'] is shown on the full page. Lay 2D out from gs['2d'].width/height (never hard-code 1280x720) and recompute in onResize, including portrait phones. Theme channel: include ```theme-json or ```theme-css so the Theme tab applies it. Optional waitFor=user to wait for the next thing they say.", inputSchema: { type: "object", properties: { text: { type: "string" }, waitFor: { type: "string" }, timeoutMs: { type: "number" }, channel: { type: "string", description: "scene, theme, or chatbot" } }, required: ["text"] } },
 	{ name: "gs_send", description: "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { text: { type: "string" }, role: { type: "string" }, waitFor: { type: "string" }, channel: { type: "string", description: "scene, theme, or chatbot" } }, required: ["text"] } },
 	{ name: "gs_mirror", description: "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default) or theme.", inputSchema: { type: "object", properties: { userText: { type: "string" }, replyText: { type: "string" }, channel: { type: "string", description: "scene, theme, or chatbot" } } } },
-	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list).", inputSchema: { type: "object", properties: {} } },
+	{ name: "gs_scene", description: "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list). environment is the live background colour, HDRI, fog, and default light levels from GS.environment.", inputSchema: { type: "object", properties: {} } },
 	{ name: "gs_generate_model", description: "Start a 3D model generation on the paired GS session. Uses the editor's 3D asset generator toggle and selected provider. Pass model to pick a published model id (Tripo: v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801). Pass targetSize in meters and axis (height, width, depth, or max): a person is about 1.7 tall, a chair about 0.9 tall, a car about 4.5 on its longest side. The vr-exec core.assets.generate3D call scales the GLB to that size, grounds its base, and returns dimensions. When the toggle is off or the provider has no key, the result has fallback:true — write primitives in vr-exec instead. position, scale, targetSize, and axis are echoed so the vr-exec call can place the mesh; they do not move the scene by themselves.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, provider: { type: "string" }, model: { type: "string" }, image: { type: "string", description: "https image URL" }, position: { type: "array", items: { type: "number" } }, scale: { type: "number" }, targetSize: { type: "number", description: "Meters along axis" }, axis: { type: "string", description: "height, width, depth, or max" } }, required: ["prompt"] } },
 	{ name: "gs_model_status", description: "Read a 3D generation task started with gs_generate_model. status is queued, running, success, failed, or cancelled. On success, glbUrl is a GS URL that can be loaded in the scene.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
 	{ name: "gs_security_verdict", description: "Answer a GS_SECURITY_REVIEW message about community scene code. safe is true only when the code is not malicious. findings is {reason, lines, snippet} for each problem. Reply with this tool only. Do not include vr-exec.", inputSchema: { type: "object", properties: { safe: { type: "boolean" }, findings: { type: "array", items: { type: "object", properties: { reason: { type: "string" }, lines: { type: "string" }, snippet: { type: "string" } } } } }, required: ["safe"] } },
 	{ name: "gs_chatbot", description: "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol.", inputSchema: { type: "object", properties: { name: { type: "string" }, systemPrompt: { type: "string" }, model: { type: "string" } } } },
 	{ name: "gs_chatbot_reply", description: "Answer a GS_CHATBOT_TURN. Find those with gs_wait channel=chatbot waitFor=user. text is the bot's next line only. Do not include vr-exec.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
+	{ name: "gs_environment", description: "Set the paired scene's atmosphere through GS.environment, the same controls as the Environment tab. color is a hex background (a night scene uses a dark navy such as #0b1530). hdri is a preset id (day, sunset, night, night-park) or an https equirectangular URL. intensity, rotation (degrees), and background apply to that HDRI. clearHdri removes it. ambient and sun are the default light intensities (dim them for night). exposure is tone-mapping exposure. fog is {color, near, far} or {color, density}; clearFog removes fog. The call posts vr-exec that runs in the scene. gs_scene.environment is the current atmosphere.", inputSchema: { type: "object", properties: { color: { type: "string" }, hdri: { type: "string", description: "day, sunset, night, night-park, or an https URL" }, intensity: { type: "number" }, rotation: { type: "number" }, background: { type: "boolean" }, clearHdri: { type: "boolean" }, ambient: { type: "number" }, sun: { type: "number" }, exposure: { type: "number" }, fog: { type: "object" }, clearFog: { type: "boolean" } } } },
 	{ name: "gs_disconnect", description: "Leave the GS session.", inputSchema: { type: "object", properties: {} } },
 ];
+
+// Same statements as site-source/sceneEnvironment.js environmentToolText.
+// Kept here so an installed copy of this skill does not import the app.
+function environmentToolText(input) {
+	const args = input && typeof input === "object" ? input : {};
+	const lines = [];
+	if (typeof args.color === "string" && args.color.trim()) {
+		lines.push(`GS.environment.setColor(${JSON.stringify(args.color.trim())});`);
+	}
+	if (args.clearHdri === true) lines.push("GS.environment.clearHDRI();");
+	else if (typeof args.hdri === "string" && args.hdri.trim()) {
+		const opts = {};
+		if (args.intensity != null && args.intensity !== "") opts.intensity = Number(args.intensity);
+		if (args.rotation != null && args.rotation !== "") opts.rotation = Number(args.rotation);
+		if (typeof args.background === "boolean") opts.background = args.background;
+		lines.push(`await GS.environment.setHDRI(${JSON.stringify(args.hdri.trim())}, ${JSON.stringify(opts)});`);
+	}
+	if (args.clearFog === true) lines.push("GS.environment.setFog(null);");
+	else if (args.fog && typeof args.fog === "object") {
+		lines.push(`GS.environment.setFog(${JSON.stringify(args.fog)});`);
+	}
+	const lights = {};
+	if (args.ambient != null && args.ambient !== "") lights.ambient = Number(args.ambient);
+	if (args.sun != null && args.sun !== "") lights.sun = Number(args.sun);
+	if (args.exposure != null && args.exposure !== "") lights.exposure = Number(args.exposure);
+	if (Object.keys(lights).length) lines.push(`GS.environment.setLights(${JSON.stringify(lights)});`);
+	if (!lines.length) return "";
+	return "```vr-exec\n" + lines.join("\n") + "\n```";
+}
 
 async function callTool(name, args = {}) {
 	if (name === "gs_pair") return cmdPair({ code: args.pairingCode, base: args.baseUrl, name: args.agentName || "External agent", _: [] });
@@ -354,6 +384,11 @@ async function callTool(name, args = {}) {
 		if (args.model) opts.model = String(args.model).slice(0, 64);
 		const code = `await GS.chatbots.create(${JSON.stringify(opts)});`;
 		return cmdSend({ text: "```vr-exec\n" + code + "\n```", _: ["reply"] }, "assistant");
+	}
+	if (name === "gs_environment") {
+		const text = environmentToolText(args);
+		if (!text) throw new Error("Pass color, hdri, clearHdri, fog, clearFog, ambient, sun, or exposure.");
+		return cmdSend({ text, _: ["reply"] }, "assistant");
 	}
 	if (name === "gs_disconnect") return cmdDisconnect();
 	throw new Error(`Unknown tool ${name}`);
@@ -505,4 +540,4 @@ function isDirectRun() {
 
 if (isDirectRun()) main().catch((err) => fail(err.message));
 
-export { TOOLS };
+export { TOOLS, environmentToolText };

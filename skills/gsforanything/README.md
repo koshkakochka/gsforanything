@@ -61,4 +61,4 @@ A 2.5D scene uses `gs['2.5d']` (raised boxes, buttons, panels, text, tokens). Th
 ## Use
 In GS, open the connect-agent option to get a pairing code, then tell your agent: "Pair with GS using code ABCD-EFGH". For the dev site, add `--base https://dev.gsforanything.com` or set `GS_BASE_URL`.
 
-Tools: gs_pair, gs_status, gs_transcript, gs_scene, gs_wait, gs_reply, gs_send, gs_mirror, gs_prompts, gs_generate_model, gs_model_status, gs_disconnect.
+Tools: gs_pair, gs_status, gs_transcript, gs_scene, gs_environment, gs_wait, gs_reply, gs_send, gs_mirror, gs_prompts, gs_generate_model, gs_model_status, gs_disconnect.
