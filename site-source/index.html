@@ -1764,9 +1764,12 @@
 			min-height: 36px;
 			max-height: 36px;
 			padding: 0 10px;
-			font-size: 12px;
+			font-size: clamp(11px, 2.8cqi, 13px);
 			line-height: 36px;
 			text-align: center;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 
 		#dchat-community {
@@ -2720,9 +2723,13 @@
 			gap: 6px;
 		}
 		.dchat-community-scene-actions-row .dchat-btn {
-			flex: 1 1 auto;
+			flex: 1 1 5.5rem;
 			text-align: center;
 			min-width: 0;
+			max-width: 100%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 		.dchat-community-scene-actions-row .dchat-community-update-btn {
 			flex: 1 1 100%;
@@ -2750,9 +2757,16 @@
 			box-shadow: none;
 		}
 		.gs-comm-stage {
-			min-height: 180px;
+			position: relative;
+			width: min(100%, calc(min(52cqb, 46dvh, 420px) * 16 / 9));
+			max-width: 100%;
+			aspect-ratio: 16 / 9;
+			max-height: min(52cqb, 46dvh, 420px);
+			min-height: 0;
+			margin-inline: auto;
 			background: #101218;
 			cursor: pointer;
+			border-radius: clamp(8px, 1.6cqi, 14px);
 		}
 		.gs-comm-badge {
 			position: absolute;
@@ -2772,32 +2786,41 @@
 			display: flex;
 			align-items: center;
 			justify-content: space-between;
-			gap: 8px;
-			padding: 10px 12px;
+			gap: clamp(6px, 1.4cqi, 12px);
+			padding: clamp(6px, 1.2cqi, 12px);
 			background: #222433;
+			border-radius: clamp(8px, 1.4cqi, 12px);
+			max-width: 100%;
 		}
 		.gs-comm-nav-btn {
-			min-width: 72px;
+			flex: 0 1 auto;
+			min-width: clamp(4.2rem, 16cqi, 6rem);
 			min-height: 44px;
 		}
 		.gs-comm-indicator {
-			font: 700 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			flex: 1 1 auto;
+			min-width: 0;
+			text-align: center;
+			font: 700 clamp(0.85rem, 2.6cqi, 1.05rem)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 			color: #f4f4f8;
+			white-space: nowrap;
 		}
 		.gs-comm-body { background: #1a1c28; }
 		#dchat-community-list .gs-comm-title,
 		#dchat-community-genres-list .gs-comm-title {
 			margin: 0;
-			font-size: 22px;
+			font-size: clamp(1.05rem, 4.2cqi, 1.75rem);
 			line-height: 1.25;
 			color: #f7f7fb;
 			display: block;
 			-webkit-line-clamp: unset;
 			white-space: normal;
+			overflow-wrap: anywhere;
+			max-width: 100%;
 		}
 		.gs-comm-author {
 			margin: 0;
-			font-size: 13px;
+			font-size: clamp(0.8rem, 2.2cqi, 0.95rem);
 			color: #c8cad8;
 		}
 		#dchat-community-list .gs-comm-pager .dchat-community-desc,
@@ -2812,18 +2835,20 @@
 			border-color: #3a3d52;
 		}
 		.gs-comm-play {
-			flex: 1 1 100%;
+			flex: 1 1 8rem;
 			min-height: 44px;
-			font-size: 15px;
+			font-size: clamp(0.9rem, 2.2cqi, 1.05rem);
 		}
 		.gs-comm-comments {
 			display: flex;
 			flex-direction: column;
-			gap: 8px;
-			margin-top: 4px;
-			padding-top: 10px;
+			gap: clamp(6px, 1.2cqi, 12px);
+			margin-top: clamp(2px, 0.6cqi, 8px);
+			padding-top: clamp(8px, 1.4cqi, 14px);
 			border-top: 1px solid #3a3d52;
 			background: #1a1c28;
+			min-width: 0;
+			max-width: 100%;
 		}
 		.gs-comm-comments-title {
 			margin: 0;
@@ -2885,13 +2910,20 @@
 		.gs-comm-comment-submit { min-height: 44px; align-self: flex-start; }
 		.gs-comm-hp {
 			position: absolute;
-			left: -10000px;
 			width: 1px;
 			height: 1px;
+			padding: 0;
+			margin: -1px;
 			overflow: hidden;
+			clip: rect(0, 0, 0, 0);
+			clip-path: inset(50%);
+			white-space: nowrap;
+			border: 0;
 		}
 		#dchat-community-list > .gs-comm-slide,
 		#dchat-community-genres-list > .gs-comm-slide {
+			width: 100%;
+			max-width: 100%;
 			height: auto;
 			min-height: 100%;
 			max-height: none;
@@ -2915,28 +2947,86 @@
 		.gs-comm-slide-inner {
 			height: auto;
 			min-height: 100%;
+			width: 100%;
+			max-width: 100%;
 			display: flex;
 			flex-direction: column;
+			align-items: stretch;
 			box-sizing: border-box;
-			padding: 8px;
-			gap: 8px;
+			padding: clamp(8px, 2cqi, 20px);
+			gap: clamp(8px, 1.6cqi, 16px);
 			overflow: visible;
 		}
 		.gs-comm-slide .gs-comm-stage {
 			flex: 0 0 auto;
-			aspect-ratio: 16 / 9;
-			min-height: 0;
-			max-height: none;
-			width: 100%;
+			align-self: center;
 		}
 		.gs-comm-main {
-			flex: 0 0 auto;
+			flex: 1 1 auto;
 			min-height: 0;
 			min-width: 0;
+			max-width: 100%;
 			display: flex;
 			flex-direction: column;
-			gap: 8px;
+			gap: clamp(8px, 1.4cqi, 14px);
 			overflow: visible;
+		}
+		.gs-comm-genre-wrap,
+		.dchat-community-desc-wrap,
+		.gs-comm-actions,
+		.gs-comm-comment-form,
+		.gs-comm-comment-form input,
+		.gs-comm-comment-form textarea {
+			min-width: 0;
+			max-width: 100%;
+		}
+		@container gscomm (max-width: 420px) {
+			.gs-comm-nav-btn { min-width: 3.4rem; padding-inline: 8px; }
+		}
+		@container gscomm (max-width: 520px) {
+			.gs-comm-play { flex-basis: 100%; }
+		}
+		@container gscomm (min-width: 640px) {
+			.gs-comm-slide-inner {
+				display: grid;
+				grid-template-columns: auto minmax(0, 1fr);
+				align-items: start;
+			}
+			.gs-comm-slide .gs-comm-stage {
+				grid-column: 1;
+				grid-row: 1 / span 2;
+				align-self: start;
+				width: min(46cqw, calc(min(88cqb, 68dvh, 520px) * 16 / 9));
+				max-width: 100%;
+				max-height: min(88cqb, 68dvh, 520px);
+				margin-inline: 0;
+			}
+			.gs-comm-main { grid-column: 2; grid-row: 1; }
+			.gs-comm-actions { grid-column: 2; grid-row: 2; }
+		}
+		@container gscomm (min-width: 1100px) {
+			.gs-comm-slide-inner {
+				max-width: 1280px;
+				margin-inline: auto;
+			}
+		}
+		@container gscomm (max-height: 480px) and (min-width: 560px) {
+			.gs-comm-slide-inner {
+				display: grid;
+				grid-template-columns: auto minmax(0, 1fr);
+				align-items: start;
+			}
+			.gs-comm-slide .gs-comm-stage {
+				grid-column: 1;
+				grid-row: 1 / span 2;
+				align-self: start;
+				width: min(44cqw, calc(min(86cqb, 240px) * 16 / 9));
+				max-width: 100%;
+				max-height: min(86cqb, 240px);
+				margin-inline: 0;
+			}
+			.gs-comm-main { grid-column: 2; grid-row: 1; }
+			.gs-comm-actions { grid-column: 2; grid-row: 2; }
 		}
 		.gs-comm-nav, .gs-comm-actions, .gs-comm-play, .gs-comm-comments-open {
 			flex-shrink: 0;
@@ -2993,14 +3083,6 @@
 			flex-direction: column;
 			overflow: hidden;
 		}
-		@container gscomm (min-width: 720px) {
-			.gs-comm-slide-inner { flex-direction: row; align-items: stretch; }
-			.gs-comm-slide .gs-comm-stage {
-				flex: 0 0 46%;
-				width: 46%;
-				align-self: flex-start;
-			}
-		}
 		@media (max-height: 520px) {
 			.dchat-community-loadhint { display: none; }
 			#dchat-community { padding: 8px; gap: 6px; }
@@ -3009,8 +3091,6 @@
 			#dchat-community-subtabs { padding-bottom: 4px; }
 		}
 		@media (max-width: 700px) {
-			#dchat-community-list .gs-comm-title,
-			#dchat-community-genres-list .gs-comm-title { font-size: 18px; }
 			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comment-submit { min-height: 44px; }
 		}
 
@@ -3026,7 +3106,11 @@
 			padding: 0 0 10px;
 		}
 		.dchat-subtab {
-			flex: 1;
+			flex: 1 1 0;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 			border: 1px solid #6d7088;
 			background: #3a3c4e;
 			color: #ffffff;
