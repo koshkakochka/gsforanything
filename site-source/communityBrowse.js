@@ -546,8 +546,6 @@ function buildSlide(cs, index, hooks) {
 	comments.className = 'gs-comm-comments gs-comm-comments-inline';
 	comments.setAttribute('aria-label', 'Comments');
 
-	main.append(nav, nameRow, by, descWrap, genreWrap, comments);
-
 	const actions = document.createElement('div');
 	actions.className = 'dchat-scene-actions dchat-community-scene-actions-row gs-comm-actions';
 	const play = document.createElement('button');
@@ -574,8 +572,9 @@ function buildSlide(cs, index, hooks) {
 	opener.addEventListener('click', () => openSheet(cs, hooks));
 	actions.append(play, share, rename, opener);
 	hooks.fillActions(actions, cs);
+	main.append(nav, nameRow, by, descWrap, genreWrap, actions, comments);
 
-	inner.append(stage, main, actions);
+	inner.append(stage, main);
 	slide.appendChild(inner);
 	return slide;
 }
