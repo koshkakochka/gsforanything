@@ -172,5 +172,10 @@ const spam = await fetchWorker(`/api/community/${cube.id}/comments`, {
 }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
 ok('repeated-character spam is rejected', spam.status === 400, JSON.stringify(spam));
 
+const page1 = await fetchWorker('/api/community-scenes?offset=0&limit=1').then((r) => r.json());
+ok('list limit returns one scene and a total', page1.scenes.length === 1 && page1.total >= 2 && page1.nextOffset === 1, JSON.stringify({ n: page1.scenes.length, total: page1.total, next: page1.nextOffset }));
+const page2 = await fetchWorker('/api/community-scenes?offset=1&limit=1').then((r) => r.json());
+ok('list offset returns the next scene', page2.scenes.length === 1 && page2.scenes[0].id !== page1.scenes[0].id, page2.scenes[0] && page2.scenes[0].id);
+
 console.log(`\n${n - fails} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

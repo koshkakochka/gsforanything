@@ -71,6 +71,21 @@ export function effectiveSceneMode(record) {
 	return '3d';
 }
 
+/** Optional `limit`/`offset` on the community list. No limit returns every scene. */
+export function pageCommunityList(scenes, query) {
+	const list = Array.isArray(scenes) ? scenes : [];
+	const q = query || {};
+	if (q.limit == null || q.limit === '') return { scenes: list };
+	const total = list.length;
+	const offset = Math.max(0, Number.parseInt(q.offset, 10) || 0);
+	let limit = Number.parseInt(q.limit, 10);
+	if (!Number.isFinite(limit) || limit < 1) limit = 8;
+	limit = Math.min(24, limit);
+	const slice = list.slice(offset, offset + limit);
+	const next = offset + slice.length < total ? offset + slice.length : null;
+	return { scenes: slice, total, offset, nextOffset: next };
+}
+
 export function listIdentityFields(item) {
 	const out = {};
 	const mode = storedSceneMode(item);

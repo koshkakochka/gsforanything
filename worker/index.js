@@ -6,7 +6,7 @@ import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previou
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
-import { commentsKey, effectiveSceneMode, handleCommunityExtras, listIdentityFields, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from "../site-source/communityComments.js";
+import { commentsKey, effectiveSceneMode, handleCommunityExtras, listIdentityFields, pageCommunityList, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from "../site-source/communityComments.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
 import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { createAgentHub } from "../site-source/agentHub.js";
@@ -1037,7 +1037,9 @@ async function handleApi(request, env) {
       version: uploadVersionOf(s),
       ...sceneUrls(request, s.id),
     }));
-    return json({ scenes });
+    const query = {};
+    url.searchParams.forEach((value, key) => { query[key] = value; });
+    return json(pageCommunityList(scenes, query));
   }
 
   if (sceneIdMatch && method === "GET") {

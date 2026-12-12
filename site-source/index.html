@@ -1770,7 +1770,9 @@
 		}
 
 		#dchat-community {
-			overflow-y: auto;
+			overflow: hidden;
+			position: relative;
+			min-height: 0;
 		}
 		.dchat-community-loadhint {
 			margin: 6px 2px 0;
@@ -1786,22 +1788,27 @@
 		}
 		#dchat-community-list, #dchat-community-genres-list {
 			flex: 1 1 auto;
-			min-height: 120px;
-			overflow-y: auto;
-			display: flex;
-			flex-direction: column;
-			gap: 14px;
-			align-content: start;
-			align-items: stretch;
+			min-height: 0;
 			margin-top: 10px;
+		}
+		#dchat-community-list.gs-comm-scroller,
+		#dchat-community-genres-list.gs-comm-scroller {
+			overflow-x: hidden;
+			overflow-y: auto;
+			scroll-snap-type: y mandatory;
+			scroll-behavior: smooth;
+			overscroll-behavior: contain;
+			container-type: size;
+			container-name: gscomm;
+			display: block;
 		}
 		#dchat-community-list::-webkit-scrollbar, #dchat-community-genres-list::-webkit-scrollbar { width: 8px; }
 		#dchat-community-list::-webkit-scrollbar-thumb, #dchat-community-genres-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 4px; }
 		#dchat-community-list > .dchat-scene-empty, #dchat-community-genres-list > .dchat-scene-empty {
 			grid-column: 1 / -1;
 		}
-		@media (max-width: 600px) {
-			#dchat-community-list, #dchat-community-genres-list { gap: 10px; }
+		.dchat-community-section.active {
+			overflow: hidden;
 		}
 
 		#dchat-current-scene {
@@ -2884,12 +2891,169 @@
 			height: 1px;
 			overflow: hidden;
 		}
-		@media (max-width: 600px) {
-			#dchat-community-list .gs-comm-title,
-			#dchat-community-genres-list .gs-comm-title { font-size: 20px; }
-			.gs-comm-stage { min-height: 160px; }
-			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comment-submit { min-height: 44px; }
+		#dchat-community-list > .gs-comm-slide,
+		#dchat-community-genres-list > .gs-comm-slide {
+			height: 100%;
+			min-height: 100%;
+			max-height: 100%;
+			flex: 0 0 100%;
+			box-sizing: border-box;
+			overflow: hidden;
+			scroll-snap-align: start;
+			scroll-snap-stop: always;
+			background: #1a1c28;
+			margin: 0;
+			padding: 0;
 		}
+		#dchat-community-list > .gs-comm-slide.dchat-community-scene:hover,
+		#dchat-community-genres-list > .gs-comm-slide.dchat-community-scene:hover,
+		#dchat-community-list > .gs-comm-slide.dchat-community-scene:focus-within,
+		#dchat-community-genres-list > .gs-comm-slide.dchat-community-scene:focus-within,
+		#dchat-community-list > .gs-comm-slide.dchat-community-scene.active,
+		#dchat-community-genres-list > .gs-comm-slide.dchat-community-scene.active {
+			transform: none;
+			background: #1a1c28;
+		}
+		.gs-comm-slide-inner {
+			flex: 1 1 auto;
+			height: auto;
+			min-height: 0;
+			display: flex;
+			flex-direction: column;
+			box-sizing: border-box;
+			padding: 8px;
+			gap: 8px;
+		}
+		.gs-comm-slide .gs-comm-stage {
+			flex: 1 1 42%;
+			flex-shrink: 1;
+			aspect-ratio: auto;
+			min-height: 96px;
+			max-height: 46%;
+			width: 100%;
+		}
+		.gs-comm-main {
+			flex: 1 1 auto;
+			min-height: 0;
+			min-width: 0;
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			overflow-x: hidden;
+			overflow-y: auto;
+			overscroll-behavior: contain;
+			touch-action: pan-y;
+		}
+		.gs-comm-nav, .gs-comm-actions, .gs-comm-play, .gs-comm-comments-open {
+			flex-shrink: 0;
+		}
+		.gs-comm-comments-inline {
+			flex: 1 1 auto;
+			min-height: 0;
+			display: flex;
+			flex-direction: column;
+			overflow: hidden;
+		}
+		.gs-comm-comments-list {
+			overflow-x: hidden;
+			overflow-y: auto;
+			overscroll-behavior: contain;
+			touch-action: pan-y;
+			min-height: 0;
+			max-height: 100%;
+		}
+		.gs-comm-comments-open { display: none; align-self: flex-start; min-height: 44px; }
+		.gs-comm-sheet {
+			position: absolute;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			z-index: 6;
+			max-height: min(78%, 640px);
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			box-sizing: border-box;
+			padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+			background: #1a1c28;
+			border-top: 1px solid #3a3d52;
+			color: #f4f4f8;
+		}
+		.gs-comm-sheet-bar {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 8px;
+			flex-shrink: 0;
+		}
+		.gs-comm-sheet-bar strong {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.gs-comm-sheet-body {
+			flex: 1 1 auto;
+			min-height: 0;
+			display: flex;
+			flex-direction: column;
+			overflow: hidden;
+		}
+		.gs-comm-sheet .gs-comm-comments-list { max-height: 38vh; }
+		@container gscomm (min-width: 640px) {
+			.gs-comm-slide-inner { flex-direction: row; align-items: stretch; }
+			.gs-comm-slide .gs-comm-stage {
+				flex: 1 1 52%;
+				width: auto;
+				max-height: none;
+				height: auto;
+				min-height: 0;
+			}
+		}
+		@container gscomm (max-height: 520px) {
+			.gs-comm-slide .gs-comm-stage { flex-basis: 30%; max-height: 34%; min-height: 0; }
+			.gs-comm-comments-inline { display: none; }
+			.gs-comm-comments-open { display: inline-flex; }
+			.gs-comm-slide-inner { padding: 6px; gap: 4px; }
+		}
+		@container gscomm (max-height: 260px) {
+			.gs-comm-author, .dchat-scene-dates, .dchat-community-desc-wrap, .dchat-community-genre-wrap { display: none; }
+			.gs-comm-slide .gs-comm-stage { flex: 0 1 22%; max-height: 28%; min-height: 0; }
+			.gs-comm-slide-inner { padding: 4px; gap: 4px; }
+			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comments-open, .gs-comm-actions .dchat-btn {
+				min-height: 32px;
+				height: 32px;
+				max-height: 32px;
+				padding: 0 8px;
+				line-height: 30px;
+			}
+		}
+		@media (max-height: 520px) {
+			.dchat-community-loadhint { display: none; }
+			#dchat-community { padding: 8px; gap: 6px; }
+			#dchat-community-buttons { max-height: 40px; }
+			#dchat-community-buttons .dchat-btn { height: 32px; min-height: 32px; max-height: 32px; line-height: 32px; }
+			#dchat-community-subtabs { padding-bottom: 4px; }
+		}
+		@media (max-width: 700px) {
+			#dchat-community-list .gs-comm-title,
+			#dchat-community-genres-list .gs-comm-title { font-size: 18px; }
+			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comment-submit, .gs-comm-comments-open { min-height: 44px; }
+			.gs-comm-comments-inline { display: none; }
+			.gs-comm-comments-open { display: inline-flex; }
+		}
+		@container gscomm (max-height: 260px) {
+			.gs-comm-nav .gs-comm-nav-btn,
+			.gs-comm-actions .gs-comm-play,
+			.gs-comm-actions .gs-comm-comments-open,
+			.gs-comm-actions .dchat-btn {
+				min-height: 32px;
+				height: 32px;
+				max-height: 32px;
+			}
+		}
+		html.gs-phone .gs-comm-comments-inline { display: none; }
+		html.gs-phone .gs-comm-comments-open { display: inline-flex; }
 
 		/* Nested sub-tabs (Chat Scene|Theme, Community Scenes|Themes|Genres) */
 		#dchat-chat-subtabs,

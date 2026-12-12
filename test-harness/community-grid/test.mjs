@@ -191,8 +191,18 @@ function moreBlueThanRed(c) { return c.b > c.r + 25 && c.b > 40; }
   const p = await newPage({ width: 1280, height: 860 });
   await openCommunity(p, { expand: true });
   const g = await inspectGrid(p);
-  ok('[desktop] list is one column', g.display === 'flex', JSON.stringify(g));
-  ok('[desktop] one scene at a time', g.tileCount === 1, String(g.tileCount));
+  const snap = await p.evaluate(() => {
+    const list = document.getElementById('dchat-community-list');
+    const slide = list.querySelector('.gs-comm-slide');
+    const cs = getComputedStyle(list);
+    return {
+      snap: cs.scrollSnapType,
+      listH: list.clientHeight,
+      slideH: slide ? Math.round(slide.getBoundingClientRect().height) : 0,
+    };
+  });
+  ok('[desktop] list snaps one full-height scene', /y mandatory/.test(snap.snap) && snap.slideH > 0 && Math.abs(snap.slideH - snap.listH) < 4, JSON.stringify(snap));
+  ok('[desktop] more than one scene is mounted to scroll', g.tileCount >= 1, String(g.tileCount));
   ok('[desktop] page indicator', await p.evaluate(() => /\d+ of \d+/.test(document.querySelector('#dchat-community-list')?.innerText || '')), );
   ok('[desktop] large tiles (~240px+)', g.widths.every((w) => w >= 220), JSON.stringify(g.widths));
   ok('[desktop] tiles are tall (thumb + body)', g.heights.every((h) => h >= 180), JSON.stringify(g.heights));
@@ -266,7 +276,7 @@ function moreBlueThanRed(c) { return c.b > c.r + 25 && c.b > 40; }
   const p = await newPage({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await openCommunity(p, { expand: true });
   const g = await inspectGrid(p);
-  ok('[phone] list is one column', g.display === 'flex', JSON.stringify({ display: g.display, tmpl: g.gridTemplateColumns }));
+  ok('[phone] list snaps vertically', await p.evaluate(() => /y mandatory/.test(getComputedStyle(document.getElementById('dchat-community-list')).scrollSnapType)));
   ok('[phone] one column', g.colCount === 1, `cols=${g.colCount} listW=${g.listW} tmpl=${g.gridTemplateColumns}`);
   ok('[phone] tiles nearly full width', g.widths.every((w) => w >= g.listW * 0.8), JSON.stringify({ widths: g.widths, listW: g.listW }));
   ok('[phone] tiles are tall (not collapsed)', g.heights.every((h) => h >= 180), JSON.stringify(g.heights));

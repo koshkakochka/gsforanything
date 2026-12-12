@@ -16,7 +16,7 @@ import { historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPrev
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
 import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
-import { effectiveSceneMode, handleCommunityExtras, listIdentityFields, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from './communityComments.js';
+import { effectiveSceneMode, handleCommunityExtras, listIdentityFields, pageCommunityList, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from './communityComments.js';
 import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
@@ -1612,7 +1612,7 @@ app.get('/api/community-scenes', async (req, res) => {
 				...urls(s.id)
 			};
 		});
-		res.json({ scenes });
+		res.json(pageCommunityList(scenes, req.query));
 	} catch (error) {
 		console.error('Community list error:', error);
 		res.status(500).json({ error: error.message });

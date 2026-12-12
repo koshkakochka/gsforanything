@@ -975,6 +975,9 @@ let sceneEpoch = 0;
 let sceneFileExtension = 'vrscene';
 let scenePanelSubTab = 'scenes'; // 'scenes' | 'code' | 'community' - see SCENE_PANEL_SUB_TABS
 let communityScenesCache = []; // last-fetched list
+let communityListTotal = 0;
+let communityListLoading = null;
+const COMMUNITY_PAGE_SIZE = 8;
 let communityThemesCache = [];
 let communitySection = 'scenes'; // Community tab: 'scenes' | 'genres' | 'themes'
 let communityGenreFilter = { mode: 'all' };
@@ -4631,14 +4634,33 @@ async function setCommunitySceneAllowExport(cs, allowExport) {
 	}
 }
 
+function applyCommunityPage(data, replace) {
+	const batch = Array.isArray(data.scenes) ? data.scenes : [];
+	if (replace) {
+		communityScenesCache = batch.slice();
+		if (dchatCommunityList) dchatCommunityList._gsIds = null;
+		const genres = document.getElementById('dchat-community-genres-list');
+		if (genres) genres._gsIds = null;
+	} else {
+		const seen = new Set(communityScenesCache.map((s) => s && s.id));
+		for (const scene of batch) {
+			if (scene && !seen.has(scene.id)) communityScenesCache.push(scene);
+		}
+	}
+	communityListTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : communityScenesCache.length;
+	renderCommunitySceneList(communityScenesCache);
+}
+
 function refreshCommunityScenes() {
 	if (!dchatCommunityList) return;
 	dchatCommunityList.innerHTML = '<div class="dchat-scene-empty">Loading...</div>';
-	fetch('/api/community-scenes')
+	communityListLoading = null;
+	fetch(`/api/community-scenes?offset=0&limit=${COMMUNITY_PAGE_SIZE}`)
 		.then(res => res.json().then(data => ({ ok: res.ok, data })))
 		.then(({ ok, data }) => {
 			if (!ok || data.error) throw new Error(data.error || 'Failed to list community scenes');
-			renderCommunitySceneList(data.scenes || []);
+			applyCommunityPage(data, true);
+			if (communitySection === 'genres') loadMoreCommunityScenes();
 		})
 		.catch(err => {
 			dchatCommunityList.innerHTML = '';
@@ -4647,6 +4669,29 @@ function refreshCommunityScenes() {
 			empty.textContent = err.message;
 			dchatCommunityList.appendChild(empty);
 		});
+}
+
+function loadMoreCommunityScenes() {
+	if (communityListTotal > 0 && communityScenesCache.length >= communityListTotal) return Promise.resolve(false);
+	if (communityListLoading) return communityListLoading;
+	const offset = communityScenesCache.length;
+	let job;
+	job = fetch(`/api/community-scenes?offset=${offset}&limit=${COMMUNITY_PAGE_SIZE}`)
+		.then(res => res.json().then(data => ({ ok: res.ok, data })))
+		.then(({ ok, data }) => {
+			if (!ok || data.error) return false;
+			const before = communityScenesCache.length;
+			applyCommunityPage(data, false);
+			if (communitySection === 'genres' && communityScenesCache.length < communityListTotal) {
+				communityListLoading = null;
+				return loadMoreCommunityScenes();
+			}
+			return communityScenesCache.length > before;
+		})
+		.catch(() => false)
+		.finally(() => { if (communityListLoading === job) communityListLoading = null; });
+	communityListLoading = job;
+	return job;
 }
 
 
@@ -5032,6 +5077,10 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		fillActions: fillCommunityOwnerActions,
 		ownerHeaders,
 		liveThumb: liveCommunityThumb,
+		totalCount: container && container.id === 'dchat-community-genres-list'
+			? scenes.length
+			: (communityListTotal || scenes.length),
+		onNearEnd: () => { loadMoreCommunityScenes(); },
 	});
 }
 
