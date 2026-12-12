@@ -141,47 +141,79 @@ function installKeys() {
 	}, true);
 }
 
-function innerScrollBox(target) {
-	if (!target || !target.closest) return null;
-	return target.closest('.gs-comm-comments-list, .gs-comm-sheet, .gs-comm-main, textarea, .dchat-community-desc');
+function slideOffset(container, slide) {
+	return slide.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
 }
 
-function boxCanScroll(box, delta) {
-	if (!box) return false;
-	if (box.classList.contains('gs-comm-sheet')) {
-		const list = box.querySelector('.gs-comm-comments-list');
-		return boxCanScroll(list, delta);
+function slideFits(container, slide) {
+	return !!slide && slide.offsetHeight <= container.clientHeight + 4;
+}
+
+function indexAtScroll(container) {
+	const slides = [...container.querySelectorAll('.gs-comm-slide')];
+	const y = container.scrollTop + 24;
+	let index = 0;
+	for (let n = 0; n < slides.length; n++) {
+		if (slideOffset(container, slides[n]) <= y) index = n;
 	}
-	if (box.scrollHeight <= box.clientHeight + 2) return false;
-	if (delta > 0) return box.scrollTop + box.clientHeight < box.scrollHeight - 1;
-	if (delta < 0) return box.scrollTop > 0;
-	return false;
+	return index;
+}
+
+function jumpScene(container, delta) {
+	if (container._gsLock) return;
+	container._gsLock = true;
+	go(container, delta);
+	window.setTimeout(() => { container._gsLock = false; }, WHEEL_LOCK_MS);
+}
+
+function bindTouch(container) {
+	let startY = 0;
+	let startTop = 0;
+	let tracking = false;
+	let fitted = false;
+	container.addEventListener('pointerdown', (e) => {
+		if (e.pointerType === 'mouse') return;
+		const slides = [...container.querySelectorAll('.gs-comm-slide')];
+		const slide = slides[indexAtScroll(container)];
+		tracking = !!slide;
+		fitted = slideFits(container, slide);
+		startY = e.clientY;
+		startTop = container.scrollTop;
+	}, { passive: true });
+	const end = (e) => {
+		if (!tracking) return;
+		tracking = false;
+		const dy = startY - e.clientY;
+		if (!fitted || Math.abs(dy) < 40) return;
+		if (Math.abs(container.scrollTop - startTop) > container.clientHeight * 0.5) return;
+		jumpScene(container, dy > 0 ? 1 : -1);
+	};
+	container.addEventListener('pointerup', end);
+	container.addEventListener('pointercancel', () => { tracking = false; });
 }
 
 function bindWheel(container) {
 	container.addEventListener('wheel', (e) => {
-		if (!container.querySelector('.gs-comm-slide')) return;
-		const box = innerScrollBox(e.target);
-		if (box && (container.contains(box) || box.classList.contains('gs-comm-sheet'))) {
-			if (box.classList.contains('gs-comm-main') && !boxCanScroll(box, e.deltaY) && !e.target.closest('.gs-comm-comments-list, textarea, .dchat-community-desc')) {
-				// The details column fits. A wheel here still changes scenes.
-			} else if (box.classList.contains('gs-comm-comments-list') || box.classList.contains('gs-comm-sheet') || e.target.closest('textarea, .dchat-community-desc')) {
-				e.preventDefault();
-				const sc = box.classList.contains('gs-comm-comments-list') ? box : box.querySelector('.gs-comm-comments-list') || box;
-				if (sc && sc.scrollHeight > sc.clientHeight + 2) sc.scrollTop += e.deltaY;
-				return;
-			} else if (box.classList.contains('gs-comm-main') && boxCanScroll(box, e.deltaY)) {
-				e.preventDefault();
-				box.scrollTop += e.deltaY;
-				return;
-			}
-		}
+		if (!e.deltaY || !container.querySelector('.gs-comm-slide')) return;
 		e.preventDefault();
-		if (container._gsLock) return;
-		if (!e.deltaY) return;
-		container._gsLock = true;
-		go(container, e.deltaY > 0 ? 1 : -1);
-		window.setTimeout(() => { container._gsLock = false; }, WHEEL_LOCK_MS);
+		const slides = [...container.querySelectorAll('.gs-comm-slide')];
+		const index = indexAtScroll(container);
+		const slide = slides[index];
+		if (!slide) return;
+		if (slideFits(container, slide)) {
+			jumpScene(container, e.deltaY > 0 ? 1 : -1);
+			return;
+		}
+		const top = slideOffset(container, slide);
+		const maxTop = Math.max(top, top + slide.offsetHeight - container.clientHeight);
+		if (e.deltaY > 0) {
+			if (container.scrollTop >= maxTop - 2) jumpScene(container, 1);
+			else container.scrollTop = Math.min(maxTop, container.scrollTop + e.deltaY);
+		} else if (container.scrollTop <= top + 2) {
+			jumpScene(container, -1);
+		} else {
+			container.scrollTop = Math.max(top, container.scrollTop + e.deltaY);
+		}
 	}, { passive: false });
 }
 
@@ -552,26 +584,26 @@ function bindScroller(container) {
 	if (container._gsBound) return;
 	container._gsBound = true;
 	bindWheel(container);
-	container._gsObserver = new IntersectionObserver((entries) => {
+	bindTouch(container);
+	container.addEventListener('scroll', () => {
 		if (container._gsLock) return;
-		let best = null;
-		for (const entry of entries) {
-			if (!entry.isIntersecting) continue;
-			if (!best || entry.intersectionRatio > best.intersectionRatio) best = entry;
-		}
-		if (!best || best.intersectionRatio < 0.55) return;
-		const index = Number(best.target.dataset.index);
-		if (!Number.isFinite(index)) return;
+		const index = indexAtScroll(container);
 		if (index !== container._gsPage) syncChrome(container, index);
 		else armPreviews(container, index);
-	}, { root: container, threshold: [0.55, 0.75, 0.95] });
+	}, { passive: true });
+	container._gsObserver = new IntersectionObserver((entries) => {
+		entries.forEach((entry) => {
+			if (entry.isIntersecting) entry.target.dataset.near = '1';
+		});
+		armPreviews(container, Number(container._gsPage) || 0);
+	}, { root: container, rootMargin: '100% 0px', threshold: 0.01 });
 	if (typeof ResizeObserver === 'function') {
 		container._gsResize = new ResizeObserver(() => {
 			const i = Number(container._gsPage) || 0;
 			const slide = container.querySelectorAll('.gs-comm-slide')[i];
-			if (!slide) return;
-			const top = slide.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-			container.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
+			if (!slide || !slideFits(container, slide)) return;
+			const top = slideOffset(container, slide);
+			if (Math.abs(container.scrollTop - top) > 2) container.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
 		});
 		container._gsResize.observe(container);
 	}

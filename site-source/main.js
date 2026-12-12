@@ -4767,8 +4767,12 @@ function appendCommunityDatesEl(parent, item, { versioned = false } = {}) {
 function autosizeCommunityDesc(ta) {
 	ta.style.height = 'auto';
 	const min = 44;
-	const max = 160;
-	ta.style.height = Math.min(max, Math.max(min, ta.scrollHeight)) + 'px';
+	// Inside a community card the description grows the card. The scene list
+	// scrolls; the field itself does not.
+	const inCard = !!ta.closest('.gs-comm-slide');
+	const max = inCard ? ta.scrollHeight : 160;
+	ta.style.height = Math.max(min, Math.min(max, ta.scrollHeight)) + 'px';
+	if (inCard) ta.style.overflow = 'hidden';
 }
 
 /** Save a Community scene's description (PATCH). Same as rename: no owner key required. The key is still sent when this browser has it. */
