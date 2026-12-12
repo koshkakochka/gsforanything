@@ -47,6 +47,10 @@ export function createTripoApi({
 			model: entry.model || null,
 			prompt: entry.prompt || '',
 			cached: !!cached,
+			kind: entry.kind || 'generate',
+			rigType: entry.rigType || null,
+			animation: entry.animation || null,
+			riggable: typeof entry.riggable === 'boolean' ? entry.riggable : null,
 		};
 		object.userData = userData;
 		if (!object.name) object.name = 'tripoModel';
@@ -58,6 +62,11 @@ export function createTripoApi({
 		const source = entry.object;
 		if (!source) throw new Error('The model did not load.');
 		const object = typeof source.clone === 'function' ? source.clone(true) : source;
+		if (Array.isArray(source.animations)) {
+			object.animations = source.animations.map((clip) => (typeof clip.clone === 'function' ? clip.clone() : clip));
+		}
+		const clipName = opts.clipName || entry.clipName;
+		if (clipName && object.animations?.length === 1 && object.animations[0]) object.animations[0].name = clipName;
 		if (opts.name) object.name = String(opts.name).slice(0, 64);
 		return decorate(object, entry, cached);
 	}
@@ -82,8 +91,9 @@ export function createTripoApi({
 			current = body;
 			note(opts, Number(current.progress) || 0, current.status || 'running', current.cached);
 		}
-		if (current.status !== 'success' || !current.glbUrl) throw new Error(current.error || 'Tripo generation failed.');
-		return current;
+		if (current.status === 'failed' || current.status === 'cancelled') throw new Error(current.error || 'Tripo generation failed.');
+		if (current.status === 'success' && (current.glbUrl || current.noFile || typeof current.riggable === 'boolean')) return current;
+		if (current.status === 'success') throw new Error(current.error || 'Tripo did not return a model.');
 	}
 
 	async function run(kind, input, opts = {}) {
@@ -143,6 +153,7 @@ export function createTripoApi({
 				taskId: task.id,
 				model: task.model || model,
 				prompt,
+				kind: 'generate',
 				object: null,
 			};
 			if (!opts.urlOnly) {
@@ -162,9 +173,144 @@ export function createTripoApi({
 		}
 	}
 
+	function taskIdOf(value) {
+		if (typeof value === 'string' && value.trim()) return value.trim();
+		const id = value?.userData?.tripo?.taskId || value?.taskId;
+		if (!id) throw new Error('Pass a model from GS.tripo, or its task id.');
+		return String(id);
+	}
+
+	function clipName(animation) {
+		const parts = String(animation || '').split(':').filter(Boolean);
+		return parts[parts.length - 1] || '';
+	}
+
+	async function postTask(body, opts) {
+		const res = await fetchImpl('/api/model-gen/tasks', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body),
+		});
+		const created = await readJson(res);
+		if (res.status === 429 || created.code === 'rate_limited') {
+			const err = new Error(created.error || 'Too many Tripo generations. Wait a few minutes and try again.');
+			err.code = 'rate_limited';
+			throw err;
+		}
+		if (!res.ok) throw new Error(created.error || 'Could not start the Tripo task.');
+		note(opts, Number(created.progress) || 0, created.status || 'queued', created.cached);
+		if (created.status === 'success' && (created.glbUrl || created.noFile || typeof created.riggable === 'boolean')) return created;
+		return poll(created, opts);
+	}
+
+	async function followOn(kind, source, fields, opts) {
+		if (!isEnabled()) {
+			const err = new Error('Tripo AI is off. Turn it on in the Dependencies tab.');
+			err.code = 'disabled';
+			throw err;
+		}
+		const sourceTaskId = taskIdOf(source);
+		const key = cacheKey(kind, JSON.stringify({ sourceTaskId, ...fields }), '');
+		const remembered = opts.cache === false ? null : memory.get(key);
+		if (remembered && (opts.urlOnly || remembered.object || remembered.noFile)) {
+			note(opts, 100, 'success', true);
+			if (remembered.noFile) return remembered.result;
+			return copyOf(remembered, { ...opts, clipName: remembered.clipName }, true);
+		}
+		if (inflight.has(key)) {
+			const pending = await inflight.get(key);
+			if (pending.noFile) return pending.result;
+			return copyOf(pending.entry, { ...opts, clipName: pending.entry.clipName }, true);
+		}
+		const job = (async () => {
+			const task = await postTask({
+				provider: 'tripo',
+				kind,
+				sourceTaskId,
+				opts: safeOpts(fields),
+			}, opts);
+			if (task.noFile || typeof task.riggable === 'boolean') {
+				const result = {
+					taskId: task.id,
+					riggable: task.riggable,
+					rigType: task.rigType || null,
+					cached: !!task.cached,
+				};
+				const entry = { noFile: true, result, taskId: task.id };
+				memory.set(key, entry);
+				return { noFile: true, result };
+			}
+			if (!task.glbUrl) throw new Error(task.error || 'Tripo did not return a model.');
+			if (typeof loadGltf !== 'function') throw new Error('No GLB loader is available.');
+			const object = await loadGltf(task.glbUrl);
+			if (!object) throw new Error('The GLB did not contain a scene.');
+			const entry = {
+				url: task.glbUrl,
+				taskId: task.id,
+				model: task.model || null,
+				prompt: '',
+				kind,
+				rigType: task.rigType || fields.rigType || null,
+				animation: fields.animation || null,
+				clipName: clipName(fields.animation),
+				object,
+			};
+			memory.set(key, entry);
+			return { entry, cached: !!task.cached };
+		})();
+		inflight.set(key, job);
+		try {
+			const done = await job;
+			if (done.noFile) return done.result;
+			return copyOf(done.entry, { ...opts, clipName: done.entry.clipName }, done.cached);
+		} finally {
+			inflight.delete(key);
+		}
+	}
+
+	async function rig(modelOrTaskId, opts = {}) {
+		let rigType = typeof opts.rigType === 'string' ? opts.rigType.trim() : '';
+		if (opts.check !== false) {
+			const check = await followOn('rig-check', modelOrTaskId, {}, opts);
+			if (check.riggable === false) throw new Error('Tripo cannot rig this model.');
+			if (!rigType && check.rigType) rigType = check.rigType;
+		}
+		return followOn('rig', modelOrTaskId, {
+			rigType,
+			spec: opts.spec,
+			rigModel: opts.rigModel,
+		}, opts);
+	}
+
+	function animate(rigged, animationName, opts = {}) {
+		const animation = typeof animationName === 'string' ? animationName : opts.animation;
+		return followOn('animate', rigged, {
+			animation,
+			rigType: opts.rigType || rigged?.userData?.tripo?.rigType,
+			inPlace: opts.inPlace,
+		}, opts);
+	}
+
+	async function withRig(model, opts) {
+		if (opts.rig !== true && !opts.animation) return model;
+		const rigOpts = { ...opts, urlOnly: false };
+		const rigged = await rig(model, rigOpts);
+		const final = opts.animation ? await animate(rigged, opts.animation, rigOpts) : rigged;
+		return opts.urlOnly ? final.userData.glbUrl : final;
+	}
+
 	return {
-		textTo3D(prompt, opts) { return run('text', prompt, opts || {}); },
-		imageTo3D(url, opts) { return run('image', url, opts || {}); },
+		textTo3D(prompt, opts = {}) {
+			const character = opts.rig === true || !!opts.animation;
+			return run('text', prompt, character ? { ...opts, urlOnly: false } : opts).then((model) => withRig(model, opts));
+		},
+		imageTo3D(url, opts = {}) {
+			const character = opts.rig === true || !!opts.animation;
+			return run('image', url, character ? { ...opts, urlOnly: false } : opts).then((model) => withRig(model, opts));
+		},
+		rig,
+		animate,
+		check(modelOrTaskId, opts) { return followOn('rig-check', modelOrTaskId, {}, opts || {}); },
 		clearCache() { memory.clear(); },
 	};
 }

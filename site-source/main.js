@@ -656,6 +656,7 @@ installTripo({
 				obj.receiveShadow = true;
 			}
 		});
+		loaded.animations = gltf.animations || [];
 		return loaded;
 	},
 });
@@ -10401,7 +10402,7 @@ function buildGsSettingsNote() {
 			lines.push('TTS dependency is off: `GS.tts.speak` still works and uses speechSynthesis when the browser has it, otherwise meSpeak. Turn TTS on to force the in-browser voice.');
 		}
 		if (GS_DEPS.isEnabled('tripo')) {
-			lines.push('Tripo AI is on: `const model = await GS.tripo.textTo3D(prompt, { onProgress })` and `await GS.tripo.imageTo3D(url)` return a loaded THREE.Group (`userData.glbUrl`). Add it with scene.add. Do not call Tripo yourself or put an API key in the scene. Repeated prompts are cached. About 4 new models every 10 minutes.');
+			lines.push('Tripo AI is on: `const model = await GS.tripo.textTo3D(prompt, { onProgress, rig, animation })` and `await GS.tripo.imageTo3D(url)` return a loaded THREE.Group (`userData.glbUrl`). `GS.tripo.rig(model)` adds a skeleton (rig-check, then auto-rig). `GS.tripo.animate(rigged, \'walk\')` retargets a preset. `rig: true` and `animation: \'walk\'` do that from textTo3D. `group.animations` are AnimationClips: `const mixer = new THREE.AnimationMixer(group); mixer.clipAction(group.animations[0]).play();` and `mixer.update(dt)` in gs.onUpdate. Add it with scene.add. Do not call Tripo yourself or put an API key in the scene. Repeated prompts are cached. About 4 new models, rigs, or animations every 10 minutes.');
 		} else {
 			lines.push('Tripo AI is off in Dependencies: do not call GS.tripo. Unique meshes use core.assets.generate3D only when the 3D asset generator toggle is on; otherwise build primitives.');
 		}

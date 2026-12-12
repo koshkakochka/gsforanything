@@ -22,6 +22,40 @@ export const TRIPO_MODELS = [
 ];
 const DEFAULT_MODEL = TRIPO_MODELS.find((m) => m.default).id;
 
+// Rigging and retarget, from the Tripo animation docs (checked 2026-12-12):
+//   POST /v3/animations/rig-check   { input }                 type animate_prerigcheck
+//   POST /v3/animations/rig         { input, model, rig_type, spec, out_format }
+//   POST /v3/animations/retarget    { input, animation, out_format, animate_in_place }
+// input for rig-check and rig is a generation task id, file token, or model URL.
+// retarget accepts only the rig task id. GS always sends the Tripo task id it
+// stored for that model, never a client-supplied URL, and always asks for GLB.
+export const RIG_TYPES = ['biped', 'quadruped', 'hexapod', 'octopod', 'avian', 'serpentine', 'aquatic', 'others'];
+export const RIG_SPECS = ['tripo', 'mixamo', 'actorcore', 'unity', 'unreal', 'vrm'];
+export const RIG_MODEL_BIPED = 'v3.0-20260909';
+export const RIG_MODEL_CREATURE = 'v2.5-20260210';
+export const BIPED_ANIMATIONS = ['idle', 'walk', 'run', 'dive', 'climb', 'jump', 'slash', 'shoot', 'hurt', 'fall', 'turn'];
+
+export function rigModelFor(rigType) {
+	return rigType && rigType !== 'biped' ? RIG_MODEL_CREATURE : RIG_MODEL_BIPED;
+}
+
+// 'walk' -> 'preset:walk' for a biped, 'preset:quadruped:walk' for a quadruped.
+// A value that already starts with 'preset:' is sent unchanged (v1's preset:biped:* list).
+export function normalizeAnimation(name, rigType = 'biped') {
+	const raw = String(name || '').trim();
+	if (!raw) throw new Error('An animation name is required.');
+	if (/^preset:/i.test(raw)) return raw;
+	const type = RIG_TYPES.includes(rigType) ? rigType : 'biped';
+	if (type === 'biped') return `preset:${raw}`;
+	if (type === 'serpentine' || type === 'aquatic') return `preset:${type}:march`;
+	return `preset:${type}:${raw}`;
+}
+
+export function clipNameFor(preset) {
+	const parts = String(preset || '').split(':').filter(Boolean);
+	return parts[parts.length - 1] || 'animation';
+}
+
 function key(env) {
 	const value = env && env.TRIPO_API_KEY;
 	return typeof value === 'string' && value.trim() ? value.trim() : '';
@@ -114,6 +148,9 @@ export const tripoProvider = {
 	models: TRIPO_MODELS,
 	configured(env) { return !!key(env); },
 	async createTask({ prompt, image, model, opts = {} }, { env, fetch }) {
+		if (opts.kind === 'rig-check' || opts.kind === 'rig' || opts.kind === 'animate') {
+			return createAnimationTask(opts, { env, fetch });
+		}
 		const chosen = (model || opts.model || DEFAULT_MODEL).trim();
 		const series = chosen.startsWith('P') ? 'p' : 'h';
 		const body = {
@@ -153,6 +190,18 @@ export const tripoProvider = {
 		let error = data.error_message || null;
 		if (status === 'failed' && data.files_expired) error = error || 'The generated files expired on Tripo.';
 		if (status === 'failed' && !error) error = data.error_code ? `Tripo error ${data.error_code}` : 'Tripo generation failed.';
+		if (typeof output.riggable === 'boolean') {
+			return {
+				status,
+				progress: Number(data.progress) || (status === 'success' ? 100 : 0),
+				glbUrl: null,
+				noFile: true,
+				riggable: output.riggable,
+				rigType: output.rig_type || null,
+				previewUrl: null,
+				error,
+			};
+		}
 		return {
 			status,
 			progress: Number(data.progress) || (status === 'success' ? 100 : 0),
@@ -162,3 +211,36 @@ export const tripoProvider = {
 		};
 	},
 };
+
+async function createAnimationTask(opts, { env, fetch }) {
+	const input = String(opts.input || '').trim();
+	if (!input) throw new Error('Tripo rigging needs the model from a previous task.');
+	if (opts.kind === 'rig-check') {
+		const data = await tripoJson(fetch, env, '/animations/rig-check', { input });
+		if (!data.task_id) throw new Error('Tripo did not return a rig-check task id.');
+		return { providerTaskId: data.task_id };
+	}
+	if (opts.kind === 'rig') {
+		const rigType = RIG_TYPES.includes(opts.rigType) ? opts.rigType : 'biped';
+		const body = {
+			input,
+			model: opts.rigModel || rigModelFor(rigType),
+			rig_type: rigType,
+			out_format: 'glb',
+		};
+		if (rigType === 'biped') body.spec = RIG_SPECS.includes(opts.spec) ? opts.spec : 'tripo';
+		const data = await tripoJson(fetch, env, '/animations/rig', body);
+		if (!data.task_id) throw new Error('Tripo did not return a rig task id.');
+		return { providerTaskId: data.task_id };
+	}
+	const animation = normalizeAnimation(opts.animation, opts.rigType);
+	const data = await tripoJson(fetch, env, '/animations/retarget', {
+		input,
+		animation,
+		out_format: 'glb',
+		export_with_geometry: true,
+		animate_in_place: opts.inPlace !== false,
+	});
+	if (!data.task_id) throw new Error('Tripo did not return an animation task id.');
+	return { providerTaskId: data.task_id };
+}

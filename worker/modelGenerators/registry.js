@@ -105,6 +105,7 @@ function publicTask(task, origin) {
 	return {
 		id: task.id,
 		provider: task.provider,
+		kind: task.kind || 'generate',
 		status: task.status,
 		progress: task.progress || 0,
 		prompt: task.prompt || '',
@@ -113,7 +114,15 @@ function publicTask(task, origin) {
 		previewUrl: task.previewUrl || null,
 		error: task.error || null,
 		cached: !!task.cached,
+		noFile: !!task.noFile,
+		riggable: typeof task.riggable === 'boolean' ? task.riggable : null,
+		rigType: task.rigType || null,
+		animation: task.animation || null,
 	};
+}
+
+function taskSucceeded(task) {
+	return task && task.status === 'success' && (task.fileReady || task.noFile);
 }
 
 async function cacheUpstreamGlb(store, task, fetchImpl) {
@@ -203,6 +212,10 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		if (!provider.configured?.(env)) {
 			return { error: `${provider.label} is not configured.`, status: 400, code: 'not_configured', provider: provider.id };
 		}
+		const kind = String(input.kind || 'generate').trim();
+		if (kind === 'rig-check' || kind === 'rig' || kind === 'animate') {
+			return createFollowOn(input, provider, kind);
+		}
 		const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
 		const image = typeof input.image === 'string' ? input.image.trim() : '';
 		if (!prompt && !image) return { error: 'A prompt or an image is required.', status: 400 };
@@ -218,7 +231,7 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		const cachedId = await store.getCache(key);
 		if (cachedId) {
 			const cached = await store.getTask(cachedId);
-			if (cached && cached.status === 'success' && cached.fileReady) {
+			if (taskSucceeded(cached)) {
 				return { task: publicTask({ ...cached, cached: true }, origin) };
 			}
 		}
@@ -276,9 +289,16 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		task.progress = Number.isFinite(remote.progress) ? Math.max(0, Math.min(100, remote.progress)) : task.progress;
 		task.error = remote.error ? scrubSecrets(remote.error, env) : null;
 		task.previewUrl = remote.previewUrl || task.previewUrl;
+		if (remote.noFile) task.noFile = true;
+		if (typeof remote.riggable === 'boolean') task.riggable = remote.riggable;
+		if (remote.rigType) task.rigType = remote.rigType;
 		if (remote.glbUrl) task.remoteGlbUrl = remote.glbUrl;
-		if (task.status === 'success') await cacheUpstreamGlb(store, task, fetchImpl);
-		if (task.status === 'success' && task.fileReady && task.cacheKey) await store.putCache(task.cacheKey, task.id);
+		if (task.status === 'success' && task.remoteGlbUrl) await cacheUpstreamGlb(store, task, fetchImpl);
+		if (task.status === 'success' && !task.fileReady && !task.noFile) {
+			task.status = 'failed';
+			task.error = task.error || 'Tripo did not return a model.';
+		}
+		if (taskSucceeded(task) && task.cacheKey) await store.putCache(task.cacheKey, task.id);
 		await store.putTask(task);
 		return { task: publicTask(task, origin) };
 	}
@@ -287,6 +307,65 @@ export function createModelGen({ env = {}, fetchImpl = fetch, store, providers =
 		const file = await store.getFile(id);
 		if (!file) return { error: 'Model file not found.', status: 404 };
 		return { file };
+	}
+
+	async function createFollowOn(input, provider, kind) {
+		const sourceId = String(input.sourceTaskId || '').trim();
+		if (!/^mg_[a-f0-9]+$/i.test(sourceId)) return { error: 'Rigging needs a model from GS.tripo.', status: 400 };
+		const source = await store.getTask(sourceId);
+		if (!source || source.provider !== provider.id || !source.providerTaskId) {
+			return { error: 'That Tripo model is not on this server.', status: 404 };
+		}
+		const opts = input.opts && typeof input.opts === 'object' ? input.opts : {};
+		const rigType = typeof opts.rigType === 'string' ? opts.rigType.trim() : '';
+		const spec = typeof opts.spec === 'string' ? opts.spec.trim() : '';
+		const rigModel = typeof opts.rigModel === 'string' ? opts.rigModel.trim() : '';
+		const animation = typeof opts.animation === 'string' ? opts.animation.trim() : '';
+		const inPlace = opts.inPlace !== false;
+		if (kind === 'animate' && !animation) return { error: 'An animation name is required.', status: 400 };
+		const key = await cacheKey(provider.id, [kind, source.providerTaskId, rigType, spec, rigModel, animation, inPlace ? '1' : '0'].join('\n'), '', kind);
+		const cachedId = await store.getCache(key);
+		if (cachedId) {
+			const cached = await store.getTask(cachedId);
+			if (taskSucceeded(cached)) return { task: publicTask({ ...cached, cached: true }, origin) };
+		}
+		if (kind !== 'rig-check' && typeof allowNewTask === 'function' && allowNewTask() === false) {
+			return { error: 'Too many new 3D generations. Wait a few minutes and try again.', status: 429, code: 'rate_limited' };
+		}
+		let created;
+		try {
+			created = await provider.createTask({
+				prompt: '',
+				image: '',
+				model: rigModel,
+				opts: { kind, input: source.providerTaskId, rigType, spec, rigModel, animation, inPlace },
+			}, { env, fetch: fetchImpl });
+		} catch (err) {
+			return { error: scrubSecrets(err.message || 'The model generator rejected the request.', env), status: 502 };
+		}
+		const task = {
+			id: newId(),
+			provider: provider.id,
+			providerTaskId: created.providerTaskId,
+			kind,
+			model: rigModel || null,
+			prompt: kind === 'animate' ? animation : (source.prompt || ''),
+			hasImage: false,
+			cacheKey: key,
+			sourceId,
+			rigType: rigType || null,
+			animation: kind === 'animate' ? animation : null,
+			noFile: kind === 'rig-check',
+			status: 'queued',
+			progress: 0,
+			error: null,
+			previewUrl: null,
+			remoteGlbUrl: '',
+			fileReady: false,
+			createdAt: Date.now(),
+		};
+		await store.putTask(task);
+		return { task: publicTask(task, origin) };
 	}
 
 	return { listProviders, createTask, getTask, getFile, store };

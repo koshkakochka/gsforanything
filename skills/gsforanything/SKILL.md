@@ -185,7 +185,7 @@ node gs-agent.mjs model-status mg_abc
 
 MCP tools: `gs_generate_model` (`prompt`, optional `provider`, `model`, `image`, `position`, `scale`, `targetSize`, `axis`) and `gs_model_status` (`id`). `targetSize` (meters) and `axis` (`height`, `width`, `depth`, or `max`) are the real-world size. The vr-exec `core.assets.generate3D` call scales the GLB and returns `dimensions`. When `fallback` is true, do not call the generator again; build the prop from primitives. The same prompt, provider, and model are cached, so a later `core.assets.generate3D` reuses the GLB and still scales it to `targetSize`.
 
-When the Dependencies note says Tripo AI is on, scene code can also call `const model = await GS.tripo.textTo3D(prompt, { onProgress })` or `GS.tripo.imageTo3D(url)`. That returns a loaded group (`userData.glbUrl`) and does not scale it; `scene.add(model)` places it. The key stays on the server. If Tripo AI is off, do not call `GS.tripo`.
+When the Dependencies note says Tripo AI is on, scene code can also call `const model = await GS.tripo.textTo3D(prompt, { onProgress, rig: true, animation: 'walk' })` or `GS.tripo.imageTo3D(url)`. `GS.tripo.rig(model)` adds a skeleton and `GS.tripo.animate(rigged, 'walk')` retargets a preset. The group has `animations` for `new THREE.AnimationMixer(group)`; update the mixer in `gs.onUpdate`. That returns a loaded group (`userData.glbUrl`) and does not scale it; `scene.add(model)` places it. The key stays on the server. If Tripo AI is off, do not call `GS.tripo`.
 
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 

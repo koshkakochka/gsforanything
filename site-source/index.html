@@ -4399,7 +4399,7 @@
 			},
 			{
 				id: 'tripo', name: 'Tripo AI', version: 'text and image to 3D', defaultEnabled: false, lazy: true, kind: 'api',
-				description: 'When this is on, await GS.tripo.textTo3D(prompt) and GS.tripo.imageTo3D(url) return a loaded model. Calls go through this site, so the API key never reaches the page. Results are cached and new jobs are rate-limited.',
+				description: 'When this is on, GS.tripo.textTo3D(prompt), imageTo3D(url), rig(model) and animate(rigged, name) run here. The API key never reaches the page. Results are cached and new jobs are rate-limited.',
 				src: 'proxied through /api/model-gen',
 				homepage: 'https://www.tripo3d.ai/'
 			}
