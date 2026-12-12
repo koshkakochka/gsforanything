@@ -278,6 +278,34 @@
 			opacity: 0.4 !important;
 			cursor: default;
 		}
+		/* Refocus stays in the top bar while the window is open, and floats
+		   at the bottom centre (clear of the corner joysticks and Show UI)
+		   when the window is hidden. */
+		#gs-refocus {
+			min-width: 44px;
+			font-weight: 700;
+		}
+		#gs-dock #gs-refocus::before { display: none; }
+		#gs-refocus.gs-refocus-float {
+			position: fixed;
+			z-index: 1400;
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			height: 40px;
+			padding: 0 14px;
+			border: 1px solid rgba(255, 255, 255, 0.22);
+			border-radius: 999px;
+			background: #4f46e5;
+			color: #fff;
+			font: 700 13px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+			box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+			cursor: pointer;
+			touch-action: manipulation;
+		}
+		html.gs-phone #gs-refocus.gs-refocus-float { height: 44px; font-size: 15px; padding: 0 16px; }
+		html.gs-kb #gs-refocus.gs-refocus-float,
+		body.gs-cardboard-active #gs-refocus.gs-refocus-float { display: none !important; }
 
 		#gs-dock #XRButton::before,
 		#gs-dock .gs-dock-btn::before,

@@ -44,6 +44,7 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
 import { createTwinSticks } from './twinSticks.js';
 import { createCameraControls, CAMERA_MODES, CAMERA_MODE_LABELS, STICK_MODES, normalizeCameraMode, isCustomCameraMode, ORBIT_TARGET, DEFAULT_CAMERA_POSITION, isTextEntry, clampPlayerHeight, PLAYER_HEIGHT_DEFAULT, PLAYER_HEIGHT_STEP, PLAYER_HEIGHT_MIN, PLAYER_HEIGHT_MAX } from './cameraControls.js';
+import { selectFocusEntries, fitPose, unionBoxes, DEFAULT_POSE } from './cameraRefocus.js';
 import * as gsKeyBindings from './controlBindings.js';
 import { createCustomControls } from './customControls.js';
 import { createCustomCameraModes } from './customCameraModes.js';
@@ -1172,7 +1173,21 @@ rerunBtn.addEventListener('click', (e) => {
 	e.stopPropagation();
 	rerunCurrentScene();
 });
+const refocusBtn = document.createElement('button');
+refocusBtn.type = 'button';
+refocusBtn.id = 'gs-refocus';
+refocusBtn.className = 'gs-dock-btn';
+refocusBtn.title = 'Refocus the camera on the scene (F)';
+refocusBtn.setAttribute('aria-label', 'Refocus camera');
+refocusBtn.setAttribute('aria-keyshortcuts', 'F');
+refocusBtn.textContent = 'Refocus';
+refocusBtn.addEventListener('click', (e) => {
+	e.stopPropagation();
+	refocusCamera();
+});
 xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
+document.body.appendChild(refocusBtn);
+refocusBtn.classList.add('gs-refocus-float');
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -3747,6 +3762,8 @@ function clearUserObjects() {
 	scene2dLive = false;
 	scene25dLive = false;
 	try { gs25dApi?.clear(); } catch (e) { console.error('2.5d reset failed:', e); }
+	cameraFocusObjects = [];
+	refocusAnim = null;
 	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
@@ -7780,6 +7797,7 @@ function setUiCollapsed(collapsed) {
 
 	updateUiToggleDOM();
 	updateStatus(collapsed ? 'UI hidden' : '', '');
+	placeRefocusButton();
 }
 
 function toggleUi() {
@@ -8283,7 +8301,8 @@ window.gsControls = {
 	/** The active three.js controls instance (OrbitControls, MapControls, …) or null for Off. */
 	get controls() { return cameraControls.controls; },
 	setMode: (m) => setCameraControlMode(m),
-	reset: () => resetCameraView()
+	reset: () => resetCameraView(),
+	refocus: () => refocusCamera()
 };
 {
 	let userControls; // scene code may assign its own value
@@ -8293,6 +8312,266 @@ window.gsControls = {
 		set(v) { userControls = v; }
 	});
 }
+
+// Objects the user (or scene code) asked Refocus to frame. userData.gsFocus
+// marks the same thing without a call. Cleared when the scene is cleared.
+let cameraFocusObjects = [];
+let refocusAnim = null;
+const _refocusBox = new THREE.Box3();
+const _refocusSize = new THREE.Vector3();
+const _refocusStart = new THREE.Vector3();
+const _refocusEnd = new THREE.Vector3();
+const _refocusLook = new THREE.Vector3();
+const _refocusUp = new THREE.Vector3(0, 1, 0);
+
+function focusObjectMarked(obj) {
+	for (let o = obj; o; o = o.parent) {
+		if (o.userData && o.userData.gsFocus === true) return true;
+		if (cameraFocusObjects.includes(o)) return true;
+	}
+	return false;
+}
+
+function backSideSky(obj) {
+	const mat = obj && obj.material;
+	const mats = Array.isArray(mat) ? mat : [mat];
+	return mats.some((m) => m && m.side === THREE.BackSide);
+}
+
+function describeFocusObject(obj) {
+	if (!obj || !obj.visible) return null;
+	_refocusBox.setFromObject(obj);
+	if (_refocusBox.isEmpty()) return null;
+	_refocusBox.getSize(_refocusSize);
+	if (!Number.isFinite(_refocusSize.x)) return null;
+	const radius = 0.5 * _refocusSize.length();
+	if (radius <= 1e-4) return null;
+	const name = String(obj.name || '');
+	const ud = obj.userData || {};
+	const thin = _refocusSize.y < 0.25 && Math.max(_refocusSize.x, _refocusSize.z) > 12;
+	return {
+		box: { min: [_refocusBox.min.x, _refocusBox.min.y, _refocusBox.min.z], max: [_refocusBox.max.x, _refocusBox.max.y, _refocusBox.max.z] },
+		radius,
+		visible: true,
+		marked: focusObjectMarked(obj),
+		noFocus: ud.gsNoFocus === true,
+		light: !!obj.isLight,
+		helper: !!(obj.isHelper || /Helper$/.test(obj.type || '')),
+		grid: !!(obj.isGridHelper || obj.type === 'GridHelper' || /grid/i.test(name)),
+		sky: ud.gsHdriDome === true || ud.gsSky === true || ((/sky|hdri|dome/i.test(name) || backSideSky(obj)) && radius > 8),
+		ground: ud.gsGround === true || thin || ((/ground|floor/i.test(name)) && _refocusSize.y < 0.3 && Math.max(_refocusSize.x, _refocusSize.z) > 8),
+		system: systemObjectIds.has(obj.uuid) && name !== 'gs-2d-window',
+	};
+}
+
+function collectFocusEntries() {
+	const entries = [];
+	const seen = new Set();
+	const visit = (root) => {
+		if (!root) return;
+		root.traverse((obj) => {
+			if (seen.has(obj.uuid)) return;
+			if (!(obj.isMesh || obj.isSprite || obj.isPoints || obj.isLine || obj.isLineSegments)) return;
+			seen.add(obj.uuid);
+			const entry = describeFocusObject(obj);
+			if (entry) entries.push(entry);
+		});
+	};
+	for (const root of userContentRoots()) visit(root);
+	const panel = scene.getObjectByName('gs-2d-window');
+	if (panel && panel.visible) visit(panel);
+	for (const obj of cameraFocusObjects) visit(obj);
+	return entries;
+}
+
+function computeRefocusPose() {
+	const chosen = selectFocusEntries(collectFocusEntries());
+	const box = unionBoxes(chosen.map((e) => e.box));
+	const targetNow = orbitPivotWorld();
+	let direction = null;
+	if (targetNow) {
+		camera.getWorldPosition(_refocusStart);
+		direction = [_refocusStart.x - targetNow.x, _refocusStart.y - targetNow.y, _refocusStart.z - targetNow.z];
+	} else {
+		camera.getWorldDirection(_refocusLook);
+		direction = [-_refocusLook.x, -_refocusLook.y, -_refocusLook.z];
+	}
+	return fitPose({
+		box,
+		fovDeg: camera.fov || 50,
+		aspect: camera.aspect || 1,
+		direction,
+	});
+}
+
+function syncControlsToCamera(target) {
+	const controls = cameraControls.controls;
+	if (!controls) return;
+	if (controls.target && target) {
+		controls.target.set(target[0], target[1], target[2]);
+		if (controls._sphericalDelta) controls._sphericalDelta.set(0, 0, 0);
+		if (controls._panOffset) controls._panOffset.set(0, 0, 0);
+		if (typeof controls.update === 'function') controls.update();
+	}
+}
+
+function applyRefocusPose(pose) {
+	resetPlayerRig();
+	camera.up.copy(_refocusUp);
+	camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+	_refocusLook.set(pose.target[0], pose.target[1], pose.target[2]);
+	camera.lookAt(_refocusLook);
+	const reach = pose.distance + 20;
+	if (camera.far < reach) {
+		camera.far = reach;
+		camera.updateProjectionMatrix();
+	}
+	syncControlsToCamera(pose.target);
+}
+
+function tickRefocusAnimation(dt) {
+	const anim = refocusAnim;
+	if (!anim) return false;
+	anim.t += Math.max(0, dt);
+	const u = Math.min(1, anim.t / anim.dur);
+	const e = u * u * (3 - 2 * u);
+	_refocusEnd.copy(anim.fromPos).lerp(anim.toPos, e);
+	camera.position.copy(_refocusEnd);
+	camera.up.copy(_refocusUp);
+	_refocusLook.copy(anim.fromTarget).lerp(anim.toTarget, e);
+	camera.lookAt(_refocusLook);
+	syncControlsToCamera([_refocusLook.x, _refocusLook.y, _refocusLook.z]);
+	if (u >= 1) {
+		applyRefocusPose(anim.pose);
+		refocusAnim = null;
+	}
+	return true;
+}
+
+function keyMovesActiveCamera(code) {
+	const mode = cameraControls.mode;
+	if (!mode || mode === 'off' || isCustomCameraMode(mode)) return false;
+	const bindings = gsKeyBindings.getStyleBindings(mode);
+	return Object.values(bindings).some((keys) => Array.isArray(keys) && keys.includes(code));
+}
+
+/** Move the camera so the scene's subject fills the view. 2D flat resets a
+ *  locked page size. 2.5D re-runs its fixed frame. Empty scenes use the
+ *  default view. Stock and custom controls do not fight the move. */
+function refocusCamera() {
+	if (renderer.xr.isPresenting || mobileXRMode) return { ok: false, reason: 'immersive' };
+	gsRequestFrames(1600);
+	if (sceneEnv.dim === '2d' && scene2dView === 'flat') {
+		try { scene2dRuntime?.api?.setResolution(); } catch { /* 2d runtime not ready */ }
+		refocusAnim = null;
+		applyRefocusPose(computeRefocusPose());
+		return { ok: true, mode: '2d' };
+	}
+	if (sceneEnv.dim === '2.5d') {
+		refocusAnim = null;
+		update25dCamera();
+		return { ok: true, mode: '2.5d' };
+	}
+	try { cameraControls.unlock(); } catch { /* not first person */ }
+	const pose = computeRefocusPose();
+	resetPlayerRig();
+	camera.getWorldPosition(_refocusStart);
+	const fromTarget = orbitPivotWorld() || _refocusStart.clone();
+	refocusAnim = {
+		t: 0,
+		dur: 0.7,
+		pose,
+		fromPos: _refocusStart.clone(),
+		toPos: new THREE.Vector3(pose.position[0], pose.position[1], pose.position[2]),
+		fromTarget,
+		toTarget: new THREE.Vector3(pose.target[0], pose.target[1], pose.target[2]),
+	};
+	return { ok: true, mode: '3d', empty: pose.empty };
+}
+
+function setCameraFocus(objs) {
+	const list = objs == null ? [] : (Array.isArray(objs) ? objs : [objs]);
+	cameraFocusObjects = [];
+	for (const item of list) {
+		if (item && item.isObject3D) cameraFocusObjects.push(item);
+		else if (typeof item === 'string') {
+			const found = scene.getObjectByName(item);
+			if (found) cameraFocusObjects.push(found);
+		}
+	}
+	return cameraFocusObjects.length;
+}
+
+function placeRefocusButton() {
+	const btn = refocusBtn;
+	if (!btn) return;
+	btn.classList.add('gs-refocus-float');
+	if (btn.parentNode !== document.body) document.body.appendChild(btn);
+	const margin = 16;
+	const vw = window.innerWidth;
+	const vh = window.innerHeight;
+	btn.style.right = 'auto';
+	btn.style.transform = 'none';
+	const blockers = [];
+	const add = (el) => {
+		if (!el) return;
+		const style = getComputedStyle(el);
+		if (style.display === 'none' || style.visibility === 'hidden') return;
+		const r = el.getBoundingClientRect();
+		if (r.width < 2 || r.height < 2) return;
+		blockers.push(r);
+	};
+	const chat = document.getElementById('desktop-chat');
+	if (chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode) add(chat);
+	add(document.getElementById('ui-toggle'));
+	add(document.getElementById('gs-stick-left'));
+	add(document.getElementById('gs-stick-right'));
+	add(document.getElementById('mobile-xr-walk'));
+	add(document.getElementById('mobile-xr-exit'));
+	const bw = btn.offsetWidth || 96;
+	const bh = btn.offsetHeight || 44;
+	const hits = (x, y) => blockers.some((r) => x < r.right && x + bw > r.left && y < r.bottom && y + bh > r.top);
+	const spots = [
+		[(vw - bw) / 2, vh - bh - margin],
+		[(vw - bw) / 2, vh - bh - margin - 120],
+		[vw - bw - margin, (vh - bh) / 2],
+		[margin, vh - bh - margin],
+		[vw - bw - margin, margin],
+	];
+	let spot = spots[0];
+	for (const candidate of spots) {
+		const x = Math.max(margin, Math.min(vw - bw - margin, candidate[0]));
+		const y = Math.max(margin, Math.min(vh - bh - margin, candidate[1]));
+		if (!hits(x, y)) { spot = [x, y]; break; }
+	}
+	btn.style.left = `${Math.round(spot[0])}px`;
+	btn.style.top = `${Math.round(spot[1])}px`;
+	btn.style.bottom = 'auto';
+}
+window.addEventListener('resize', () => placeRefocusButton());
+placeRefocusButton();
+requestAnimationFrame(() => placeRefocusButton());
+
+function cameraKeyShouldRefocus(e) {
+	if (!e || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return false;
+	if (e.code !== 'KeyF') return false;
+	if (isTextEntry(e.target) || isTextEntry(document.activeElement)) return false;
+	if (keyMovesActiveCamera(e.code)) return false;
+	return true;
+}
+
+document.addEventListener('keydown', (e) => {
+	if (!cameraKeyShouldRefocus(e)) return;
+	e.preventDefault();
+	refocusCamera();
+});
+
+const GSCamera = {
+	setFocus(objs) { return setCameraFocus(objs); },
+	clearFocus() { cameraFocusObjects = []; },
+	refocus() { return refocusCamera(); },
+	get focus() { return cameraFocusObjects.slice(); },
+};
 
 // One button per registered custom mode, after the built-in ones (full row
 // each so long labels like "Custom 3rd Person Controls" fit).
@@ -11501,6 +11780,7 @@ function scheduleFitDesktopChat() {
 	_fitChatRaf = requestAnimationFrame(() => {
 		_fitChatRaf = 0;
 		fitDesktopChatToViewport();
+		placeRefocusButton();
 	});
 }
 
@@ -11822,6 +12102,7 @@ const DRAG_TOUCH_SLOP = 6;      // px a finger may wobble before a press becomes
 		desktopChat.classList.remove('dragging');
 		try { if (desktopChatHeader.hasPointerCapture(d.pointerId)) desktopChatHeader.releasePointerCapture(d.pointerId); } catch { /* ignore */ }
 		if (d.moved) fitDesktopChatToViewport();
+		placeRefocusButton();
 	}
 
 	desktopChatHeader.addEventListener('pointerdown', (e) => {
@@ -12617,6 +12898,7 @@ const GSEnvironment = {
 };
 window.GS = window.GS || {};
 window.GS.environment = GSEnvironment;
+window.GS.camera = GSCamera;
 
 // ============================================================================
 // GS version badge + picker (Meta Settings tab)
@@ -13915,7 +14197,8 @@ function onRenderFrame(time) {
 		// applied after scene code so a block cannot yank it into 3D.
 		if (sceneEnv.dim !== '2.5d') {
 			leave25dCamera();
-			if (cameraControls.update(dt)) _wakeUntil = Math.max(_wakeUntil, performance.now() + 250);
+			if (refocusAnim) tickRefocusAnimation(dt);
+			else if (cameraControls.update(dt)) _wakeUntil = Math.max(_wakeUntil, performance.now() + 250);
 		}
 	}
 
@@ -13935,7 +14218,7 @@ function onRenderFrame(time) {
 	}
 	// A custom camera mode (scene code) steers the windowed camera after the
 	// scene moved its player this frame, so a follow camera doesn't lag.
-	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d') customCameraModes.update(dt);
+	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d' && !refocusAnim) customCameraModes.update(dt);
 
 	// Rotated origin: pull anything scene code added to `scene` this frame into
 	// the origin root, and repaint the Environment gizmo if the view turned.

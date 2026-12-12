@@ -40,6 +40,7 @@
           "site-source/communityComments.js",
           "site-source/twinSticks.js",
           "site-source/cameraControls.js",
+          "site-source/cameraRefocus.js",
           "site-source/controlBindings.js",
           "site-source/customControls.js",
           "site-source/customCameraModes.js",
