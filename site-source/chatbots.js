@@ -559,10 +559,12 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	}
 	if (modelSel) {
 		fetch("/api/backends").then((res) => res.json()).then((data) => {
-			const saved = (() => { try { return localStorage.getItem("gs.chatbots.model") || ""; } catch { return ""; } })();
+			const savedRaw = (() => { try { return localStorage.getItem("gs.chatbots.model") || ""; } catch { return ""; } })();
+			const saved = savedRaw === "ollama" ? "" : savedRaw;
 			modelSel.innerHTML = "";
 			let first = "";
 			for (const [id, info] of Object.entries(data.backends || {})) {
+				if (id === "ollama" || info?.provider === "ollama") continue;
 				const opt = document.createElement("option");
 				opt.value = id;
 				opt.textContent = info.available ? (info.label || id) : `${info.label || id} — no API key`;
@@ -570,8 +572,12 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				if (!first && info.available) first = id;
 				modelSel.appendChild(opt);
 			}
-			const usable = (id) => [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
-			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || data.default || ""));
+			const usable = (id) => id && id !== "ollama" && [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
+			const fallbackDefault = (data.default === "ollama" ? "" : data.default) || "";
+			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || fallbackDefault || ""));
+			if (savedRaw === "ollama" && modelSel.value) {
+				try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }
+			}
 		}).catch(() => {});
 		modelSel.addEventListener("change", () => {
 			try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }

@@ -929,30 +929,6 @@
 		#desktop-model-select option { background: #1f2030; color: #fff; }
 		#desktop-model-select option:disabled { color: rgba(255, 255, 255, 0.35); }
 
-		#desktop-ollama-model-row {
-			align-items: center; gap: 8px;
-			padding: 0 12px 8px; flex-shrink: 0;
-			width: 100%;
-			max-width: 100%;
-			min-width: 0;
-			box-sizing: border-box;
-		}
-		#desktop-ollama-model-row label {
-			font-size: 12px; color: rgba(255, 255, 255, 0.72);
-			flex-shrink: 0;
-		}
-		#desktop-ollama-model-select {
-			flex: 1 1 0;
-			min-width: 0;
-			max-width: 100%;
-			width: 100%;
-			box-sizing: border-box;
-			background: rgba(255, 255, 255, 0.08); color: #fff;
-			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.5)); border-radius: 6px;
-			font-size: 12px; padding: 4px 6px;
-		}
-		#desktop-ollama-model-select option { background: #1f2030; color: #fff; }
-
 		#desktop-agent-row {
 			display: flex; flex-direction: column; gap: 6px;
 			padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -3910,7 +3886,6 @@
 		html.gs-kb-chat #dchat-chat-subtabs,
 		html.gs-kb-chat #dchat-community-subtabs,
 		html.gs-kb-chat #desktop-model-row,
-		html.gs-kb-chat #desktop-ollama-model-row,
 		html.gs-kb-chat #desktop-agent-row,
 		html.gs-kb-chat #desktop-chat-tools-row,
 		html.gs-kb-chat #dchat-code-hint,
@@ -4294,10 +4269,6 @@
 				<label for="desktop-model-select">Model:</label>
 				<select id="desktop-model-select"></select>
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
-			</div>
-			<div id="desktop-ollama-model-row" style="display:none;">
-				<label for="desktop-ollama-model-select">Local model:</label>
-				<select id="desktop-ollama-model-select"></select>
 			</div>
 			<div id="desktop-agent-row">
 				<div id="desktop-agent-head">

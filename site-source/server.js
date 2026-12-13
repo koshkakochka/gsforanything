@@ -90,11 +90,16 @@ const BACKENDS = {
 	// (retired grok-*-fast slugs redirect there). grok-4.7 Fast is not on the public API.
 	grok: { provider: 'xai', model: 'grok-4.7', label: 'Grok 4.7' },
 	'grok-43': { provider: 'xai', model: 'grok-4.3', label: 'Grok 4.3' },
-	ollama: { provider: 'ollama', label: 'Ollama (runs in your browser, local)', local: true },
-	// Always available. Listed after the cloud models and Ollama so a missing
-	// API key still falls through to Ollama on localhost, as before.
+	// Always available. On a page with no cloud keys, this is the first usable entry.
 	agent: { provider: 'agent', label: 'External agent (Claude Code, Grok, …)' },
 };
+
+// A saved "ollama" choice is no longer in the menu. Use the configured default.
+function cloudBackend(requested) {
+	const fb = (LLM_BACKEND === 'ollama' || LLM_BACKEND === 'agent') ? 'openai' : LLM_BACKEND;
+	const chosen = String(requested || fb).toLowerCase();
+	return chosen === 'ollama' ? fb : chosen;
+}
 
 function providerHasKey(provider) {
 	if (provider === 'agent' || provider === 'ollama') return true;
@@ -677,18 +682,10 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 	if (toolDefs.length) {
 		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
 	}
-	const chosen = (backend || LLM_BACKEND).toLowerCase();
+	const chosen = cloudBackend(backend);
 
 	if (chosen === 'agent') {
 		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session.' } } });
-	}
-
-	if (chosen === 'ollama') {
-		// The client should never actually send this - Ollama requests go
-		// straight from the browser to the user's local Ollama and never
-		// touch this endpoint. This only fires if that client-side branch
-		// was somehow bypassed.
-		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'Ollama requests should go directly from the browser to localhost:11434, not through this server.' } } });
 	}
 
 	// Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
@@ -804,8 +801,8 @@ async function openChatStream(systemPrompt, messages, maxTokens, backend, tools,
 	if (toolDefs.length) {
 		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
 	}
-	const chosen = (backend || LLM_BACKEND).toLowerCase();
-	if (chosen === 'agent' || chosen === 'ollama') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
+	const chosen = cloudBackend(backend);
+	if (chosen === 'agent') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
 	const entry = BACKENDS[chosen] || BACKENDS.claude;
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } };
@@ -868,7 +865,7 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 
 // Tells the client which backends are actually usable, to populate the model dropdown.
 app.get('/api/backends', (req, res) => {
-	res.json({ backends: getAvailableBackends(), default: LLM_BACKEND });
+	res.json({ backends: getAvailableBackends(), default: cloudBackend(LLM_BACKEND) });
 });
 
 // The system prompts, for the client to use when calling Ollama directly

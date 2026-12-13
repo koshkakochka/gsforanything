@@ -409,8 +409,6 @@ const themeAttachButton = document.getElementById('theme-attach-button');
 const themeAttachInput = document.getElementById('theme-attach-input');
 const dchatThemeAttachmentsRow = document.getElementById('dchat-theme-attachments');
 const desktopModelSelect = document.getElementById('desktop-model-select');
-const desktopOllamaModelRow = document.getElementById('desktop-ollama-model-row');
-const desktopOllamaModelSelect = document.getElementById('desktop-ollama-model-select');
 const desktopChatMinimizeBtn = document.getElementById('desktop-chat-minimize');
 const desktopChatExpandBtn = document.getElementById('desktop-chat-expand');
 const desktopChatReopenBtn = null; // Show Chat removed — restore via the Show UI button after minimize
@@ -679,11 +677,6 @@ function backendProvider(id) {
 /** Human-readable name for the currently selected model/provider. */
 function getActiveModelDisplayName() {
 	if (selectedBackend === 'agent') return agentLink?.connectedName() || 'External agent';
-	if (selectedBackend === 'ollama') {
-		const name = selectedOllamaModel || desktopOllamaModelSelect?.value;
-		if (name && !/^Checking|^No local|^Could not/.test(name)) return name;
-		return 'Ollama';
-	}
 	const fromMap = backendLabels[selectedBackend];
 	if (fromMap) return fromMap;
 	const opt = desktopModelSelect?.selectedOptions?.[0];
@@ -11177,37 +11170,8 @@ window.__gsMic = {
 // for (GET /api/backends). Selecting an option is sent along with every
 // /api/chat and /api/fix-code request as `backend`.
 // ============================================================================
-async function refreshOllamaModelList() {
-	if (!desktopOllamaModelSelect) return;
-	desktopOllamaModelSelect.innerHTML = '<option>Checking for local Ollama...</option>';
-	desktopOllamaModelSelect.disabled = true;
-	try {
-		const names = await listOllamaModels();
-		desktopOllamaModelSelect.innerHTML = '';
-		if (names.length === 0) {
-			desktopOllamaModelSelect.innerHTML = '<option>No local models found (try "ollama pull llama3.2")</option>';
-			selectedOllamaModel = null;
-			return;
-		}
-		for (const name of names) {
-			const opt = document.createElement('option');
-			opt.value = name;
-			opt.textContent = name;
-			desktopOllamaModelSelect.appendChild(opt);
-		}
-		desktopOllamaModelSelect.disabled = false;
-		selectedOllamaModel = names.includes('llama3.2:latest') ? 'llama3.2:latest' : names[0];
-		desktopOllamaModelSelect.value = selectedOllamaModel;
-	} catch (err) {
-		console.error('Failed to reach local Ollama:', err);
-		desktopOllamaModelSelect.innerHTML = '<option>Could not reach Ollama - see chat for details</option>';
-		selectedOllamaModel = null;
-	}
-}
-
-function updateOllamaRowVisibility() {
-	if (!desktopOllamaModelRow) return;
-	desktopOllamaModelRow.style.display = selectedBackend === 'ollama' ? 'flex' : 'none';
+function isOllamaMenuEntry(id, info) {
+	return id === 'ollama' || info?.provider === 'ollama';
 }
 
 async function initModelSelect() {
@@ -11232,43 +11196,42 @@ async function initModelSelect() {
 		backendLabels = {};
 		backendProviders = {};
 		for (const [id, info] of Object.entries(backends)) {
+			if (isOllamaMenuEntry(id, info)) continue;
 			backendLabels[id] = info.label || id;
 			if (info.provider) backendProviders[id] = info.provider;
-			const usable = info.available && (!info.local || IS_LOCAL_PAGE);
+			const usable = info.available && !info.local;
 			const opt = document.createElement('option');
 			opt.value = id;
-			opt.textContent = usable
-				? info.label
-				: !info.available
-					? `${info.label} — no API key set`
-					: `${info.label} — only when run via python run.py`;
+			opt.textContent = usable ? info.label : `${info.label} — no API key set`;
 			opt.disabled = !usable;
 			desktopModelSelect.appendChild(opt);
 		}
 
-		const firstUsable = Object.entries(backends).find(([, info]) => info.available && (!info.local || IS_LOCAL_PAGE))?.[0];
-		const defaultUsable = backends[defaultBackend]?.available && (!backends[defaultBackend]?.local || IS_LOCAL_PAGE);
-		selectedBackend = defaultUsable ? defaultBackend : (firstUsable || defaultBackend);
-		desktopModelSelect.value = selectedBackend;
-		updateOllamaRowVisibility();
+		const usableId = (id) => {
+			const info = backends[id];
+			return !!(info && !isOllamaMenuEntry(id, info) && info.available && !info.local);
+		};
+		const firstUsable = Object.keys(backends).find((id) => usableId(id));
+		const wanted = isOllamaMenuEntry(defaultBackend, backends[defaultBackend]) ? '' : defaultBackend;
+		selectedBackend = usableId(wanted) ? wanted : (firstUsable || wanted);
+		if (desktopModelSelect.value !== selectedBackend) desktopModelSelect.value = selectedBackend;
+		if (!desktopModelSelect.value && firstUsable) {
+			selectedBackend = firstUsable;
+			desktopModelSelect.value = firstUsable;
+		}
 		agentLink?.syncBackend(selectedBackend);
 		syncThemeAgentNote();
-		if (selectedBackend === 'ollama') refreshOllamaModelList();
 	} catch (err) {
 		console.error('Failed to load /api/backends:', err);
 	}
 }
 
 desktopModelSelect?.addEventListener('change', () => {
-	selectedBackend = desktopModelSelect.value;
-	updateOllamaRowVisibility();
+	const next = desktopModelSelect.value;
+	if (isOllamaMenuEntry(next, { provider: backendProviders[next] })) return;
+	selectedBackend = next;
 	agentLink?.syncBackend(selectedBackend);
 	syncThemeAgentNote();
-	if (selectedBackend === 'ollama') refreshOllamaModelList();
-});
-
-desktopOllamaModelSelect?.addEventListener('change', () => {
-	selectedOllamaModel = desktopOllamaModelSelect.value;
 });
 
 let agentSceneRevision = 0;
