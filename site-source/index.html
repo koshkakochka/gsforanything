@@ -3644,32 +3644,63 @@
 			border-radius: 10px;
 			background: rgba(0, 0, 0, 0.35);
 			overflow: hidden;
+			/* One size for the textarea caret and the highlight behind it.
+			   A later phone rule raises this; both layers read it. */
+			--gs-code-font-size: 12px;
+			--gs-code-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 		}
 		.dchat-code-editor-wrap:focus-within {
 			border-color: rgba(99, 102, 241, 0.55);
 			background: rgba(0, 0, 0, 0.45);
 		}
-		.dchat-code-highlight {
-			position: absolute;
-			inset: 0;
+		/* The caret is drawn by the textarea. The coloured text is the <pre>
+		   underneath. Same font, padding, nowrap, and scrollbar gutter, or a
+		   long line wraps in only one layer and the caret sits in empty space. */
+		.dchat-code-highlight,
+		#dchat-code-editor {
+			box-sizing: border-box;
 			margin: 0;
 			padding: 10px 12px;
-			overflow: hidden;
-			pointer-events: none;
+			border: none;
 			white-space: pre;
 			word-wrap: normal;
 			overflow-wrap: normal;
+			word-break: normal;
 			tab-size: 2;
-			font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-			font-size: 12px;
+			font-family: var(--gs-code-font);
+			font-size: var(--gs-code-font-size);
+			font-weight: 400;
+			font-style: normal;
 			line-height: 1.45;
+			letter-spacing: 0;
+			word-spacing: 0;
+			font-variant-ligatures: none;
+			font-feature-settings: "liga" 0, "calt" 0;
+			text-indent: 0;
+			text-transform: none;
+			overflow: auto;
+			scrollbar-width: thin;
+			scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+		}
+		.dchat-code-highlight {
+			position: absolute;
+			inset: 0;
+			pointer-events: none;
 			color: #e2e8f0;
-			box-sizing: border-box;
+			/* Invisible gutter: same thickness as the textarea scrollbar so the
+			   scrollports match, without painting a second thumb on top. */
+			scrollbar-color: transparent transparent;
 		}
 		.dchat-code-highlight code {
 			font: inherit;
+			letter-spacing: inherit;
 			color: inherit;
 			display: block;
+			white-space: inherit;
+			word-break: inherit;
+			overflow-wrap: inherit;
+			width: max-content;
+			min-width: 100%;
 		}
 		.dchat-code-highlight .tok-keyword { color: #c4b5fd; }
 		.dchat-code-highlight .tok-string { color: #86efac; }
@@ -3684,21 +3715,13 @@
 			width: 100%;
 			height: 100%;
 			min-height: 0;
-			box-sizing: border-box;
 			resize: none;
-			border: none;
 			border-radius: 0;
 			background: transparent;
 			color: transparent;
 			caret-color: #e2e8f0;
 			-webkit-text-fill-color: transparent;
-			font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-			font-size: 12px;
-			line-height: 1.45;
-			padding: 10px 12px;
 			outline: none;
-			tab-size: 2;
-			overflow: auto;
 		}
 		#dchat-code-editor::placeholder {
 			color: rgba(255, 255, 255, 0.72);
@@ -3714,10 +3737,11 @@
 		@media (max-width: 720px) {
 			#desktop-chat-input,
 			#desktop-chat select,
-			#desktop-chat textarea,
-			#dchat-code-editor {
+			#desktop-chat textarea {
 				font-size: 16px;
 			}
+			/* Same size on the highlight, or the caret drifts on a narrow panel. */
+			.dchat-code-editor-wrap { --gs-code-font-size: 16px; }
 			.dchat-resize.edge-n { top: 0; }
 			.dchat-resize.edge-s { bottom: 0; }
 			.dchat-resize.edge-e { right: 0; }
@@ -3727,7 +3751,9 @@
 			.dchat-resize.corner-sw { bottom: 0; left: 0; }
 			.dchat-resize.corner-se { bottom: 0; right: 0; }
 		}
-		#dchat-code-editor::-webkit-scrollbar { width: 8px; }
+		.dchat-code-highlight::-webkit-scrollbar,
+		#dchat-code-editor::-webkit-scrollbar { width: 8px; height: 8px; }
+		.dchat-code-highlight::-webkit-scrollbar-thumb { background: transparent; }
 		#dchat-code-editor::-webkit-scrollbar-thumb {
 			background: rgba(255, 255, 255, 0.15);
 			border-radius: 4px;
@@ -3785,6 +3811,7 @@
 		html.gs-phone #desktop-chat input,
 		html.gs-phone #desktop-chat select,
 		html.gs-phone #desktop-chat textarea { font-size: 16px; } /* no iOS focus zoom */
+		html.gs-phone .dchat-code-editor-wrap { --gs-code-font-size: 16px; }
 		/* Header: the decorative title gives way; bigger minimize / expand
 		   buttons. No extra left padding — the old page-level Hide UI
 		   button that sat over the start of the header is gone. */
@@ -4544,7 +4571,7 @@
 				<div id="dchat-code-hint">Generated VR program (active scene + chat blocks). Apply (or Live) hot reloads only the blocks you changed and keeps positions, scores and other state; Full reset rebuilds everything from scratch.</div>
 				<div class="dchat-code-editor-wrap">
 					<pre class="dchat-code-highlight" aria-hidden="true"><code id="dchat-code-highlight"></code></pre>
-					<textarea id="dchat-code-editor" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="// vr-exec blocks appear here after chat generates them…"></textarea>
+					<textarea id="dchat-code-editor" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="// vr-exec blocks appear here after chat generates them…"></textarea>
 				</div>
 			</div>
 		</div>
