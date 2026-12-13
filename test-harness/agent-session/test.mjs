@@ -10,7 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAgentHub } from '../../site-source/agentHub.js';
 import { handleAgentHttp, serveAgentHttp } from '../../site-source/agentApi.js';
-import { cursorMcpInstallUrl, describeAgentRow, mcpClientConfig, mcpServerEntry } from '../../site-source/agentLink.js';
+import { describeAgentRow, mcpClientConfig } from '../../site-source/agentLink.js';
+import { localMcpConfig, personalizeMcpServer } from '../../site-source/mcpBundle.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const script = path.join(root, 'skills/gsforanything/scripts/gs-agent.mjs');
@@ -519,21 +520,20 @@ test('downloaded MCP token outlives the pairing code and does not take the chat 
 
 	const config = mcpClientConfig('https://dev.gsforanything.com', { token: 'config-token', sessionId: created.sessionId });
 	assert.equal(config.mcpServers.gsforanything.url, 'https://dev.gsforanything.com/primaryMCP');
-	assert.equal(config.mcpServers.gsforanything.type, 'http');
-	assert.equal(config.mcpServers.gsforanything.headers.Authorization, 'Bearer config-token');
 	assert.equal(config.mcpServers.gsforanything.headers['X-GS-Session-Id'], created.sessionId);
 	assert.equal(JSON.stringify(config).includes(created.pairingCode), false);
-	const stdio = mcpClientConfig('https://dev.gsforanything.com', { token: 'config-token', sessionId: created.sessionId }, 'stdio');
-	assert.equal(stdio.mcpServers.gsforanything.command, 'npx');
-	assert.ok(stdio.mcpServers.gsforanything.args.includes('mcp-remote'));
-	assert.ok(stdio.mcpServers.gsforanything.args.includes('https://dev.gsforanything.com/primaryMCP'));
-	const link = cursorMcpInstallUrl(mcpServerEntry('https://dev.gsforanything.com', { token: 'config-token', sessionId: 's_abc' }));
-	assert.match(link, /^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=gsforanything&config=/);
-	const encoded = new URL(link).searchParams.get('config').replace(/-/g, '+').replace(/_/g, '/');
-	const padded = encoded + '='.repeat((4 - (encoded.length % 4)) % 4);
-	const decoded = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
-	assert.equal(decoded.url, 'https://dev.gsforanything.com/primaryMCP');
-	assert.equal(decoded.headers['X-GS-Session-Id'], 's_abc');
+	const local = localMcpConfig();
+	assert.equal(local.mcpServers.gsforanything.command, 'node');
+	assert.match(local.mcpServers.gsforanything.args[0], /gsforanything-mcp\.mjs$/);
+	const personalized = personalizeMcpServer('const host = "__GS_HOST__";\nconst token = "__GS_TOKEN__";\nconst sessionId = "__GS_SESSION__";\n', {
+		host: 'https://dev.gsforanything.com',
+		token: 'config-token',
+		sessionId: created.sessionId,
+	});
+	assert.match(personalized, /https:\/\/dev\.gsforanything\.com/);
+	assert.match(personalized, /config-token/);
+	assert.equal(personalized.includes('__GS_TOKEN__'), false);
+	assert.equal(personalized.includes(created.pairingCode), false);
 });
 
 test('theme channel is optional, filterable, and does not satisfy a scene wait', async () => {

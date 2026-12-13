@@ -10,6 +10,9 @@ for f in index.html main.js version.js versions.json syntaxHighlight.js htmlInCa
 done
 cp "$SRC/sceneHdri.js" public/ # environment HDRI saved with scenes
 cp "$SRC/sceneEnvironment.js" public/ # GS.environment colour / HDRI presets saved with scenes
+cp "$SRC/mcpBundle.js" public/ # downloadable MCP server personalization
+mkdir -p public/mcp-download
+cp "$SRC/mcp-download/gsforanything-mcp.template.mjs" public/mcp-download/
 mkdir -p public/examples
 cp "$SRC/examples/talkingRobot.js" public/examples/talkingRobot.js
 mkdir -p public/primaryMCP/files

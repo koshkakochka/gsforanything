@@ -4351,15 +4351,15 @@
 				<div id="gs-chatbots-pair-code" hidden></div>
 				<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
 					<div class="gs-agent-mcp-actions">
-						<button type="button" class="gs-agent-mcp-download" title="Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. VS Code: add an HTTP MCP server with this file's URL.">Download MCP</button>
+						<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
 						<details class="gs-agent-mcp-more">
 							<summary>More</summary>
 							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
-							<button type="button" class="gs-agent-mcp-cursor">Add to Cursor</button>
-							<button type="button" class="gs-agent-mcp-stdio" title="stdio wrapper for apps that cannot open a remote MCP URL. Needs Node and npx.">Older apps</button>
+							<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
+							<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
 						</details>
 					</div>
-					<p class="gs-agent-mcp-help">Saves gsforanything-mcp.json for Claude Desktop, Cursor, VS Code, or Claude Code, pointed at this site. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
 				</div>
 				<label id="gs-chatbots-use-agent-label" for="gs-chatbots-use-agent">
 					<input type="checkbox" id="gs-chatbots-use-agent" />
@@ -4420,15 +4420,15 @@
 				</div>
 				<div id="desktop-agent-mcp" class="gs-agent-mcp" hidden>
 					<div class="gs-agent-mcp-actions">
-						<button type="button" class="gs-agent-mcp-download" title="Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. VS Code: add an HTTP MCP server with this file's URL.">Download MCP</button>
+						<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
 						<details class="gs-agent-mcp-more">
 							<summary>More</summary>
 							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
-							<button type="button" class="gs-agent-mcp-cursor">Add to Cursor</button>
-							<button type="button" class="gs-agent-mcp-stdio" title="stdio wrapper for apps that cannot open a remote MCP URL. Needs Node and npx.">Older apps</button>
+							<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
+							<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
 						</details>
 					</div>
-					<p class="gs-agent-mcp-help">Saves gsforanything-mcp.json for Claude Desktop, Cursor, VS Code, or Claude Code, pointed at this site. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
 				</div>
 				<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 			</div>
