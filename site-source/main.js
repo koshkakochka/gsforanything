@@ -1020,6 +1020,21 @@ let themeAbort = null;
 let themeSendQueue = [];
 let systemObjectIds = new Set();
 let systemOverlayIds = new Set();
+// A mesh added after the render loop has gone idle (a model that finishes
+// downloading, a block that didn't await) still has to show up. The flat
+// page parks WebGL on purpose; gsRequestFrames leaves it parked then.
+{
+	const sceneAdd = scene.add.bind(scene);
+	scene.add = function (...objs) {
+		const result = sceneAdd(...objs);
+		for (const obj of objs) {
+			if (!obj || systemObjectIds.has(obj.uuid)) continue;
+			try { gsRequestFrames(1500); } catch { /* view mode is not ready during startup */ }
+			break;
+		}
+		return result;
+	};
+}
 
 // ============================================================================
 // Expose globals for vr-exec code injection
@@ -3609,6 +3624,7 @@ async function hotReloadFromEditor({ fromLive = false } = {}) {
 	} finally {
 		codeEditorApplying = false;
 		if (dchatCodeApply) dchatCodeApply.disabled = false;
+		revealSceneAfterCode();
 	}
 }
 
@@ -3713,6 +3729,7 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 	} finally {
 		codeEditorApplying = false;
 		if (dchatCodeApply) dchatCodeApply.disabled = false;
+		revealSceneAfterCode();
 	}
 }
 
@@ -4190,6 +4207,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	renderDomSceneList();
 	if (!rememberedView) settleLoadedScene(sc);
 	else if (sceneEnv.dim === '2.5d') update25dCamera();
+	revealSceneAfterCode();
 	customControls.setPendingSceneValues(null);
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
@@ -6497,7 +6515,10 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		throw err;
 	}
 	run.then(stopCapture, stopCapture);
-	run.then(() => gsRequestFrames(1500), () => gsRequestFrames(500));
+	// Async work (await gsImportModel and the rest) often finishes after the
+	// loop has gone idle. Reveal when the block's own promise settles, not
+	// only when the attribution wait gives up.
+	run.then(() => revealSceneAfterCode(), () => revealSceneAfterCode());
 	// A block that keeps awaiting (big model download) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
 	// Capture stays up until the block's own promise settles, so a late
@@ -7425,6 +7446,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 		updateStatus('Connected', 'connected');
 	}
 	renderSceneViewToggle();
+	revealSceneAfterCode();
 }
 
 // ============================================================================
@@ -7654,6 +7676,7 @@ async function sendMessage(userMessage, queued) {
 				}
 			}
 			await execChain;
+			revealSceneAfterCode();
 			streamCodePreview = null;
 			if (bubble) {
 				bubble.streaming = false;
@@ -9866,6 +9889,28 @@ function applyScene2dPresentation() {
 	gsRequestFrames(800);
 }
 
+// What the Environment 2D / 2.5D / 3D and Flat page buttons do, run after
+// scene code instead of waiting for a second click. The flat page, the in-3D
+// panel and the WebGL buffer are sized only once the mode is actually
+// showing; a click used to be the only thing that did this after code ran.
+// `again` repeats it on the next frame so a canvas that was still display:none
+// (zero size) is measured after layout. The repeat does not schedule another.
+function revealSceneAfterCode({ again = true } = {}) {
+	try { applyScene2dPresentation(); } catch (err) { console.error('scene presentation failed:', err); }
+	if (!webglCoveredByFlatPage()) {
+		const canvas = renderer.domElement;
+		if (canvas && canvas.classList.contains('gs-webgl-parked')) _webglParked = true;
+		if (_webglParked) parkWebglCanvas(false);
+		if (canvas && (canvas.width < 2 || canvas.height < 2)) applyRendererSize();
+		if (sceneEnv.dim === '2.5d') {
+			try { update25dCamera(); } catch { /* 2.5D camera not ready */ }
+		}
+	}
+	gsRequestFrames(2000);
+	if (!again) return;
+	requestAnimationFrame(() => revealSceneAfterCode({ again: false }));
+}
+
 function renderSceneViewToggle() {
 	// The window top bar no longer has a 2D / 2.5D / 3D control. If one is
 	// present anyway, keep its highlight in step; always refresh Re-run.
@@ -9932,9 +9977,10 @@ async function rerunCurrentScene() {
 		for (let i = 0; i < sessionCodes.length; i++) {
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
-		applyScene2dPresentation();
+		revealSceneAfterCode();
 		if (!sceneModeHold && !sceneViewRemembered) settleLoadedScene(activeScene);
 		if (sceneEnv.dim === '2.5d') update25dCamera();
+		revealSceneAfterCode();
 		notifyCodeEditorExternalChange();
 		renderDomSceneList();
 		const btn = document.getElementById('gs-rerun-btn');
@@ -10165,7 +10211,14 @@ function ensureScene2dFromCode() {
 	if (_rerunHoldMode) return;
 	// Already showing this canvas (flat, in the 3D panel, or on the 2.5D
 	// board). An onUpdate that reads gs['2d'] must not snap the view back.
-	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') return;
+	// If the page is supposed to be flat but the canvas is still display:none,
+	// the mode was set without the presentation pass. Show it.
+	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') {
+		const root = document.getElementById('gs-2d-root');
+		const wantFlat = sceneEnv.dim === '2d' && scene2dView === 'flat';
+		if (wantFlat && root && !root.classList.contains('gs-2d-flat')) applyScene2dPresentation();
+		return;
+	}
 	if (sceneViewLocked) return;
 	sceneEnv.dim = '2d';
 	scene2dView = 'flat';
