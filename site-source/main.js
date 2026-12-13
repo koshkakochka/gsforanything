@@ -9364,7 +9364,7 @@ const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
 
 const SCENE_ENV_STORAGE_KEY = 'gs.sceneEnvironment';
-const SCENE_ENV_DEFAULT = { dim: '3d', lib2d: 'p5', lib3d: 'three' };
+const SCENE_ENV_DEFAULT = { dim: '2d', lib2d: 'p5', lib3d: 'three' };
 const SCENE_ENV_LIBS = { '2d': ['p5', 'canvas'], '3d': ['three', 'webgl'] };
 let sceneEnv = { ...SCENE_ENV_DEFAULT };
 try {
@@ -9381,9 +9381,10 @@ function currentSceneLib() {
 }
 
 const SCENE_ENV_NOTES = {
-	p5: 'The AI writes p5.js sketches (instance mode) and shows them on a panel in the scene, so they also work in a headset. p5.js loads when the sketch is created.',
-	canvas: 'The AI draws with the plain HTML canvas 2D API on a panel in the scene, with no extra library.',
-	three: 'The AI builds 3D scenes with THREE.js. This is the default.',
+	p5: 'The AI writes p5.js sketches (instance mode) on the flat page. p5.js loads when the sketch is created.',
+	'p5-window': 'The AI writes p5.js sketches (instance mode) and shows them on a panel in the scene, so they also work in a headset. p5.js loads when the sketch is created.',
+	canvas: 'The AI draws with the plain HTML canvas 2D API on the flat page, with no extra library.',
+	three: 'The AI builds 3D scenes with THREE.js.',
 	webgl: 'The AI writes raw WebGL (its own shaders and buffers) on a canvas shown in the scene, instead of THREE.js meshes.'
 };
 
@@ -9418,7 +9419,8 @@ function renderSceneEnvUi() {
 	const note = document.getElementById('dchat-dim-note');
 	if (note) {
 		const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
-		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[lib] || ''}`;
+		const noteKey = lib === 'p5' && scene2dView === 'window' ? 'p5-window' : lib;
+		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[noteKey] || ''}`;
 		note.textContent = sceneModePreference === 'auto'
 			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D, and a VR world or walkthrough is 3D.`
 			: how;
@@ -9888,6 +9890,7 @@ function applyScene2dPresentation() {
 	}
 	renderSceneEnvUi();
 	renderSceneViewToggle();
+	try { syncFlatPageP5(); } catch { /* p5 page not ready */ }
 	gsRequestFrames(800);
 }
 
@@ -10527,27 +10530,69 @@ function gsCreateCanvasSurface(opts = {}) {
 	return surface;
 }
 
-// p5.js sketch (instance mode) shown on a canvas surface. p5 normally drives
-// itself with window.requestAnimationFrame, which stops during an immersive
-// XR session, so the app's render loop calls p.redraw() instead.
+// p5 sketches created while the flat page is showing. They are not scene
+// meshes, so settling a first run does not treat them as 3D and leave the page.
+const flatPageP5 = new Set();
+const P5_OFFSCREEN_HOST = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;';
+
+function placeP5Surface(surface) {
+	if (!surface || !surface.host) return;
+	const flat = webglCoveredByFlatPage();
+	if (flat) {
+		const root = document.getElementById('gs-2d-root');
+		surface.host.classList.add('gs-p5-flat');
+		surface.host.style.cssText = '';
+		if (root && surface.host.parentElement !== root) root.appendChild(surface.host);
+		if (surface.mesh.parent) surface.mesh.parent.remove(surface.mesh);
+		driveFlatP5(surface);
+		return;
+	}
+	surface.host.classList.remove('gs-p5-flat');
+	surface.host.style.cssText = P5_OFFSCREEN_HOST;
+	if (surface.host.parentElement !== document.body) document.body.appendChild(surface.host);
+	const parent = getWorldContentParent();
+	if (surface.mesh.parent !== parent) parent.add(surface.mesh);
+	surface.mesh.visible = true;
+}
+
+function driveFlatP5(surface) {
+	if (!surface || surface._flatRaf || !surface.looping) return;
+	const step = (t) => {
+		surface._flatRaf = 0;
+		if (!flatPageP5.has(surface) || !surface.looping || !webglCoveredByFlatPage()) return;
+		try { surface._tick(t); } catch { /* the tick already logs sketch errors */ }
+		surface._flatRaf = requestAnimationFrame(step);
+	};
+	surface._flatRaf = requestAnimationFrame(step);
+}
+
+function syncFlatPageP5() {
+	for (const surface of flatPageP5) placeP5Surface(surface);
+}
+
+// p5.js sketch (instance mode). On the flat page the canvas fills that page
+// and draws on its own frame, because the WebGL loop is parked. In 3D, or
+// In 3D for a 2D scene, it is a panel. p5's own requestAnimationFrame stops
+// during an immersive XR session, so the app's render loop calls p.redraw().
 async function gsCreateP5Surface(sketch, opts = {}) {
 	if (typeof sketch !== 'function') throw new Error('gsCreateP5Surface(sketch): sketch must be a function (p) => { p.setup = ...; p.draw = ... }');
 	if (typeof window.gsRequire !== 'function') throw new Error('gsRequire is unavailable (dependency loader missing from index.html)');
 	const P5 = await window.gsRequire('p5');
+	const flat = webglCoveredByFlatPage();
 	const host = document.createElement('div');
 	host.className = 'gs-p5-host';
-	host.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;';
+	host.style.cssText = P5_OFFSCREEN_HOST;
 	document.body.appendChild(host);
 	const placeholder = document.createElement('canvas');
 	placeholder.width = opts.width || 800;
 	placeholder.height = opts.height || 600;
-	const surface = gsCreateCanvasSurface({ ...opts, canvas: placeholder, context: null, name: opts.name || 'gs-p5-surface' });
+	const surface = gsCreateCanvasSurface({ ...opts, canvas: placeholder, context: null, addToScene: !flat, name: opts.name || 'gs-p5-surface' });
 	surface.host = host;
 	surface.looping = true;
 	let lastTime = 0;
 	const wrapped = (p) => {
 		const nativeNoLoop = p.noLoop.bind(p);
-		p.loop = () => { surface.looping = true; };
+		p.loop = () => { surface.looping = true; driveFlatP5(surface); };
 		p.noLoop = () => { surface.looping = false; };
 		sketch(p);
 		nativeNoLoop(); // p5 draws once after setup, then the app drives frames
@@ -10567,6 +10612,14 @@ async function gsCreateP5Surface(sketch, opts = {}) {
 	};
 	const i = window._vrAnimations.indexOf(baseTick);
 	if (i >= 0) window._vrAnimations[i] = surface._tick;
+	const baseDispose = surface.dispose.bind(surface);
+	surface.dispose = () => {
+		if (surface._flatRaf) cancelAnimationFrame(surface._flatRaf);
+		flatPageP5.delete(surface);
+		baseDispose();
+	};
+	flatPageP5.add(surface);
+	placeP5Surface(surface);
 	return surface;
 }
 
@@ -10819,27 +10872,32 @@ window.gsSessionCode = {
 function buildGsSettingsNote() {
 	const lines = ['[GS editor settings: chosen by the user in the editor. Follow them unless this message asks for something else. Do not mention this note.]'];
 	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
-	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
+	const lib = currentSceneLib();
+	const flatP5 = sceneEnv.dim === '2d' && lib === 'p5' && scene2dView !== 'window';
+	lines.push(sceneModePreference === 'auto'
+		? `Scene mode: ${playing} (Auto). An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D.`
+		: `Scene mode: ${playing}. Stay on ${playing} unless the user explicitly asks for a different mode.`);
 	if (sceneEnv.dim === '2.5d') {
 		lines.push('This scene is 2.5D. Build it only with gs[\'2.5d\']: setSize(w, h), then layer for scenery at different distances, and raisedBox, raisedButton, raisedPanel, raisedText and token for everything else. Do not pass a tiny depth and do not move the camera. Thickness, oblique walls, light, shadows and taps come from the helper, which insets each piece by the shear so a wall never covers a neighbor\'s face or label. Tile cells edge to edge. On resize call setSize again so the whole sheared play area fits, including portrait.');
 	}
-	if (sceneEnv.dim === '2d') {
+	if (flatP5) {
+		lines.push('Environment: 2D, flat page, p5.js. This is the default. Write one p5.js sketch in instance mode on the full page: `window.mySketch = await gsCreateP5Surface((p) => { p.setup = () => { p.createCanvas(p.windowWidth, p.windowHeight); }; p.windowResized = () => p.resizeCanvas(p.windowWidth, p.windowHeight); p.draw = () => { p.background(20); /* ... */ }; });`. Call every p5 function on `p` (never global mode). Do not use gs[\'2d\'], THREE, scene.add, or a second canvas unless the user asks for 3D. The sketch fills the page. Pointer input reaches it (p.mouseX, p.mouseY, p.mouseIsPressed, p.mousePressed, p.mouseDragged). Keyboard input does not; use gsGamepad or window listeners.');
+	} else if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
 		lines.push(scene2dView === 'window'
 			? 'The same 2D canvas is also shown on a plane in the 3D world. Keep using gs[\'2d\']; do not create a second canvas.'
 			: 'The 2D scene is the full page. Do not build a THREE scene unless the user asks for 3D.');
 	}
-	const lib = currentSceneLib();
 	if (lib === 'three') {
-		lines.push('Environment: 3D, THREE.js (default). Build with THREE as usual.');
+		lines.push('Environment: 3D, THREE.js. Build with THREE as usual.');
 	} else if (lib === 'webgl') {
 		lines.push("Environment: 3D, raw WebGL. Write plain WebGL (your own shaders, buffers and gl.draw* calls) instead of THREE meshes and materials. Get a context with `const surf = gsCreateCanvasSurface({ context: 'webgl2', width: 1024, height: 768 }); const gl = surf.gl;` (it shows the canvas on a panel in the scene and re-uploads it every frame) and draw in a window._vrAnimations callback.");
-	} else if (lib === 'p5') {
-		lines.push('Environment: 2D, p5.js. Write a p5.js sketch in instance mode and show it with `window.mySketch = await gsCreateP5Surface((p) => { p.setup = () => { p.createCanvas(800, 600); }; p.draw = () => { p.background(20); /* ... */ }; });`. Call every p5 function on `p` (never global mode). The app drives p.draw every frame, also in a headset. Pointer input reaches the sketch on desktop, phone and in a headset (VR controller ray + trigger), so p.mouseX, p.mouseY, p.mouseIsPressed, p.mousePressed and p.mouseDragged work; keyboard input does not, use gsGamepad or window listeners for that.');
+	} else if (lib === 'p5' && !flatP5) {
+		lines.push('Environment: 2D, p5.js, shown in 3D. Write a p5.js sketch in instance mode and show it with `window.mySketch = await gsCreateP5Surface((p) => { p.setup = () => { p.createCanvas(800, 600); }; p.draw = () => { p.background(20); /* ... */ }; });`. Call every p5 function on `p` (never global mode). The app drives p.draw every frame, also in a headset. Pointer input reaches the sketch on desktop, phone and in a headset (VR controller ray + trigger), so p.mouseX, p.mouseY, p.mouseIsPressed, p.mousePressed and p.mouseDragged work; keyboard input does not, use gsGamepad or window listeners for that.');
 	} else if (lib === 'canvas') {
-		lines.push('Environment: 2D, blank HTML canvas (no library). Draw with the Canvas 2D API: `const surf = gsCreateCanvasSurface({ width: 1024, height: 768 }); const ctx = surf.ctx;` and animate in a window._vrAnimations callback.');
+		lines.push('Environment: 2D, blank HTML canvas (no library). Draw with gs[\'2d\'] on the flat page, as above.');
 	}
-	if (lib !== 'three') {
+	if (lib !== 'three' && !flatP5) {
 		lines.push('Canvas surface options: width, height (pixels), widthMeters (panel width, default 1.6), position [x, y, z] (default [0, 1.4, -2]). The returned object has { canvas, ctx, gl, mesh, texture, dispose() }; keep it on window to reuse it in later blocks.');
 	}
 	if (GS_DEPS) {

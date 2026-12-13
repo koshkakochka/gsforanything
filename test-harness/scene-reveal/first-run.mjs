@@ -142,7 +142,7 @@ await gsCreateP5Surface((p) => {
   p.draw = () => { p.background(220, 40, 60); p.fill(255); p.rect(80, 80, 160, 100); };
 });
 `,
-		see: (s) => s.p5 && !s.parked && s.width > 100 && !s.flat,
+		see: (s) => s.playing === '2d' && s.view === 'flat' && s.flat && s.p5Red,
 	},
 ];
 
@@ -182,7 +182,16 @@ function sampleSrc() {
 	}
 	let slab = false;
 	scene.traverse((o) => { if (o.userData && o.userData.pieceId === 'slab') slab = true; });
-	const p5 = [...document.querySelectorAll('canvas')].some((el) => el.id !== 'gs-2d-canvas' && el !== renderer.domElement && el.width > 100);
+	let p5Red = false;
+	for (const el of document.querySelectorAll('#gs-2d-root .gs-p5-host canvas, .gs-p5-host canvas')) {
+		try {
+			const ctx = el.getContext('2d');
+			if (!ctx) continue;
+			const px = ctx.getImageData(4, 4, 1, 1).data;
+			if (px[0] > 150 && px[1] < 90) p5Red = true;
+		} catch { /* canvas not readable */ }
+	}
+	const p5 = p5Red || [...document.querySelectorAll('canvas')].some((el) => el.id !== 'gs-2d-canvas' && el !== renderer.domElement && el.width > 100);
 	return {
 		playing: window.gsSceneMode.playing(),
 		pref: window.gsSceneMode.preference(),
@@ -194,6 +203,7 @@ function sampleSrc() {
 		box: !!scene.getObjectByName('shown-box'),
 		slab,
 		p5,
+		p5Red,
 		pixel: [d[0], d[1], d[2]],
 		ownPixel,
 		loop: window.gsPerf.state().loop,
