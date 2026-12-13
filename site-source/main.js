@@ -4187,6 +4187,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	// writes the viewer's saved Environment default.
 	const rememberedView = applyRememberedSceneView(data);
 	await runLoadedSceneCode(sc);
+	renderDomSceneList();
 	if (!rememberedView) settleLoadedScene(sc);
 	else if (sceneEnv.dim === '2.5d') update25dCamera();
 	customControls.setPendingSceneValues(null);
@@ -5844,38 +5845,83 @@ async function bootSharedScene() {
 
 // The Scenes tab's current-scene card: thumbnail, name and how many blocks
 // it has (its own code + what chat added). There is only ever one scene.
+function importedModelsForList() {
+	try { window.gsModelImport?.reconcile?.(); } catch { /* import not ready */ }
+	const list = (typeof window.gsImportModel?.list === 'function') ? window.gsImportModel.list() : [];
+	return list.filter((h) => h && h.id && h.inScene !== false);
+}
+
+function renderImportedModels(host, models) {
+	const wrap = document.createElement('div');
+	wrap.id = 'dchat-imported-models';
+	const label = document.createElement('div');
+	label.className = 'dchat-section-label';
+	label.textContent = 'Imported models';
+	wrap.appendChild(label);
+	for (const h of models) {
+		const row = document.createElement('div');
+		row.className = 'dchat-imported-row';
+		row.dataset.modelId = h.id;
+		const meta = document.createElement('div');
+		meta.className = 'dchat-imported-meta';
+		const name = document.createElement('div');
+		name.className = 'dchat-scene-name';
+		name.textContent = h.name || 'Model';
+		name.title = name.textContent;
+		const sub = document.createElement('div');
+		sub.className = 'dchat-scene-dates';
+		sub.textContent = h.sessionOnly ? `${h.format || 'model'} · this session only` : (h.format || 'model');
+		meta.append(name, sub);
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'dchat-btn secondary dchat-imported-delete';
+		btn.textContent = 'Delete';
+		btn.setAttribute('aria-label', `Delete ${name.textContent}`);
+		btn.addEventListener('click', () => {
+			if (typeof window.gsModelImport?.confirmDelete === 'function') window.gsModelImport.confirmDelete(h.id);
+		});
+		row.append(meta, btn);
+		wrap.appendChild(row);
+	}
+	host.appendChild(wrap);
+}
+
 function renderDomSceneList() {
 	if (!dchatCurrentScene) return;
 	dchatCurrentScene.innerHTML = '';
 	const sc = activeScene;
 	const total = (sc?.codeBlocks?.length || 0) + executedCodeBlocks.length;
-	if (!sc && total === 0) {
+	const models = importedModelsForList();
+	if (!sc && total === 0 && models.length === 0) {
 		const empty = document.createElement('div');
 		empty.className = 'dchat-scene-empty';
 		empty.textContent = 'Empty scene. Chat to build one, or use Import .vrscene.json or Community. Loading a scene replaces this one.';
 		dchatCurrentScene.appendChild(empty);
 		return;
 	}
-	const item = document.createElement('div');
-	item.className = 'dchat-scene-item active';
+	if (sc || total > 0) {
+		const item = document.createElement('div');
+		item.className = 'dchat-scene-item active';
 
-	const thumb = document.createElement('img');
-	thumb.className = 'dchat-scene-thumb';
-	if (sc?.thumbnail) thumb.src = sc.thumbnail;
+		const thumb = document.createElement('img');
+		thumb.className = 'dchat-scene-thumb';
+		if (sc?.thumbnail) thumb.src = sc.thumbnail;
 
-	const info = document.createElement('div');
-	info.className = 'dchat-scene-info';
-	const name = document.createElement('div');
-	name.className = 'dchat-scene-name';
-	name.textContent = sc?.name || 'Untitled scene';
-	name.title = name.textContent;
-	const meta = document.createElement('div');
-	meta.className = 'dchat-scene-dates';
-	meta.textContent = `Current scene · ${total} block${total === 1 ? '' : 's'}`;
-	info.append(name, meta);
+		const info = document.createElement('div');
+		info.className = 'dchat-scene-info';
+		const name = document.createElement('div');
+		name.className = 'dchat-scene-name';
+		name.textContent = sc?.name || 'Untitled scene';
+		name.title = name.textContent;
+		const meta = document.createElement('div');
+		meta.className = 'dchat-scene-dates';
+		meta.textContent = `Current scene · ${total} block${total === 1 ? '' : 's'}`;
+		info.append(name, meta);
 
-	item.append(thumb, info);
-	dchatCurrentScene.appendChild(item);
+		item.append(thumb, info);
+		dchatCurrentScene.appendChild(item);
+	}
+	if (models.length) renderImportedModels(dchatCurrentScene, models);
 }
 
 
@@ -9884,6 +9930,7 @@ async function rerunCurrentScene() {
 		if (!sceneModeHold && !sceneViewRemembered) settleLoadedScene(activeScene);
 		if (sceneEnv.dim === '2.5d') update25dCamera();
 		notifyCodeEditorExternalChange();
+		renderDomSceneList();
 		const btn = document.getElementById('gs-rerun-btn');
 		if (btn) btn.dataset.runs = String(Number(btn.dataset.runs || 0) + 1);
 		updateStatus('Scene re-run', 'connected');
@@ -10175,6 +10222,7 @@ async function replaySceneBlocks(sceneBlocks, sessionBlocks) {
 		await executeVrCode(executedCodeBlocks[i], sessionBlockKey(i));
 	}
 	try { syncCodeEditorFromState({ force: true }); } catch { /* editor not ready */ }
+	renderDomSceneList();
 }
 
 async function restoreSceneVersion(mode) {
@@ -13872,6 +13920,8 @@ initModelImport({
 	isImmersive: () => !!(renderer.xr.isPresenting || mobileXRMode === 'ar'),
 	getArGizmoActive: () => !!(arGizmoVisible || arGizmoDragging),
 	isTextEntry,
+	keyMovesCamera: (code) => keyMovesActiveCamera(code),
+	onModelsChanged: () => renderDomSceneList(),
 	importSceneFile: (file) => loadSceneFile(file)
 });
 
