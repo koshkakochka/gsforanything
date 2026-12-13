@@ -15,6 +15,7 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
+import { isCreditError, publicBudget, recordProviderUse, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
@@ -99,6 +100,28 @@ function cloudBackend(requested, fallback) {
   return chosen === "ollama" ? safe : chosen;
 }
 
+function budgetProvider(backend, env) {
+  const chosen = cloudBackend(backend, env?.LLM_BACKEND);
+  if (chosen === "agent") return null;
+  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  if (entry.provider === "claude") return "anthropic";
+  if (entry.provider === "openai" || entry.provider === "xai") return entry.provider;
+  return null;
+}
+
+async function accountChatResult(env, backend, result) {
+  const provider = budgetProvider(backend, env);
+  if (!provider || !result) return;
+  try {
+    if (result.error) {
+      const message = result.data?.error?.message || result.data?.error || "";
+      if (isCreditError(message)) await recordProviderUse(env, provider, { creditError: message });
+      return;
+    }
+    await recordProviderUse(env, provider, { usage: result.data?.usage });
+  } catch { /* ledger is best-effort */ }
+}
+
 function providerHasKey(provider, env) {
   if (provider === "agent" || provider === "ollama") return true;
   if (provider === "openai") return !!env.OPENAI_API_KEY;
@@ -144,6 +167,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     throw new Error(`Invalid JSON response: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) return { error: true, status: res.status, data: parsed };
+  const usage = usageFromProviderBody(parsed);
   const toolCalls = toolCallsFromAnthropic(parsed);
   if (toolCalls.length) parsed.toolCalls = toolCalls;
   if (Array.isArray(parsed.content)) {
@@ -152,6 +176,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
       parsed.content = [textBlock, ...parsed.content.filter((b) => b !== textBlock)];
     }
   }
+  if (usage) parsed.usage = usage;
   return { error: false, data: parsed };
 }
 
@@ -186,7 +211,8 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
   }
   const toolCalls = toolCallsFromChatCompletion(parsed);
   const answer = parsed.choices?.[0]?.message?.content || "";
-  return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
+  const usage = usageFromProviderBody(parsed);
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
 async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -216,7 +242,8 @@ async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, mo
     return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
   }
   const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
-  return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
+  const usage = usageFromProviderBody(parsed);
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
 function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -264,16 +291,21 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
   return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
 }
 
+function withUsage(body, parsed) {
+  const usage = usageFromProviderBody(parsed);
+  return usage ? { ...body, usage } : body;
+}
+
 function normalizedAnthropic(parsed) {
   const toolCalls = toolCallsFromAnthropic(parsed);
   const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === "text" && block.text).map((block) => block.text).join("") : "";
-  return { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) };
+  return withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 function normalizedOpenAI(parsed) {
   const toolCalls = toolCallsFromChatCompletion(parsed);
   const answer = parsed?.choices?.[0]?.message?.content || "";
-  return { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) };
+  return withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 async function classifyStreamResponse(res, kind) {
@@ -295,7 +327,7 @@ async function classifyStreamResponse(res, kind) {
 
 function normalizedResponses(parsed) {
   const { text, toolCalls } = toolCallsFromResponses(parsed);
-  return { content: [{ text: text || "" }], ...(toolCalls.length ? { toolCalls } : {}) };
+  return withUsage({ content: [{ text: text || "" }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
@@ -392,12 +424,14 @@ async function openChatStream(env, systemPrompt, messages, maxTokens, backend, t
   return fetchAnthropicStream(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
 }
 
-function sseResponse(source, abort, request) {
+function sseResponse(source, abort, request, env, provider) {
   const encoder = new TextEncoder();
   const onAbort = () => abort.abort();
   request.signal.addEventListener("abort", onAbort);
   const body = new ReadableStream({
     async start(controller) {
+      let usage = null;
+      let creditError = "";
       try {
         const events = source.legacy
           ? source.legacy
@@ -408,12 +442,21 @@ function sseResponse(source, abort, request) {
             : source.kind === "workers"
               ? normalizeWorkersAiStream(source.response.body, abort.signal)
               : normalizeOpenAIStream(source.response.body, abort.signal);
-        for await (const event of events) controller.enqueue(encoder.encode(encodeSseEvent(event)));
+        for await (const event of events) {
+          if (event?.type === "done" && event.usage) usage = event.usage;
+          if (event?.type === "error" && isCreditError(event.message)) creditError = event.message;
+          controller.enqueue(encoder.encode(encodeSseEvent(event)));
+        }
       } catch (err) {
         if (err?.name !== "AbortError") {
-          try { controller.enqueue(encoder.encode(encodeSseEvent({ type: "error", message: String(err.message || err).slice(0, 300) }))); } catch { /* closed */ }
+          const message = String(err.message || err).slice(0, 300);
+          if (isCreditError(message)) creditError = message;
+          try { controller.enqueue(encoder.encode(encodeSseEvent({ type: "error", message }))); } catch { /* closed */ }
         }
       } finally {
+        try {
+          if (provider) await recordProviderUse(env, provider, { usage, creditError });
+        } catch { /* ledger is best-effort */ }
         request.signal.removeEventListener("abort", onAbort);
         try { controller.close(); } catch { /* closed */ }
       }
@@ -429,8 +472,12 @@ async function streamChat(env, { prompt, messages, maxTokens, backend, tools }, 
   request.signal.addEventListener("abort", onAbort);
   try {
     const opened = await openChatStream(env, prompt, messages, maxTokens, backend, tools, abort.signal);
-    if (opened.error) return json({ error: opened.data?.error?.message || `API error: ${opened.status}` }, opened.status || 500);
-    return sseResponse(opened, abort, request);
+    const provider = budgetProvider(backend, env);
+    if (opened.error) {
+      await accountChatResult(env, backend, opened);
+      return json({ error: opened.data?.error?.message || `API error: ${opened.status}` }, opened.status || 500);
+    }
+    return sseResponse(opened, abort, request, env, provider);
   } catch (err) {
     if (err?.name === "AbortError") return new Response(null, { status: 499 });
     return json({ error: err.message || "The model stream failed." }, 500);
@@ -462,8 +509,11 @@ async function streamPreparedChatbot(env, prepared, request) {
       }
     }
     const opened = await openChatStream(env, prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
-    if (opened.error) return json({ error: String(opened.data?.error?.message || "The chatbot model failed.").slice(0, 300) }, opened.status || 502);
-    return sseResponse(opened, abort, request);
+    if (opened.error) {
+      await accountChatResult(env, prepared.backend, opened);
+      return json({ error: String(opened.data?.error?.message || "The chatbot model failed.").slice(0, 300) }, opened.status || 502);
+    }
+    return sseResponse(opened, abort, request, env, budgetProvider(prepared.backend, env));
   } catch (err) {
     if (err?.name === "AbortError") return new Response(null, { status: 499 });
     return null;
@@ -660,6 +710,36 @@ async function handleApi(request, env) {
     });
   }
 
+  if (path === "/api/token-budget" && method === "GET") {
+    const report = await publicBudget(env, request, getAvailableBackends(env));
+    return json(report, 200, { "cache-control": "no-store" });
+  }
+
+  if (path === "/api/token-budget" && method === "POST") {
+    const admin = env.TOKEN_BUDGET_ADMIN;
+    if (!admin) return json({ error: "Budget admin is not configured. Set TOKEN_BUDGET_* env vars instead." }, 404);
+    const got = request.headers.get("x-gs-budget-admin") || "";
+    if (got.length !== String(admin).length) return json({ error: "Unauthorized" }, 401);
+    let diff = 0;
+    for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ String(admin).charCodeAt(i);
+    if (diff !== 0) return json({ error: "Unauthorized" }, 401);
+    const body = await readJsonBody(request);
+    if (!body || !BUDGET_PROVIDERS.includes(body.provider)) return json({ error: "provider must be anthropic, openai, or xai" }, 400);
+    let budgetOverride;
+    if (body.budget != null) {
+      const n = Number(body.budget);
+      if (!Number.isFinite(n) || n < 0 || n > 1e12) return json({ error: "budget must be a token count" }, 400);
+      budgetOverride = Math.floor(n);
+    }
+    await recordProviderUse(env, body.provider, {
+      budgetOverride,
+      resetUsed: !!body.resetUsed,
+      clearOutOfCredits: body.clearOutOfCredits !== false && (budgetOverride != null || !!body.resetUsed),
+    });
+    const report = await publicBudget(env, request, getAvailableBackends(env));
+    return json(report);
+  }
+
   if (method === "POST" && path === "/api/mcp/proxy") {
     const body = await readJsonBody(request);
     if (body == null) return json({ error: "Invalid JSON" }, 400);
@@ -713,6 +793,11 @@ async function handleApi(request, env) {
       if (streamed) return streamed;
     }
     const result = await completePreparedChatbot(env, prepared, callLLM);
+    try {
+      const provider = budgetProvider(prepared.backend, env);
+      if (result?.body?.usage) await recordProviderUse(env, provider, { usage: result.body.usage });
+      if (result?.body?.error && isCreditError(result.body.error)) await recordProviderUse(env, provider, { creditError: result.body.error });
+    } catch { /* ledger is best-effort */ }
     return json(result.body, result.status);
   }
 
@@ -758,8 +843,10 @@ async function handleApi(request, env) {
         data = await callLLM(env, FIX_CODE_PROMPT, [{ role: "user", content: userContent }], 8192, backend);
       }
       if (data.error) {
+        await accountChatResult(env, body.backend, data);
         return json({ error: data.data.error?.message || `API error: ${data.status}` }, data.status || 500);
       }
+      await accountChatResult(env, body.backend, data);
       return json(data.data);
     } catch (error) {
       return json({ error: error.message }, 500);

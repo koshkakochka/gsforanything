@@ -112,7 +112,7 @@ export async function completePreparedChatbot(env, prepared, callLLM) {
 	const text = chatbotModelText(result?.data).trim();
 	const toolCalls = Array.isArray(result?.data?.toolCalls) ? result.data.toolCalls.slice(0, 8) : [];
 	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." } };
-	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(toolCalls.length ? { toolCalls } : {}) } };
+	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(result.data?.usage ? { usage: result.data.usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
 export async function handleChatbotTurn(env, body, ip, callLLM) {

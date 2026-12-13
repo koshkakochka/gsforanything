@@ -194,6 +194,8 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 
 	async function askModel(bot, onDelta) {
 		const backend = bot.pinnedModel || selectedModel();
+		const blocked = window.gsTokenBlockMessage?.(backend);
+		if (blocked) throw new Error(blocked);
 		const signal = chatbotAbort?.signal;
 		const response = await fetch("/api/chatbots", {
 			method: "POST",
@@ -385,6 +387,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			if (bot.abort === chatbotAbort) bot.abort = null;
 			if (ownedAbort) chatbotAbort = null;
 			render();
+			window.gsRefreshTokenBudget?.();
 		}
 	}
 
@@ -567,6 +570,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				if (id === "ollama" || info?.provider === "ollama") continue;
 				const opt = document.createElement("option");
 				opt.value = id;
+				opt.dataset.gsLabel = info.label || id;
 				opt.textContent = info.available ? (info.label || id) : `${info.label || id} — no API key`;
 				opt.disabled = !info.available;
 				if (!first && info.available) first = id;

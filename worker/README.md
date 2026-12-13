@@ -29,6 +29,16 @@ No secrets live here. `CLAUDE_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `LLM_BA
 deploys. `TRIPO_API_KEY` is the same kind of secret for the Tripo generator
 (`npx wrangler secret put TRIPO_API_KEY --env dev` on gs-dev). The KV namespace id is not a secret.
 
+Community token budgets (the pill next to the model menu) are not API keys. Set an integer token count with:
+
+```bash
+npx wrangler secret put TOKEN_BUDGET_ANTHROPIC --env dev
+npx wrangler secret put TOKEN_BUDGET_OPENAI --env dev
+npx wrangler secret put TOKEN_BUDGET_XAI --env dev
+```
+
+Omit `--env dev` for production. On dev, if a provider has no `TOKEN_BUDGET_*` value and no owner override, the Worker uses Anthropic 5,000,000, OpenAI 1,000,000, and xAI 1,000,000. Production with nothing set shows that provider as unset. Usage and an out-of-credits flag live in the `SCENES` KV key `token-ledger:v1`. To reset used tokens from the shell, delete that key (`npx wrangler kv key delete --binding SCENES token-ledger:v1` from `worker/`, with `--env dev` on gs-dev). Optional owner API: set secret `TOKEN_BUDGET_ADMIN`, then `POST /api/token-budget` with header `x-gs-budget-admin` and JSON `{ "provider": "anthropic"|"openai"|"xai", "budget": 5000000, "resetUsed": true }`. That route answers 404 until the admin secret exists.
+
 Deploy (Node ≥ 22, wrangler 4, logged in):
 
 ```bash

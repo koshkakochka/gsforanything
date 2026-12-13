@@ -928,6 +928,39 @@
 		}
 		#desktop-model-select option { background: #1f2030; color: #fff; }
 		#desktop-model-select option:disabled { color: rgba(255, 255, 255, 0.35); }
+		#gs-token-wrap { position: relative; flex: 0 0 auto; }
+		#gs-token-pill {
+			border: 1px solid rgba(255, 255, 255, 0.28);
+			background: rgba(255, 255, 255, 0.08);
+			color: #fff;
+			border-radius: 999px;
+			font-size: 12px;
+			line-height: 1.2;
+			padding: 6px 10px;
+			white-space: nowrap;
+			cursor: pointer;
+		}
+		#gs-token-pill[data-state="empty"] { color: #fecaca; border-color: rgba(248, 113, 113, 0.7); }
+		#gs-token-pop {
+			position: absolute;
+			z-index: 5;
+			top: calc(100% + 6px);
+			right: 0;
+			min-width: 220px;
+			max-width: min(280px, 80vw);
+			padding: 10px 12px;
+			border-radius: 12px;
+			background: #1c1d2b;
+			color: #fff;
+			border: 1px solid rgba(255, 255, 255, 0.16);
+			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+			font-size: 12px;
+		}
+		#gs-token-pop[hidden] { display: none; }
+		#gs-token-pop p { margin: 0 0 8px; color: rgba(255, 255, 255, 0.7); }
+		#gs-token-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+		#gs-token-pop li { display: flex; justify-content: space-between; gap: 12px; }
+		#gs-token-pop .out { color: #fecaca; }
 
 		#desktop-agent-row {
 			display: flex; flex-direction: column; gap: 6px;
@@ -3858,7 +3891,9 @@
 		html.gs-phone #dchat-prompt-editor { font-size: 16px; min-height: 140px; }
 		html.gs-phone #dchat-prompt-actions .dchat-btn { min-height: 44px; }
 		html.gs-phone #dchat-custom-prompt-pill { min-height: 44px; }
-		html.gs-phone #desktop-model-row { padding: 6px 12px; }
+		html.gs-phone #desktop-model-row { padding: 6px 12px; flex-wrap: wrap; }
+		html.gs-phone #gs-token-pill { min-height: 44px; font-size: 14px; }
+		html.gs-phone #gs-token-pop { left: 0; right: 0; max-width: none; }
 		/* Chat input: attach / camera / mic / history go behind a "More" (+)
 		   button, so the compose row is just [+] [message] [Send]. */
 		#desktop-chat-more { display: none; }
@@ -4327,6 +4362,13 @@
 			<div id="desktop-model-row">
 				<label for="desktop-model-select">Model:</label>
 				<select id="desktop-model-select"></select>
+				<div id="gs-token-wrap">
+					<button type="button" id="gs-token-pill" aria-expanded="false" aria-controls="gs-token-pop">Tokens…</button>
+					<div id="gs-token-pop" hidden role="dialog" aria-label="Community token budget">
+						<p>Tokens left for community chat, from the budgets on this server.</p>
+						<ul id="gs-token-list"></ul>
+					</div>
+				</div>
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
 			</div>
 			<div id="desktop-agent-row">

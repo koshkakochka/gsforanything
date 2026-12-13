@@ -48,6 +48,7 @@
     "dev": {
       "name": "gs-dev",
       "workers_dev": false,
+      "vars": { "GS_ENV": "dev" },
       "routes": [
         { "pattern": "dev.gsforanything.com", "custom_domain": true }
       ],
