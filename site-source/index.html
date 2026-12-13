@@ -1802,21 +1802,40 @@
 			gap: 8px;
 			min-width: 0;
 		}
-		#gs-store-search, #gs-store-sort {
+		#gs-store-search, #gs-store-when, #gs-store-order button {
 			box-sizing: border-box;
 			min-height: 40px;
 			border: 1px solid #6d7088;
-			border-radius: 10px;
 			background: #2c2e3e;
 			color: #fff;
-			font: 400 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 		}
+		#gs-store-search, #gs-store-when { border-radius: 10px; font-weight: 400; }
 		#gs-store-search {
 			flex: 1 1 9rem;
 			min-width: 0;
 			padding: 8px 12px;
 		}
-		#gs-store-sort { flex: 0 1 auto; max-width: 100%; padding: 8px 10px; }
+		#gs-store-order {
+			display: flex;
+			flex: 1 1 14rem;
+			min-width: 0;
+			border-radius: 10px;
+			overflow: hidden;
+		}
+		#gs-store-order button {
+			flex: 1 1 50%;
+			min-width: 0;
+			padding: 8px 10px;
+			border-radius: 0;
+			cursor: pointer;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		#gs-store-order button + button { border-left: 0; }
+		#gs-store-order button.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
+		#gs-store-when { flex: 0 1 auto; max-width: 100%; padding: 8px 10px; }
 		#gs-store-chips {
 			flex: 1 1 100%;
 			display: flex;
@@ -1886,7 +1905,8 @@
 			color: #f7f7fb;
 			overflow-wrap: anywhere;
 		}
-		.gs-store-byline { margin: 0; color: #c8cad8; font-size: clamp(0.85rem, 2.2cqi, 0.95rem); }
+		.gs-store-byline, .gs-store-created { margin: 0; color: #c8cad8; font-size: clamp(0.85rem, 2.2cqi, 0.95rem); }
+		.gs-store-created { color: #9eb6ff; }
 		.gs-store-blurb {
 			margin: 0;
 			color: #d5d7e4;
@@ -1953,13 +1973,14 @@
 			-webkit-line-clamp: 2;
 			-webkit-box-orient: vertical;
 		}
-		.gs-store-tile-meta {
+		.gs-store-tile-meta, .gs-store-tile-when {
 			font-size: 12px;
 			color: #b7b9c8;
 			overflow: hidden;
 			text-overflow: ellipsis;
 			white-space: nowrap;
 		}
+		.gs-store-tile-when { color: #9eb6ff; }
 		.gs-store-grid {
 			display: grid;
 			grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
@@ -4525,9 +4546,12 @@
 					<div id="dchat-community-buttons"></div>
 					<div id="gs-store-bar">
 						<input id="gs-store-search" type="search" placeholder="Search scenes" aria-label="Search scenes" autocomplete="off" />
-						<select id="gs-store-sort" aria-label="Sort and date">
-							<option value="newest">Newest</option>
-							<option value="oldest">Oldest</option>
+						<div id="gs-store-order" role="group" aria-label="Sort by creation time">
+							<button type="button" data-order="newest" class="active" aria-pressed="true">Newest first</button>
+							<button type="button" data-order="oldest" aria-pressed="false">Oldest first</button>
+						</div>
+						<select id="gs-store-when" aria-label="Created">
+							<option value="">Any time</option>
 							<option value="week">This week</option>
 							<option value="month">This month</option>
 							<option value="year">This year</option>

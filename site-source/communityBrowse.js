@@ -198,28 +198,45 @@ function typingTarget(el) {
 const SHELF_LIMIT = 8;
 const DATE_FILTERS = { week: 7, month: 31, year: 366 };
 
-function sceneTime(cs) {
-	const t = Date.parse(cs?.updatedAt || cs?.uploadedAt || cs?.createdAt || '');
+function createdTime(cs) {
+	const t = Date.parse(cs?.createdAt || '');
 	return Number.isFinite(t) ? t : 0;
+}
+
+function createdLabel(cs) {
+	const t = createdTime(cs);
+	if (!t) return { text: '', title: '' };
+	const date = new Date(t);
+	let text = '';
+	try {
+		text = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+	} catch { text = ''; }
+	let title = text;
+	try {
+		title = date.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+	} catch { /* the short date is already the hover text */ }
+	return { text, title };
 }
 
 function authorOf(cs) {
 	return (cs && cs.authorName) || 'Anonymous';
 }
 
-function inDateRange(cs, sort) {
-	const days = DATE_FILTERS[sort];
+function inDateRange(cs, when) {
+	const days = DATE_FILTERS[when];
 	if (!days) return true;
-	const t = sceneTime(cs);
+	const t = createdTime(cs);
 	if (!t) return false;
 	return Date.now() - t <= days * 86400000;
 }
 
-function sortScenes(list, sort) {
+function sortScenes(list, order) {
 	const copy = list.slice();
 	copy.sort((a, b) => {
-		const d = sceneTime(a) - sceneTime(b);
-		return sort === 'oldest' ? d : -d;
+		const d = createdTime(a) - createdTime(b);
+		if (d !== 0) return order === 'oldest' ? d : -d;
+		const id = String(a?.id || '').localeCompare(String(b?.id || ''));
+		return order === 'oldest' ? id : -id;
 	});
 	return copy;
 }
@@ -229,9 +246,14 @@ function storeState(container) {
 	return container._gsStore;
 }
 
-function readSort() {
-	const sel = document.getElementById('gs-store-sort');
-	return sel && sel.value ? sel.value : 'newest';
+function readOrder() {
+	const pressed = document.querySelector('#gs-store-order button[aria-pressed="true"]');
+	return pressed && pressed.dataset.order === 'oldest' ? 'oldest' : 'newest';
+}
+
+function readWhen() {
+	const sel = document.getElementById('gs-store-when');
+	return sel && DATE_FILTERS[sel.value] ? sel.value : '';
 }
 
 function readQuery() {
@@ -248,23 +270,19 @@ function matchesQuery(cs, query) {
 
 function visibleScenes(container) {
 	const state = storeState(container);
-	const sort = readSort();
 	const query = readQuery();
-	let list = (container._gsScenes || []).filter((cs) => cs && inDateRange(cs, sort) && matchesQuery(cs, query));
-	if (state.chip && state.chip !== 'all') {
+	let list = (container._gsScenes || []).filter((cs) => cs && inDateRange(cs, readWhen()) && matchesQuery(cs, query));
+	if (state.chip && state.chip !== 'all' && state.chip !== 'featured') {
 		list = list.filter((cs) => storeCategoryOf(cs).id === state.chip);
 	}
-	return sortScenes(list, sort);
+	return sortScenes(list, readOrder());
 }
 
 function wantsGrid(container) {
 	const state = storeState(container);
 	if (state.detailId) return false;
-	if (state.grid) return true;
-	if (state.chip && state.chip !== 'all') return true;
-	if (readQuery()) return true;
-	if (DATE_FILTERS[readSort()]) return true;
-	return false;
+	if (state.chip === 'featured' && !readQuery() && !readWhen()) return false;
+	return true;
 }
 
 function rerenderStore() {
@@ -292,16 +310,28 @@ function bindStoreChrome() {
 	if (!bar || bar.dataset.bound === '1') return;
 	bar.dataset.bound = '1';
 	const search = document.getElementById('gs-store-search');
-	const sort = document.getElementById('gs-store-sort');
+	const when = document.getElementById('gs-store-when');
 	if (search) search.addEventListener('input', () => {
 		const list = document.getElementById('dchat-community-list');
 		if (list) storeState(list).detailId = '';
 		rerenderStore();
 	});
-	if (sort) sort.addEventListener('change', () => {
+	if (when) when.addEventListener('change', () => {
 		const list = document.getElementById('dchat-community-list');
-		if (list && DATE_FILTERS[readSort()]) storeState(list).detailId = '';
+		if (list) storeState(list).detailId = '';
 		rerenderStore();
+	});
+	document.querySelectorAll('#gs-store-order button').forEach((btn) => {
+		btn.addEventListener('click', () => {
+			document.querySelectorAll('#gs-store-order button').forEach((b) => {
+				const on = b === btn;
+				b.classList.toggle('active', on);
+				b.setAttribute('aria-pressed', on ? 'true' : 'false');
+			});
+			const list = document.getElementById('dchat-community-list');
+			if (list) storeState(list).detailId = '';
+			rerenderStore();
+		});
 	});
 	const chips = document.getElementById('gs-store-chips');
 	if (!chips || chips.childElementCount) return;
@@ -323,6 +353,7 @@ function bindStoreChrome() {
 		});
 		chips.appendChild(b);
 	};
+	add('featured', 'Featured');
 	add('all', 'All');
 	for (const c of STORE_CATEGORIES) add(c.id, c.label);
 	add(STORE_OTHER.id, STORE_OTHER.label);
@@ -366,11 +397,22 @@ function openDetail(container, id) {
 	container.scrollTop = 0;
 }
 
+function createdEl(cs, className) {
+	const when = document.createElement('span');
+	when.className = className;
+	const label = createdLabel(cs);
+	when.textContent = label.text || 'Unknown date';
+	if (label.title) when.title = label.title;
+	if (cs.createdAt) when.dataset.created = cs.createdAt;
+	return when;
+}
+
 function makeTile(cs, hooks, container) {
 	const btn = document.createElement('button');
 	btn.type = 'button';
 	btn.className = 'gs-store-tile dchat-community-scene';
 	btn.dataset.sceneId = cs.id || '';
+	if (cs.createdAt) btn.dataset.created = cs.createdAt;
 	const cat = storeCategoryOf(cs);
 	btn.appendChild(artBox(cs, hooks));
 	const name = document.createElement('span');
@@ -379,7 +421,7 @@ function makeTile(cs, hooks, container) {
 	const meta = document.createElement('span');
 	meta.className = 'gs-store-tile-meta';
 	meta.textContent = `${authorOf(cs)} · ${cat.label}`;
-	btn.append(name, meta);
+	btn.append(name, meta, createdEl(cs, 'gs-store-tile-when'));
 	btn.addEventListener('click', () => openDetail(container, cs.id));
 	return btn;
 }
@@ -433,7 +475,9 @@ function renderHero(parent, cs, hooks, container) {
 	const by = document.createElement('p');
 	by.className = 'gs-store-byline';
 	const cat = storeCategoryOf(cs);
-	by.textContent = `by ${authorOf(cs)} · ${cat.label}`;
+	const made = createdLabel(cs);
+	by.textContent = `by ${authorOf(cs)} · ${cat.label}${made.text ? ` · ${made.text}` : ''}`;
+	if (made.title) by.title = made.title;
 	const blurb = document.createElement('p');
 	blurb.className = 'gs-store-blurb';
 	const desc = String(cs.description || '').trim();
@@ -459,20 +503,20 @@ function renderHero(parent, cs, hooks, container) {
 function renderHome(container, scenes, hooks) {
 	const home = document.createElement('div');
 	home.className = 'gs-store-home';
-	const featured = scenes.find((cs) => hooks.thumbUrl(cs)) || scenes[0];
+	const newest = sortScenes(scenes, 'newest');
+	const featured = newest.find((cs) => hooks.thumbUrl(cs)) || newest[0];
 	if (featured) renderHero(home, featured, hooks, container);
-	const noteworthy = scenes.filter((cs) => cs !== featured);
+	const noteworthy = newest.filter((cs) => cs !== featured);
 	if (noteworthy.length) {
 		home.appendChild(shelf('New & Noteworthy', noteworthy, hooks, container, () => {
 			const state = storeState(container);
 			state.chip = 'all';
-			state.grid = true;
 			state.detailId = '';
 			rerenderStore();
 		}));
 	}
 	const groups = new Map();
-	for (const cs of scenes) {
+	for (const cs of newest) {
 		const cat = storeCategoryOf(cs);
 		if (!groups.has(cat.id)) groups.set(cat.id, []);
 		groups.get(cat.id).push(cs);
@@ -495,13 +539,13 @@ function renderHome(container, scenes, hooks) {
 
 function gridTitle(container) {
 	const state = storeState(container);
-	const sort = readSort();
 	const query = readQuery();
+	const when = readWhen();
 	const parts = [];
-	if (state.chip && state.chip !== 'all') parts.push(storeCategoryById(state.chip).label);
-	else if (DATE_FILTERS[sort]) parts.push({ week: 'This week', month: 'This month', year: 'This year' }[sort]);
-	else if (state.grid) parts.push(sort === 'oldest' ? 'Oldest' : 'All scenes');
-	else parts.push('Scenes');
+	const wholeCatalog = !state.chip || state.chip === 'all' || state.chip === 'featured';
+	if (wholeCatalog) parts.push(readOrder() === 'oldest' ? 'All · Oldest first' : 'All · Newest first');
+	else parts.push(storeCategoryById(state.chip).label);
+	if (when) parts.push({ week: 'This week', month: 'This month', year: 'This year' }[when]);
 	if (query) parts.push(`“${query}”`);
 	return parts.join(' · ');
 }
@@ -513,12 +557,18 @@ function renderGrid(container, scenes, hooks) {
 	head.className = 'gs-store-shelf-head';
 	const h = document.createElement('h2');
 	h.textContent = gridTitle(container);
+	const loaded = (container._gsScenes || []).length;
+	const total = Number(hooks.totalCount) || loaded;
 	const count = document.createElement('span');
 	count.className = 'gs-store-count';
-	count.textContent = scenes.length === 1 ? '1 scene' : `${scenes.length} scenes`;
+	const noun = scenes.length === 1 ? '1 scene' : `${scenes.length} scenes`;
+	count.textContent = total > loaded ? `${noun} · loading the rest` : noun;
 	head.append(h, count);
 	const grid = document.createElement('div');
 	grid.className = 'gs-store-grid';
+	grid.dataset.order = readOrder();
+	grid.dataset.loaded = String(loaded);
+	grid.dataset.total = String(total);
 	if (!scenes.length) {
 		const empty = document.createElement('p');
 		empty.className = 'dchat-scene-empty';
@@ -594,6 +644,12 @@ function renderDetail(container, cs, hooks) {
 	const by = document.createElement('p');
 	by.className = 'gs-store-byline gs-comm-author';
 	by.textContent = `by ${authorOf(cs)}`;
+	const created = document.createElement('p');
+	created.className = 'gs-store-created';
+	const made = createdLabel(cs);
+	created.textContent = made.text ? `Created ${made.text}` : 'Created date unknown';
+	if (made.title) created.title = made.title;
+	if (cs.createdAt) created.dataset.created = cs.createdAt;
 	const dates = document.createElement('div');
 	hooks.appendDates?.(dates, cs);
 	const genreRow = document.createElement('div');
@@ -624,7 +680,7 @@ function renderDetail(container, cs, hooks) {
 	const comments = document.createElement('section');
 	comments.className = 'gs-comm-comments gs-comm-comments-inline';
 	comments.setAttribute('aria-label', 'Comments');
-	main.append(title, by, dates, genreRow, actions, descWrap, comments);
+	main.append(title, by, created, dates, genreRow, actions, descWrap, comments);
 	layout.append(art, main);
 	page.append(back, layout);
 	renderComments(comments, cs, hooks);
