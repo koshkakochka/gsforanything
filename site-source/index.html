@@ -1001,6 +1001,24 @@
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		.gs-agent-mcp { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
+		.gs-agent-mcp-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+		.gs-agent-mcp-actions > button,
+		.gs-agent-mcp-more summary,
+		.gs-agent-mcp-more button {
+			background: rgba(255, 255, 255, 0.1); color: #fff;
+			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.35));
+			border-radius: 6px; font-size: 12px; font-weight: 700; padding: 6px 10px; cursor: pointer;
+		}
+		.gs-agent-mcp-download { background: linear-gradient(135deg, #4f46e5, #6d28d9) !important; border-color: #818cf8 !important; }
+		.gs-agent-mcp-more { position: relative; }
+		.gs-agent-mcp-more summary { list-style: none; }
+		.gs-agent-mcp-more summary::-webkit-details-marker { display: none; }
+		.gs-agent-mcp-more[open] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+		.gs-agent-mcp-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		html.gs-phone .gs-agent-mcp-actions > button,
+		html.gs-phone .gs-agent-mcp-more summary,
+		html.gs-phone .gs-agent-mcp-more button { min-height: 44px; flex: 1 1 calc(50% - 6px); }
 		#dchat-theme-agent-note {
 			margin: 0 0 8px; font-size: 12px; line-height: 1.35; color: rgba(255, 255, 255, 0.78);
 		}
@@ -3404,7 +3422,8 @@
 		#gs-chatbots-pair { padding: 0 12px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
 		#gs-chatbots-pair:disabled { opacity: 0.7; }
 		#gs-chatbots-pair-status { font-size: 12px; color: rgba(255,255,255,0.8); }
-		#gs-chatbots-pair-code { font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
+		#gs-chatbots-pair-code { flex: 1 1 100%; font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
+		#gs-chatbots-mcp-get { flex: 1 1 100%; }
 		#gs-chatbots-use-agent-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-model-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-target,
@@ -4330,6 +4349,18 @@
 				<button type="button" id="gs-chatbots-pair">Pair agent</button>
 				<span id="gs-chatbots-pair-status"></span>
 				<div id="gs-chatbots-pair-code" hidden></div>
+				<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
+					<div class="gs-agent-mcp-actions">
+						<button type="button" class="gs-agent-mcp-download" title="Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. VS Code: add an HTTP MCP server with this file's URL.">Download MCP</button>
+						<details class="gs-agent-mcp-more">
+							<summary>More</summary>
+							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
+							<button type="button" class="gs-agent-mcp-cursor">Add to Cursor</button>
+							<button type="button" class="gs-agent-mcp-stdio" title="stdio wrapper for apps that cannot open a remote MCP URL. Needs Node and npx.">Older apps</button>
+						</details>
+					</div>
+					<p class="gs-agent-mcp-help">Saves gsforanything-mcp.json for Claude Desktop, Cursor, VS Code, or Claude Code, pointed at this site. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+				</div>
 				<label id="gs-chatbots-use-agent-label" for="gs-chatbots-use-agent">
 					<input type="checkbox" id="gs-chatbots-use-agent" />
 					Use external agent for chatbots
@@ -4386,6 +4417,18 @@
 				<div id="desktop-agent-code" hidden>
 					<div id="desktop-agent-code-value"></div>
 					<div id="desktop-agent-expiry"></div>
+				</div>
+				<div id="desktop-agent-mcp" class="gs-agent-mcp" hidden>
+					<div class="gs-agent-mcp-actions">
+						<button type="button" class="gs-agent-mcp-download" title="Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. VS Code: add an HTTP MCP server with this file's URL.">Download MCP</button>
+						<details class="gs-agent-mcp-more">
+							<summary>More</summary>
+							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
+							<button type="button" class="gs-agent-mcp-cursor">Add to Cursor</button>
+							<button type="button" class="gs-agent-mcp-stdio" title="stdio wrapper for apps that cannot open a remote MCP URL. Needs Node and npx.">Older apps</button>
+						</details>
+					</div>
+					<p class="gs-agent-mcp-help">Saves gsforanything-mcp.json for Claude Desktop, Cursor, VS Code, or Claude Code, pointed at this site. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
 				</div>
 				<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 			</div>

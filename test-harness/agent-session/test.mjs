@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAgentHub } from '../../site-source/agentHub.js';
 import { handleAgentHttp, serveAgentHttp } from '../../site-source/agentApi.js';
-import { describeAgentRow } from '../../site-source/agentLink.js';
+import { cursorMcpInstallUrl, describeAgentRow, mcpClientConfig, mcpServerEntry } from '../../site-source/agentLink.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const script = path.join(root, 'skills/gsforanything/scripts/gs-agent.mjs');
@@ -467,6 +467,73 @@ test('pairing row keeps a new code visible while an agent is connected', () => {
 	const failed = describeAgentRow({ session: true, paired: true, agentName: 'GSForAnything Agent', error: 'Could not create a pairing code.' }, now);
 	assert.equal(failed.status, 'Could not create a pairing code.');
 	assert.equal(failed.help, 'Could not create a pairing code.');
+	assert.equal(waiting.showMcp, true);
+	assert.equal(describeAgentRow({ session: false }, now).showMcp, false);
+});
+
+test('downloaded MCP token outlives the pairing code and does not take the chat slot', async () => {
+	const hub = createAgentHub();
+	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const first = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/mcp`, {
+		token: created.browserToken,
+		body: {},
+	}));
+	assert.equal(first.status, 200);
+	assert.equal(first.body.sessionId, created.sessionId);
+	assert.match(first.body.token, /^[0-9a-f]{64}$/);
+	const again = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/mcp`, {
+		token: created.browserToken,
+		body: {},
+	}));
+	assert.equal(again.body.token, first.body.token);
+	const view = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: created.browserToken }));
+	assert.equal(view.body.paired, false);
+	assert.equal(view.body.pairingCode, created.pairingCode);
+	assert.equal(view.body.token, undefined);
+	const posted = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: first.body.token,
+		body: { role: 'assistant', text: 'from the downloaded config' },
+	}));
+	assert.equal(posted.status, 200);
+	const denied = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/mcp`, {
+		token: first.body.token,
+		body: {},
+	}));
+	assert.equal(denied.status, 403);
+	const paired = await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.pairingCode, agentName: 'Still works' },
+	}));
+	assert.equal(paired.status, 200);
+	const still = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: first.body.token }));
+	assert.equal(still.status, 200);
+	assert.equal(still.body.you, 'agent');
+	const restored = createAgentHub({ snapshot: hub.exportSnapshot() });
+	const after = await handleAgentHttp(restored, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: first.body.token }));
+	assert.equal(after.status, 200);
+	await handleAgentHttp(restored, req('POST', `/api/agent/sessions/${created.sessionId}/disconnect`, {
+		token: created.browserToken,
+		body: {},
+	}));
+	const dead = await handleAgentHttp(restored, req('GET', `/api/agent/sessions/${created.sessionId}`, { token: first.body.token }));
+	assert.equal(dead.status, 401);
+
+	const config = mcpClientConfig('https://dev.gsforanything.com', { token: 'config-token', sessionId: created.sessionId });
+	assert.equal(config.mcpServers.gsforanything.url, 'https://dev.gsforanything.com/primaryMCP');
+	assert.equal(config.mcpServers.gsforanything.type, 'http');
+	assert.equal(config.mcpServers.gsforanything.headers.Authorization, 'Bearer config-token');
+	assert.equal(config.mcpServers.gsforanything.headers['X-GS-Session-Id'], created.sessionId);
+	assert.equal(JSON.stringify(config).includes(created.pairingCode), false);
+	const stdio = mcpClientConfig('https://dev.gsforanything.com', { token: 'config-token', sessionId: created.sessionId }, 'stdio');
+	assert.equal(stdio.mcpServers.gsforanything.command, 'npx');
+	assert.ok(stdio.mcpServers.gsforanything.args.includes('mcp-remote'));
+	assert.ok(stdio.mcpServers.gsforanything.args.includes('https://dev.gsforanything.com/primaryMCP'));
+	const link = cursorMcpInstallUrl(mcpServerEntry('https://dev.gsforanything.com', { token: 'config-token', sessionId: 's_abc' }));
+	assert.match(link, /^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=gsforanything&config=/);
+	const encoded = new URL(link).searchParams.get('config').replace(/-/g, '+').replace(/_/g, '/');
+	const padded = encoded + '='.repeat((4 - (encoded.length % 4)) % 4);
+	const decoded = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+	assert.equal(decoded.url, 'https://dev.gsforanything.com/primaryMCP');
+	assert.equal(decoded.headers['X-GS-Session-Id'], 's_abc');
 });
 
 test('theme channel is optional, filterable, and does not satisfy a scene wait', async () => {

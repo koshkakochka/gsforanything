@@ -6,7 +6,7 @@
 import { builtinProviders } from "../worker/modelGenerators/providers.js";
 import { createModelGen } from "../worker/modelGenerators/registry.js";
 
-const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect))?$/;
+const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect|mcp))?$/;
 const MODEL_GEN_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})\/model-gen(?:\/([A-Za-z0-9_-]+))?$/;
 
 const CORS = {
@@ -66,7 +66,8 @@ function discovery(origin, hub, ephemeral, warningText) {
 			{ method: "GET", path: "/api/agent/sessions/:id", who: "either" },
 			{ method: "DELETE", path: "/api/agent/sessions/:id", who: "browser" },
 			{ method: "POST", path: "/api/agent/sessions/:id/pairing", who: "browser", note: "Mint a new pairing code. Using it replaces the connected agent." },
-			{ method: "POST", path: "/api/agent/sessions/:id/disconnect", who: "either", note: "Drops the agent token. The session stays so a new code can be issued." },
+			{ method: "POST", path: "/api/agent/sessions/:id/disconnect", who: "either", note: "Drops the agent token and the downloaded MCP token. The session stays so a new code can be issued." },
+			{ method: "POST", path: "/api/agent/sessions/:id/mcp", who: "browser", note: "Returns a bearer token for a downloaded MCP config. It does not use or clear the pairing code, and it does not mark the chat agent as connected." },
 			{ method: "POST", path: "/api/agent/sessions/:id/messages", who: "either", body: { role: "user|assistant|system", text: "...", channel: "scene|theme (default scene)", clientId: "optional", waitFor: "user|assistant|system|any", waitMs: 20000 } },
 			{ method: "GET", path: "/api/agent/sessions/:id/events?after=<cursor>&waitMs=<ms>&waitFor=<role>&channel=<scene|theme>", who: "either", note: "Long-poll. Omit channel to receive every event. waitMs is capped at 20 seconds." },
 			{ method: "GET", path: "/api/agent/sessions/:id/stream?after=<cursor>", who: "either", note: "Server-sent events: hello, message, scene, status, ping." },
@@ -233,6 +234,7 @@ export async function handleAgentHttp(hub, req) {
 	if (!action && method === "GET") return present(hub.getSession(sessionId, token));
 	if (!action && method === "DELETE") return present(hub.deleteSession(sessionId, token));
 	if (action === "pairing" && method === "POST") return present(hub.issuePairing(sessionId, token), extra);
+	if (action === "mcp" && method === "POST") return present(hub.issueMcpAccess(sessionId, token), extra);
 	if (action === "disconnect" && method === "POST") return present(hub.disconnect(sessionId, token));
 	if (action === "messages" && method === "POST") {
 		return present(await hub.postMessage(sessionId, token, req.body || {}, req.signal));

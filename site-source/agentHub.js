@@ -247,6 +247,7 @@ export function createAgentHub(options = {}) {
 				id: s.id,
 				browserToken: s.browserToken,
 				agentToken: s.agentToken,
+				mcpClientToken: s.mcpClientToken || null,
 				agentName: s.agentName,
 				pairingCode: s.pairingCode,
 				pairingExpiresAt: s.pairingExpiresAt,
@@ -276,6 +277,7 @@ export function createAgentHub(options = {}) {
 				id: row.id,
 				browserToken: row.browserToken,
 				agentToken: row.agentToken || null,
+				mcpClientToken: row.mcpClientToken || null,
 				agentName: row.agentName || null,
 				pairingCode: row.pairingCode || null,
 				pairingExpiresAt: row.pairingExpiresAt || 0,
@@ -400,6 +402,7 @@ export function createAgentHub(options = {}) {
 		if (!session || typeof token !== "string" || !token) return null;
 		if (tokenEquals(token, session.browserToken)) return "browser";
 		if (session.agentToken && tokenEquals(token, session.agentToken)) return "agent";
+		if (session.mcpClientToken && tokenEquals(token, session.mcpClientToken)) return "agent";
 		return null;
 	}
 
@@ -485,6 +488,7 @@ export function createAgentHub(options = {}) {
 			id: `s_${randomHex(8)}`,
 			browserToken: randomHex(32),
 			agentToken: null,
+			mcpClientToken: null,
 			agentName: null,
 			pairingCode: code,
 			pairingExpiresAt: t + limits.pairingTtlMs,
@@ -582,11 +586,30 @@ export function createAgentHub(options = {}) {
 		};
 	}
 
+	function issueMcpAccess(sessionId, token) {
+		const found = requireSession(sessionId, token);
+		if (!found.ok) return found;
+		if (found.kind !== "browser") return fail(403, "Only the GS window can prepare an MCP config for this session.");
+		const session = found.session;
+		if (!session.mcpClientToken) {
+			session.mcpClientToken = randomHex(32);
+			session.lastActivity = now();
+			mutate();
+		}
+		return {
+			ok: true,
+			sessionId: session.id,
+			token: session.mcpClientToken,
+			expiresAt: new Date(session.hardExpiresAt).toISOString(),
+		};
+	}
+
 	function disconnect(sessionId, token) {
 		const found = requireSession(sessionId, token);
 		if (!found.ok) return found;
 		const session = found.session;
 		session.agentToken = null;
+		session.mcpClientToken = null;
 		session.agentName = null;
 		session.lastActivity = now();
 		pushEvent(session, { type: "status", paired: false, agentName: null });
@@ -772,6 +795,7 @@ export function createAgentHub(options = {}) {
 		pair,
 		getSession,
 		issuePairing,
+		issueMcpAccess,
 		disconnect,
 		deleteSession,
 		postMessage,

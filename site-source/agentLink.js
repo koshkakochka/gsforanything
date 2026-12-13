@@ -46,11 +46,46 @@ export function describeAgentRow(state, now = Date.now()) {
 		showDisconnect: paired,
 		showConnect: !state.session,
 		showNew: !!state.session,
+		showMcp: !!state.session,
 		status,
 		help,
 		expiry,
 		code,
 	};
+}
+
+export const MCP_CONFIG_HELP = "Saves gsforanything-mcp.json for Claude Desktop (claude_desktop_config.json), Cursor (~/.cursor/mcp.json), Claude Code (.mcp.json), or VS Code (an HTTP MCP server). It uses this site, not the one-time pairing code, so it keeps working after that code expires. Download again after Disconnect. Do not share the file.";
+
+export function mcpServerEntry(origin, access) {
+	const base = String(origin || "").replace(/\/+$/, "");
+	const entry = { type: "http", url: `${base}/primaryMCP` };
+	if (access?.token && access?.sessionId) {
+		entry.headers = {
+			Authorization: `Bearer ${access.token}`,
+			"X-GS-Session-Id": access.sessionId,
+		};
+	}
+	return entry;
+}
+
+export function mcpClientConfig(origin, access, transport = "http") {
+	const http = mcpServerEntry(origin, access);
+	if (transport === "stdio") {
+		const args = ["-y", "mcp-remote", http.url];
+		if (http.headers) {
+			for (const [name, value] of Object.entries(http.headers)) args.push("--header", `${name}: ${value}`);
+		}
+		return { mcpServers: { gsforanything: { command: "npx", args } } };
+	}
+	return { mcpServers: { gsforanything: http } };
+}
+
+export function cursorMcpInstallUrl(entry) {
+	const bytes = new TextEncoder().encode(JSON.stringify(entry));
+	let bin = "";
+	for (const b of bytes) bin += String.fromCharCode(b);
+	const config = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+	return `cursor://anysphere.cursor-deeplink/mcp/install?name=gsforanything&config=${config}`;
 }
 
 export function createAgentLink(hooks) {
@@ -112,6 +147,7 @@ export function createAgentLink(hooks) {
 		else if (code) code.textContent = view.code;
 		if (expiry) expiry.textContent = view.expiry;
 		setHidden(code, !view.showCode);
+		for (const el of document.querySelectorAll(".gs-agent-mcp")) setHidden(el, !view.showMcp);
 		setHidden(connectBtn(), !view.showConnect);
 		setHidden(copyBtn(), !view.showCopy);
 		setHidden(newBtn(), !view.showNew);
@@ -423,6 +459,55 @@ export function createAgentLink(hooks) {
 	connectBtn()?.addEventListener("click", () => {
 		ensureSession().catch((err) => showRowError(err));
 	});
+	function downloadJson(filename, data) {
+		const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = filename;
+		link.rel = "noopener";
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1500);
+	}
+
+	async function mcpAccess() {
+		await ensureSession();
+		const data = await request("POST", "/mcp", {});
+		if (!data?.token || !data.sessionId) throw new Error("Could not prepare an MCP config.");
+		return data;
+	}
+
+	async function runMcpAction(kind) {
+		const access = await mcpAccess();
+		const origin = window.location.origin;
+		const config = mcpClientConfig(origin, access, kind === "stdio" ? "stdio" : "http");
+		if (kind === "copy") {
+			await navigator.clipboard.writeText(JSON.stringify(config, null, 2));
+			hooks.onStatus?.("MCP config copied");
+			return;
+		}
+		if (kind === "cursor") {
+			window.location.assign(cursorMcpInstallUrl(mcpServerEntry(origin, access)));
+			hooks.onStatus?.("Opening Cursor");
+			return;
+		}
+		downloadJson(kind === "stdio" ? "gsforanything-mcp-stdio.json" : "gsforanything-mcp.json", config);
+		hooks.onStatus?.(kind === "stdio" ? "Downloaded the older-apps MCP config" : "Downloaded the MCP config");
+	}
+
+	document.addEventListener("click", (event) => {
+		const button = event.target?.closest?.(".gs-agent-mcp-download, .gs-agent-mcp-copy, .gs-agent-mcp-cursor, .gs-agent-mcp-stdio");
+		if (!button || button.disabled) return;
+		const kind = button.classList.contains("gs-agent-mcp-copy") ? "copy"
+			: button.classList.contains("gs-agent-mcp-cursor") ? "cursor"
+			: button.classList.contains("gs-agent-mcp-stdio") ? "stdio"
+			: "download";
+		button.disabled = true;
+		runMcpAction(kind).catch((err) => showRowError(err)).finally(() => { button.disabled = false; });
+	});
+
 	copyBtn()?.addEventListener("click", async () => {
 		if (!pairingCode) return;
 		try {
