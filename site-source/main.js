@@ -12513,6 +12513,7 @@ function clearHdriEnvironment() {
 	syncHdriPresetButtons();
 	applyEnvironmentMode();
 	setHdriStatus('Cleared', '');
+	gsRequestFrames(1500);
 }
 
 async function loadHdriTextureFromUrl(url, format = hdriFormatFromName(url)) {
@@ -12529,8 +12530,25 @@ async function loadHdriTextureFromUrl(url, format = hdriFormatFromName(url)) {
  *   remembered as the user's default; see applySceneEnvironmentHdri)
  * Resolves true when this HDRI is now active.
  */
-async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file = null, format = null, fromScene = null } = {}) {
+/**
+ * The draw loop stops when nothing is moving, and a blank flat page parks
+ * WebGL entirely. Environment changes update Three.js immediately, but the
+ * canvas stays on the last frame until something else (a chat reply) calls
+ * gsRequestFrames. Wake a draw here. A sky chosen on an empty flat page
+ * also opens the 3D view, or the HDRI stays behind the parked canvas.
+ */
+function presentEnvironmentChange({ revealSky = false } = {}) {
+	if (revealSky && webglCoveredByFlatPage() && !sceneHasCode() && !(scene2dRuntime && scene2dRuntime.api && scene2dRuntime.api.hasContent)) {
+		setSceneModePreference('3d', { persist: false });
+	}
+	gsRequestFrames(2500);
+}
+
+async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file = null, format = null, fromScene = null, show = true } = {}) {
 	if (!url) return false;
+	// Unpark before the download so PMREM samples a full-size renderer and
+	// the solid colour is already on screen while the file arrives.
+	if (show) presentEnvironmentChange({ revealSky: true });
 	const seq = ++hdriApplySeq;
 	const fmt = format || (file ? hdriFormatFromName(file.name) : hdriFormatFromName(url));
 	setHdriStatus('Loading…', 'pending');
@@ -12571,6 +12589,7 @@ async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file =
 		setHdriStatus(fromScene ? 'Loaded from the scene (kept with it when shared)'
 			: hdriLocalFile ? 'Loaded (local file — uploaded with Community scenes)'
 			: hdriPersistUrl ? 'Loaded (URL kept for reload)' : 'Loaded', 'ok');
+		presentEnvironmentChange({ revealSky: !!show });
 		return true;
 	} catch (err) {
 		if (seq !== hdriApplySeq) return 'superseded';
@@ -12649,7 +12668,7 @@ function restoreUserHdri() {
 	try { saved = localStorage.getItem(HDRI_URL_STORAGE_KEY); } catch { /* ignore */ }
 	if (saved && /^https?:\/\//i.test(saved)) {
 		if (dchatHdriUrl) dchatHdriUrl.value = saved;
-		return applyHdriFromUrl(saved, { persist: true });
+		return applyHdriFromUrl(saved, { persist: true, show: false });
 	}
 	hdriApplySeq += 1;
 	disposeHdriTextures({ revokeBlob: true });
@@ -12692,7 +12711,7 @@ function applySceneEnvironmentHdri(data) {
 		return Promise.resolve('');
 	}
 	if (dchatHdriUrl && desc.kind === 'url') dchatHdriUrl.value = url;
-	return applyHdriFromUrl(url, { format: desc.format, fromScene: desc }).then((ok) => {
+	return applyHdriFromUrl(url, { format: desc.format, fromScene: desc, show: false }).then((ok) => {
 		// 'superseded' means a newer setHDRI or Clear won; don't undo that load.
 		if (ok) return '';
 		if (dchatHdriBg) dchatHdriBg.checked = prevBackground;
@@ -12725,6 +12744,7 @@ function resetSceneLookDefaults() {
 	applyExposure(DEFAULT_EXPOSURE);
 	applyEnvironmentMode();
 	renderDomEnv();
+	gsRequestFrames(1500);
 }
 
 function applyExposure(value) {
@@ -12749,6 +12769,7 @@ function setBackgroundHex(hex) {
 	vrBgLight = hsl.l;
 	applyEnvironmentMode();
 	renderDomEnv();
+	gsRequestFrames(1500);
 }
 
 function readFogRecord() {
@@ -12908,6 +12929,7 @@ const GSEnvironment = {
 			applyHdriIntensityRotation();
 			applyEnvironmentMode();
 			syncHdriPresetButtons();
+			presentEnvironmentChange({ revealSky: true });
 		}
 		noteEnvironmentChanged();
 		return this.get();
@@ -12924,6 +12946,7 @@ const GSEnvironment = {
 			if (!next) throw new Error('GS.environment.setFog expects { color, near, far }, { color, density }, or null');
 			applyFogRecord(next);
 		}
+		gsRequestFrames(1500);
 		noteEnvironmentChanged();
 		return this.get();
 	},
@@ -12933,12 +12956,14 @@ const GSEnvironment = {
 		const sun = o.sun != null ? o.sun : o.key;
 		if (sun != null && Number.isFinite(Number(sun))) directionalLight.intensity = Math.min(20, Math.max(0, Number(sun)));
 		if (o.exposure != null) applyExposure(o.exposure);
+		gsRequestFrames(1500);
 		noteEnvironmentChanged();
 		return this.get();
 	},
 	setExposure(value) {
 		if (!Number.isFinite(Number(value))) throw new Error('GS.environment.setExposure expects a number');
 		applyExposure(value);
+		gsRequestFrames(1500);
 		noteEnvironmentChanged();
 		return this.get();
 	},
@@ -13112,6 +13137,7 @@ function initHdriControls() {
 		if (Number.isFinite(intensity)) hdriIntensity = Math.min(8, Math.max(0, intensity));
 		if (Number.isFinite(rotation)) hdriRotationDeg = rotation;
 		applyHdriIntensityRotation();
+		gsRequestFrames(1500);
 		noteEnvironmentChanged();
 	};
 	if (dchatHdriIntensity) dchatHdriIntensity.addEventListener('input', onLook);
@@ -13121,6 +13147,7 @@ function initHdriControls() {
 		dchatHdriBg.addEventListener('change', () => {
 			hdriUseAsBackground = dchatHdriBg.checked;
 			applyEnvironmentMode();
+			gsRequestFrames(1500);
 		});
 	}
 	if (dchatHdriPick && dchatHdriFile) {
