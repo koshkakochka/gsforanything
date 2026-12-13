@@ -135,6 +135,84 @@ export function applyGenreToRecord(record, parsed) {
 	return record;
 }
 
+// Storefront shelves. These are a friendlier view of the stored genre and
+// sub-genre (ids above stay the KV values). "Other" is uncategorized.
+// `storage` is what a shelf choice writes back. `match` reads a stored pair.
+// `infer` guesses a shelf from a title or description when nothing is stored.
+export const STORE_CATEGORIES = [
+	{
+		id: 'games',
+		label: 'Games',
+		storage: { genre: 'games', subGenre: 'other' },
+		match: (g) => g.genre === 'games' && g.subGenre !== 'rhythm-music' && g.subGenre !== 'party-multiplayer',
+		infer: /\b(game|games|chess|puzzle|shooter|racing|platformer|arcade|quest|rpg)\b/i,
+	},
+	{
+		id: 'art',
+		label: 'Art',
+		storage: { genre: 'interactive-experiences', subGenre: 'art-installations' },
+		match: (g) => g.genre === 'interactive-experiences' && (g.subGenre === 'art-installations' || g.subGenre === 'generative-art'),
+		infer: /\b(art|sketch|paint|drawing|garden|generative|sculpture)\b/i,
+	},
+	{
+		id: 'music',
+		label: 'Music',
+		storage: { genre: 'interactive-experiences', subGenre: 'music-visualizers' },
+		match: (g) => (g.genre === 'games' && g.subGenre === 'rhythm-music') || (g.genre === 'interactive-experiences' && g.subGenre === 'music-visualizers'),
+		infer: /\b(music|song|audio|rhythm|beat|visualizer|melody)\b/i,
+	},
+	{
+		id: 'educational',
+		label: 'Educational',
+		storage: { genre: 'interactive-experiences', subGenre: 'educational' },
+		match: (g) => g.genre === 'interactive-experiences' && g.subGenre === 'educational',
+		infer: /\b(learn|lesson|tutorial|school|teach|quiz|math|education)\b/i,
+	},
+	{
+		id: 'social',
+		label: 'Social',
+		storage: { genre: 'games', subGenre: 'party-multiplayer' },
+		match: (g) => (g.genre === 'games' && g.subGenre === 'party-multiplayer') || (g.genre === 'interactive-experiences' && g.subGenre === 'storytelling'),
+		infer: /\b(chat|social|friend|multiplayer|party|together)\b/i,
+	},
+	{
+		id: 'tools',
+		label: 'Tools',
+		storage: { genre: 'interactive-experiences', subGenre: 'tech-demos' },
+		match: (g) => g.genre === 'interactive-experiences' && (g.subGenre === 'data-visualization' || g.subGenre === 'tech-demos'),
+		infer: /\b(tool|editor|utility|calculator|converter|dashboard)\b/i,
+	},
+	{
+		id: 'experimental',
+		label: 'Experimental',
+		storage: { genre: 'interactive-experiences', subGenre: 'shader-demos' },
+		match: (g) => g.genre === 'interactive-experiences' && (g.subGenre === 'shader-demos' || g.subGenre === 'virtual-tours-spaces' || g.subGenre === 'relaxation-meditation' || g.subGenre === 'other'),
+		infer: /\b(experiment|prototype|demo|meditation|tour|shader)\b/i,
+	},
+];
+
+export const STORE_OTHER = { id: 'other', label: 'Other', storage: { genre: '', subGenre: '' } };
+
+export function storeCategoryById(id) {
+	if (!id || id === 'other') return STORE_OTHER;
+	return STORE_CATEGORIES.find((c) => c.id === id) || STORE_OTHER;
+}
+
+/** Shelf for a scene. Tagged scenes use their stored genre. Untagged scenes
+ *  are guessed from the title and description, or land in Other. */
+export function storeCategoryOf(scene) {
+	const g = genreForList(scene);
+	if (g.genre) {
+		const hit = STORE_CATEGORIES.find((c) => c.match(g));
+		const cat = hit || STORE_OTHER;
+		return { id: cat.id, label: cat.label, inferred: false };
+	}
+	const text = `${scene?.name || ''} ${scene?.description || ''}`;
+	const guessed = STORE_CATEGORIES.find((c) => c.infer && c.infer.test(text));
+	if (guessed) return { id: guessed.id, label: guessed.label, inferred: true };
+	return { id: STORE_OTHER.id, label: STORE_OTHER.label, inferred: false };
+}
+
 export function sceneMatchesGenreFilter(scene, filter) {
 	const g = genreForList(scene);
 	const f = filter || { mode: 'all' };

@@ -593,7 +593,7 @@ function handleMenuAction(action) {
 			renderDomSceneList();
 			break;
 		case 'communitySection:genres':
-			setCommunitySection('genres');
+			setCommunitySection('scenes');
 			renderDomSceneList();
 			break;
 		case 'chatSection:scene':
@@ -4660,7 +4660,7 @@ function refreshCommunityScenes() {
 		.then(({ ok, data }) => {
 			if (!ok || data.error) throw new Error(data.error || 'Failed to list community scenes');
 			applyCommunityPage(data, true);
-			if (communitySection === 'genres') loadMoreCommunityScenes();
+			loadMoreCommunityScenes();
 		})
 		.catch(err => {
 			dchatCommunityList.innerHTML = '';
@@ -4682,7 +4682,7 @@ function loadMoreCommunityScenes() {
 			if (!ok || data.error) return false;
 			const before = communityScenesCache.length;
 			applyCommunityPage(data, false);
-			if (communitySection === 'genres' && communityScenesCache.length < communityListTotal) {
+			if (communityScenesCache.length > before && communityScenesCache.length < communityListTotal) {
 				communityListLoading = null;
 				return loadMoreCommunityScenes();
 			}
@@ -4769,7 +4769,7 @@ function autosizeCommunityDesc(ta) {
 	const min = 44;
 	// Inside a community card the description grows the card. The scene list
 	// scrolls; the field itself does not.
-	const inCard = !!ta.closest('.gs-comm-slide');
+	const inCard = !!ta.closest('.gs-comm-slide, .gs-store-detail');
 	const max = inCard ? ta.scrollHeight : 160;
 	ta.style.height = Math.max(min, Math.min(max, ta.scrollHeight)) + 'px';
 	if (inCard) ta.style.overflow = 'hidden';
@@ -5077,6 +5077,11 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		onRename: (cs) => showRenameModal(cs),
 		bindDescription: bindCommunityDescription,
 		bindGenre: bindCommunityGenre,
+		onGenre: async (cs, tagged) => {
+			const ok = await setCommunitySceneGenre(cs, tagged);
+			if (ok) renderCommunitySceneList(communityScenesCache);
+			return ok;
+		},
 		appendDates: (parent, cs) => appendCommunityDatesEl(parent, cs, { versioned: true }),
 		fillActions: fillCommunityOwnerActions,
 		ownerHeaders,
@@ -5161,8 +5166,6 @@ function renderCommunitySceneList(scenes) {
 	communityScenesCache = scenes;
 	if (scenePanelSubTab === 'community') renderDomSceneList();
 	fillCommunitySceneList(dchatCommunityList, scenes);
-	renderCommunityGenresFilters();
-	renderCommunityGenresList();
 }
 
 // Identity of a Community scene: server id, else the blob url for legacy

@@ -1,12 +1,11 @@
-// Community gallery: one full-height scene per snap. Wheel, trackpad and
-// touch move a single scene. Prev/Next, arrow keys and "n of N" follow the
-// visible slide. Backgrounds are solid (no backdrop-filter).
+// Community store: an App Store-style storefront. Home is a featured scene
+// plus horizontal shelves. A genre, search, or date filter shows a grid.
+// A tile opens a scene page with Play and comments. Backgrounds are solid.
 
 import { COMMENT_MAX, DISPLAY_NAME_MAX, COMMENT_NAME_STORAGE_KEY } from './communityComments.js';
+import { formatGenre, storeCategoryById, storeCategoryOf, STORE_CATEGORIES, STORE_OTHER } from './sceneGenre.js';
 
 const MODE_LABEL = { '2d': '2D', '2.5d': '2.5D', '3d': '3D' };
-const WHEEL_LOCK_MS = 680;
-
 export function communityDisplayName() {
 	try { return (localStorage.getItem(COMMENT_NAME_STORAGE_KEY) || '').trim(); } catch { return ''; }
 }
@@ -33,188 +32,6 @@ function formatWhen(iso, timestamp) {
 	} catch {
 		return '';
 	}
-}
-
-function typingTarget(el) {
-	if (!el || !el.closest) return false;
-	return !!el.closest('input, textarea, select, [contenteditable="true"]');
-}
-
-function sheetHost() {
-	return document.getElementById('dchat-community') || document.body;
-}
-
-function closeSheet() {
-	document.querySelectorAll('.gs-comm-sheet').forEach((el) => el.remove());
-}
-
-function totalOf(container) {
-	const n = container._gsTotal;
-	if (Number.isFinite(n) && n > 0) return n;
-	return (container._gsScenes || []).length;
-}
-
-function syncChrome(container, index) {
-	const scenes = container._gsScenes || [];
-	const total = totalOf(container);
-	const i = Math.max(0, Math.min(Math.max(total, scenes.length) - 1, index));
-	container._gsPage = i;
-	container._gsSceneId = scenes[i]?.id || container._gsSceneId || '';
-	const label = total ? `${i + 1} of ${total}` : '';
-	container.querySelectorAll('.gs-comm-slide').forEach((slide) => {
-		const n = Number(slide.dataset.index);
-		slide.classList.toggle('active', n === i);
-		const prev = slide.querySelector('[data-nav="prev"]');
-		const next = slide.querySelector('[data-nav="next"]');
-		const indicator = slide.querySelector('.gs-comm-indicator');
-		if (indicator) indicator.textContent = label;
-		if (prev) prev.disabled = i <= 0;
-		if (next) next.disabled = total > 0 ? i >= total - 1 : n >= scenes.length - 1;
-	});
-	if (i >= scenes.length - 2) container._gsNearEnd?.();
-	armPreviews(container, i);
-	const cs = scenes[i];
-	if (cs) {
-		ensureDetails(container, cs);
-		ensureComments(container, i);
-	}
-	return i;
-}
-
-function ensureComments(container, index) {
-	const slide = container.querySelector(`.gs-comm-slide[data-index="${index}"]`);
-	const cs = (container._gsScenes || [])[index];
-	if (!slide || !cs || slide.dataset.comments === '1') return;
-	slide.dataset.comments = '1';
-	const host = slide.querySelector('.gs-comm-comments-inline');
-	if (host) renderComments(host, cs, container._gsHooks);
-}
-
-function scrollToIndex(container, index, smooth) {
-	const slides = container.querySelectorAll('.gs-comm-slide');
-	const i = Math.max(0, Math.min(slides.length - 1, index));
-	const slide = slides[i];
-	if (!slide) return;
-	container._gsLock = true;
-	const top = slide.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-	container.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
-	syncChrome(container, i);
-	window.setTimeout(() => { container._gsLock = false; }, smooth ? WHEEL_LOCK_MS : 40);
-}
-
-function go(container, delta) {
-	const scenes = container._gsScenes || [];
-	const total = totalOf(container);
-	const current = Number.isFinite(container._gsPage) ? container._gsPage : 0;
-	const next = Math.max(0, Math.min(Math.max(total, scenes.length) - 1, current + delta));
-	if (next === current) return;
-	if (next >= container.querySelectorAll('.gs-comm-slide').length) {
-		container._gsPendingIndex = next;
-		container._gsNearEnd?.();
-		return;
-	}
-	scrollToIndex(container, next, true);
-}
-
-let keysInstalled = false;
-function installKeys() {
-	if (keysInstalled || typeof window === 'undefined') return;
-	keysInstalled = true;
-	window.addEventListener('keydown', (e) => {
-		const key = e.key;
-		const forward = key === 'ArrowRight' || key === 'ArrowDown';
-		const back = key === 'ArrowLeft' || key === 'ArrowUp';
-		if (!forward && !back) {
-			if (key === 'Escape') closeSheet();
-			return;
-		}
-		if (e.altKey || e.metaKey || e.ctrlKey) return;
-		if (typingTarget(e.target)) return;
-		if (document.querySelector('.gs-comm-sheet')) return;
-		const panel = document.getElementById('dchat-community');
-		if (!panel || panel.offsetParent === null) return;
-		const scroller = document.querySelector('.dchat-community-section.active .gs-comm-scroller');
-		if (!scroller || !scroller.querySelector('.gs-comm-slide')) return;
-		e.preventDefault();
-		e.stopPropagation();
-		go(scroller, forward ? 1 : -1);
-	}, true);
-}
-
-function slideOffset(container, slide) {
-	return slide.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-}
-
-function slideFits(container, slide) {
-	return !!slide && slide.offsetHeight <= container.clientHeight + 4;
-}
-
-function indexAtScroll(container) {
-	const slides = [...container.querySelectorAll('.gs-comm-slide')];
-	const y = container.scrollTop + 24;
-	let index = 0;
-	for (let n = 0; n < slides.length; n++) {
-		if (slideOffset(container, slides[n]) <= y) index = n;
-	}
-	return index;
-}
-
-function jumpScene(container, delta) {
-	if (container._gsLock) return;
-	container._gsLock = true;
-	go(container, delta);
-	window.setTimeout(() => { container._gsLock = false; }, WHEEL_LOCK_MS);
-}
-
-function bindTouch(container) {
-	let startY = 0;
-	let startTop = 0;
-	let tracking = false;
-	let fitted = false;
-	container.addEventListener('pointerdown', (e) => {
-		if (e.pointerType === 'mouse') return;
-		const slides = [...container.querySelectorAll('.gs-comm-slide')];
-		const slide = slides[indexAtScroll(container)];
-		tracking = !!slide;
-		fitted = slideFits(container, slide);
-		startY = e.clientY;
-		startTop = container.scrollTop;
-	}, { passive: true });
-	const end = (e) => {
-		if (!tracking) return;
-		tracking = false;
-		const dy = startY - e.clientY;
-		if (!fitted || Math.abs(dy) < 40) return;
-		if (Math.abs(container.scrollTop - startTop) > container.clientHeight * 0.5) return;
-		jumpScene(container, dy > 0 ? 1 : -1);
-	};
-	container.addEventListener('pointerup', end);
-	container.addEventListener('pointercancel', () => { tracking = false; });
-}
-
-function bindWheel(container) {
-	container.addEventListener('wheel', (e) => {
-		if (!e.deltaY || !container.querySelector('.gs-comm-slide')) return;
-		e.preventDefault();
-		const slides = [...container.querySelectorAll('.gs-comm-slide')];
-		const index = indexAtScroll(container);
-		const slide = slides[index];
-		if (!slide) return;
-		if (slideFits(container, slide)) {
-			jumpScene(container, e.deltaY > 0 ? 1 : -1);
-			return;
-		}
-		const top = slideOffset(container, slide);
-		const maxTop = Math.max(top, top + slide.offsetHeight - container.clientHeight);
-		if (e.deltaY > 0) {
-			if (container.scrollTop >= maxTop - 2) jumpScene(container, 1);
-			else container.scrollTop = Math.min(maxTop, container.scrollTop + e.deltaY);
-		} else if (container.scrollTop <= top + 2) {
-			jumpScene(container, -1);
-		} else {
-			container.scrollTop = Math.max(top, container.scrollTop + e.deltaY);
-		}
-	}, { passive: false });
 }
 
 function renderComments(host, cs, hooks) {
@@ -373,185 +190,420 @@ function renderComments(host, cs, hooks) {
 	load();
 }
 
-function openSheet(cs, hooks) {
-	closeSheet();
-	const sheet = document.createElement('div');
-	sheet.className = 'gs-comm-sheet';
-	sheet.setAttribute('role', 'dialog');
-	sheet.setAttribute('aria-label', `Comments on ${cs.name || 'scene'}`);
-	const bar = document.createElement('div');
-	bar.className = 'gs-comm-sheet-bar';
-	const title = document.createElement('strong');
-	title.textContent = cs.name || 'Comments';
-	const close = document.createElement('button');
-	close.type = 'button';
-	close.className = 'dchat-btn secondary';
-	close.textContent = 'Close';
-	close.addEventListener('click', closeSheet);
-	bar.append(title, close);
-	const body = document.createElement('div');
-	body.className = 'gs-comm-sheet-body';
-	renderComments(body, cs, hooks);
-	sheet.append(bar, body);
-	sheetHost().appendChild(sheet);
+function typingTarget(el) {
+	if (!el || !el.closest) return false;
+	return !!el.closest('input, textarea, select, [contenteditable="true"]');
 }
 
-function ensureDetails(container, cs) {
-	if (!cs?.id || cs.sceneMode || cs._detailsLoaded) return;
-	cs._detailsLoaded = 'loading';
-	fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`)
-		.then((r) => r.json().then((data) => ({ ok: r.ok, data })))
-		.then(({ ok, data }) => {
-			cs._detailsLoaded = true;
-			if (!ok || !data) return;
-			if (data.sceneMode === '2d' || data.sceneMode === '2.5d' || data.sceneMode === '3d') cs.sceneMode = data.sceneMode;
-			else cs.sceneMode = '3d';
-			if (!cs.authorName && data.authorName) cs.authorName = data.authorName;
-			if (!cs.description && typeof data.description === 'string') cs.description = data.description;
-			if (data.hasThumbnail && data.thumbUrl) {
-				cs.hasThumbnail = true;
-				cs.thumbUrl = data.thumbUrl;
-			}
-			const slide = container.querySelector(`.gs-comm-slide[data-scene-id="${CSS.escape(cs.id)}"]`);
-			if (slide) paintIdentity(slide, cs, container._gsHooks);
-		})
-		.catch(() => { cs._detailsLoaded = true; });
+const SHELF_LIMIT = 8;
+const DATE_FILTERS = { week: 7, month: 31, year: 366 };
+
+function sceneTime(cs) {
+	const t = Date.parse(cs?.updatedAt || cs?.uploadedAt || cs?.createdAt || '');
+	return Number.isFinite(t) ? t : 0;
 }
 
-function paintIdentity(slide, cs, hooks) {
-	const mode = modeOf(cs);
-	const stage = slide.querySelector('.gs-comm-stage');
-	if (stage && mode) {
-		let badge = stage.querySelector('.gs-comm-badge');
-		if (!badge) {
-			badge = document.createElement('span');
-			stage.appendChild(badge);
-		}
-		badge.className = `gs-comm-badge gs-comm-badge-${mode.replace('.', '')}`;
-		badge.textContent = MODE_LABEL[mode];
+function authorOf(cs) {
+	return (cs && cs.authorName) || 'Anonymous';
+}
+
+function inDateRange(cs, sort) {
+	const days = DATE_FILTERS[sort];
+	if (!days) return true;
+	const t = sceneTime(cs);
+	if (!t) return false;
+	return Date.now() - t <= days * 86400000;
+}
+
+function sortScenes(list, sort) {
+	const copy = list.slice();
+	copy.sort((a, b) => {
+		const d = sceneTime(a) - sceneTime(b);
+		return sort === 'oldest' ? d : -d;
+	});
+	return copy;
+}
+
+function storeState(container) {
+	if (!container._gsStore) container._gsStore = { detailId: '', chip: 'all', grid: false };
+	return container._gsStore;
+}
+
+function readSort() {
+	const sel = document.getElementById('gs-store-sort');
+	return sel && sel.value ? sel.value : 'newest';
+}
+
+function readQuery() {
+	const input = document.getElementById('gs-store-search');
+	return input ? input.value.trim() : '';
+}
+
+function matchesQuery(cs, query) {
+	if (!query) return true;
+	const cat = storeCategoryOf(cs);
+	const hay = `${cs.name || ''} ${cs.authorName || ''} ${cs.description || ''} ${cat.label} ${formatGenre(cs)}`.toLowerCase();
+	return hay.includes(query.toLowerCase());
+}
+
+function visibleScenes(container) {
+	const state = storeState(container);
+	const sort = readSort();
+	const query = readQuery();
+	let list = (container._gsScenes || []).filter((cs) => cs && inDateRange(cs, sort) && matchesQuery(cs, query));
+	if (state.chip && state.chip !== 'all') {
+		list = list.filter((cs) => storeCategoryOf(cs).id === state.chip);
 	}
-	const author = slide.querySelector('.gs-comm-author');
-	if (author) author.textContent = `by ${cs.authorName || 'Anonymous'}`;
-	const ta = slide.querySelector('.dchat-community-desc');
-	if (ta && ta.readOnly && !ta.value && cs.description) {
-		ta.value = cs.description;
-		ta.classList.remove('is-empty');
-	}
-	const url = hooks?.thumbUrl?.(cs) || '';
-	if (url && stage) ensurePreview(stage, cs, url);
+	return sortScenes(list, sort);
 }
 
-function ensurePreview(stage, cs, url) {
-	let img = stage.querySelector('img');
-	if (!img) {
-		img = document.createElement('img');
-		img.alt = '';
-		img.decoding = 'async';
-		img.addEventListener('load', () => stage.classList.add('has-image'));
-		img.addEventListener('error', () => { img.remove(); stage.classList.remove('has-image'); });
-		stage.prepend(img);
-	}
-	if (img.dataset.src !== url && img.getAttribute('src') !== url) img.dataset.src = url;
-	if (stage.dataset.near === '1' && img.getAttribute('src') !== url) img.src = url;
+function wantsGrid(container) {
+	const state = storeState(container);
+	if (state.detailId) return false;
+	if (state.grid) return true;
+	if (state.chip && state.chip !== 'all') return true;
+	if (readQuery()) return true;
+	if (DATE_FILTERS[readSort()]) return true;
+	return false;
 }
 
-function armPreviews(container, index) {
-	const hooks = container._gsHooks;
-	container.querySelectorAll('.gs-comm-slide').forEach((slide) => {
-		const n = Number(slide.dataset.index);
-		const near = Math.abs(n - index) <= 1;
-		slide.dataset.near = near ? '1' : '0';
-		const stage = slide.querySelector('.gs-comm-stage');
-		const img = stage?.querySelector('img');
-		if (!near || !img?.dataset.src) return;
-		if (img.getAttribute('src') !== img.dataset.src) img.src = img.dataset.src;
-		if (!img.getAttribute('src')) {
-			const cs = (container._gsScenes || [])[n];
-			const live = cs && hooks?.liveThumb?.(cs);
-			if (live) img.src = live;
-		}
+function rerenderStore() {
+	const list = document.getElementById('dchat-community-list');
+	list?._gsRerender?.();
+}
+
+let keysInstalled = false;
+function installStoreKeys() {
+	if (keysInstalled || typeof window === 'undefined') return;
+	keysInstalled = true;
+	window.addEventListener('keydown', (e) => {
+		if (e.key !== 'Escape' || e.altKey || e.metaKey || e.ctrlKey) return;
+		if (typingTarget(e.target)) return;
+		const list = document.getElementById('dchat-community-list');
+		if (!list || list.offsetParent === null || !storeState(list).detailId) return;
+		e.preventDefault();
+		storeState(list).detailId = '';
+		list._gsRerender?.();
 	});
 }
 
-function buildSlide(cs, index, hooks) {
-	const slide = document.createElement('article');
-	slide.className = 'dchat-scene-item dchat-community-scene gs-comm-pager gs-comm-slide';
-	slide.dataset.sceneId = cs.id || '';
-	slide.dataset.index = String(index);
-	if (hooks.isActive(cs)) slide.classList.add('is-loaded');
+function bindStoreChrome() {
+	const bar = document.getElementById('gs-store-bar');
+	if (!bar || bar.dataset.bound === '1') return;
+	bar.dataset.bound = '1';
+	const search = document.getElementById('gs-store-search');
+	const sort = document.getElementById('gs-store-sort');
+	if (search) search.addEventListener('input', () => {
+		const list = document.getElementById('dchat-community-list');
+		if (list) storeState(list).detailId = '';
+		rerenderStore();
+	});
+	if (sort) sort.addEventListener('change', () => {
+		const list = document.getElementById('dchat-community-list');
+		if (list && DATE_FILTERS[readSort()]) storeState(list).detailId = '';
+		rerenderStore();
+	});
+	const chips = document.getElementById('gs-store-chips');
+	if (!chips || chips.childElementCount) return;
+	const add = (id, label) => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.className = 'gs-store-chip';
+		b.dataset.cat = id;
+		b.textContent = label;
+		b.setAttribute('role', 'tab');
+		b.addEventListener('click', () => {
+			const list = document.getElementById('dchat-community-list');
+			if (!list) return;
+			const state = storeState(list);
+			state.chip = id;
+			state.grid = false;
+			state.detailId = '';
+			rerenderStore();
+		});
+		chips.appendChild(b);
+	};
+	add('all', 'All');
+	for (const c of STORE_CATEGORIES) add(c.id, c.label);
+	add(STORE_OTHER.id, STORE_OTHER.label);
+}
 
-	const inner = document.createElement('div');
-	inner.className = 'gs-comm-slide-inner';
+function paintChips(active) {
+	document.querySelectorAll('#gs-store-chips .gs-store-chip').forEach((b) => {
+		const on = b.dataset.cat === active;
+		b.classList.toggle('active', on);
+		b.setAttribute('aria-selected', on ? 'true' : 'false');
+	});
+}
 
-	const stage = document.createElement('div');
-	stage.className = 'dchat-community-thumb gs-comm-stage';
-	stage.tabIndex = 0;
-	stage.setAttribute('role', 'img');
-	stage.setAttribute('aria-label', `${cs.name || 'Scene'} preview`);
-	const stored = hooks.thumbUrl(cs) || '';
-	if (stored) ensurePreview(stage, cs, stored);
+function artBox(cs, hooks, { eager = false } = {}) {
+	const art = document.createElement('div');
+	art.className = 'dchat-community-thumb gs-store-art';
 	const mode = modeOf(cs);
 	if (mode) {
 		const badge = document.createElement('span');
 		badge.className = `gs-comm-badge gs-comm-badge-${mode.replace('.', '')}`;
 		badge.textContent = MODE_LABEL[mode];
-		stage.appendChild(badge);
+		art.appendChild(badge);
 	}
-	stage.addEventListener('click', () => hooks.onPlay(cs));
-	stage.addEventListener('keydown', (e) => { if (e.key === 'Enter') hooks.onPlay(cs); });
+	const url = hooks?.thumbUrl?.(cs) || '';
+	if (url) {
+		const img = document.createElement('img');
+		img.alt = '';
+		img.decoding = 'async';
+		img.loading = eager ? 'eager' : 'lazy';
+		img.addEventListener('load', () => art.classList.add('has-image'));
+		img.addEventListener('error', () => { img.remove(); art.classList.remove('has-image'); });
+		img.src = url;
+		art.appendChild(img);
+	}
+	return art;
+}
 
-	const main = document.createElement('div');
-	main.className = 'gs-comm-main';
+function openDetail(container, id) {
+	storeState(container).detailId = id || '';
+	container._gsRerender?.();
+	container.scrollTop = 0;
+}
 
-	const nav = document.createElement('div');
-	nav.className = 'gs-comm-nav';
-	const prev = document.createElement('button');
-	prev.type = 'button';
-	prev.className = 'dchat-btn secondary gs-comm-nav-btn';
-	prev.dataset.nav = 'prev';
-	prev.textContent = 'Prev';
-	prev.addEventListener('click', () => go(slide.parentElement, -1));
-	const indicator = document.createElement('span');
-	indicator.className = 'gs-comm-indicator';
-	const next = document.createElement('button');
-	next.type = 'button';
-	next.className = 'dchat-btn secondary gs-comm-nav-btn';
-	next.dataset.nav = 'next';
-	next.textContent = 'Next';
-	next.addEventListener('click', () => go(slide.parentElement, 1));
-	nav.append(prev, indicator, next);
+function makeTile(cs, hooks, container) {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.className = 'gs-store-tile dchat-community-scene';
+	btn.dataset.sceneId = cs.id || '';
+	const cat = storeCategoryOf(cs);
+	btn.appendChild(artBox(cs, hooks));
+	const name = document.createElement('span');
+	name.className = 'gs-store-tile-name';
+	name.textContent = cs.name || 'Untitled';
+	const meta = document.createElement('span');
+	meta.className = 'gs-store-tile-meta';
+	meta.textContent = `${authorOf(cs)} · ${cat.label}`;
+	btn.append(name, meta);
+	btn.addEventListener('click', () => openDetail(container, cs.id));
+	return btn;
+}
 
-	const nameRow = document.createElement('div');
-	nameRow.className = 'dchat-scene-info dchat-community-scene-name-row';
+function shelf(title, scenes, hooks, container, onSeeAll) {
+	const block = document.createElement('section');
+	block.className = 'gs-store-shelf';
+	const head = document.createElement('div');
+	head.className = 'gs-store-shelf-head';
+	const h = document.createElement('h3');
+	h.textContent = title;
+	head.appendChild(h);
+	if (onSeeAll && scenes.length > SHELF_LIMIT) {
+		const see = document.createElement('button');
+		see.type = 'button';
+		see.className = 'gs-store-seeall';
+		see.textContent = 'See All';
+		see.addEventListener('click', onSeeAll);
+		head.appendChild(see);
+	}
+	const row = document.createElement('div');
+	row.className = 'gs-store-shelf-row';
+	row.setAttribute('tabindex', '0');
+	row.setAttribute('aria-label', title);
+	for (const cs of scenes.slice(0, SHELF_LIMIT)) row.appendChild(makeTile(cs, hooks, container));
+	block.append(head, row);
+	return block;
+}
+
+function renderHero(parent, cs, hooks, container) {
+	const hero = document.createElement('article');
+	hero.className = 'gs-store-hero';
+	const art = artBox(cs, hooks, { eager: true });
+	art.classList.add('gs-store-hero-art');
+	art.tabIndex = 0;
+	art.setAttribute('role', 'link');
+	art.setAttribute('aria-label', `Open ${cs.name || 'scene'}`);
+	const open = () => openDetail(container, cs.id);
+	art.addEventListener('click', open);
+	art.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+	});
+	const copy = document.createElement('div');
+	copy.className = 'gs-store-hero-copy';
+	const kicker = document.createElement('p');
+	kicker.className = 'gs-store-kicker';
+	kicker.textContent = 'Featured';
 	const title = document.createElement('h2');
-	title.className = 'dchat-scene-name gs-comm-title';
+	title.className = 'gs-store-hero-title';
 	title.textContent = cs.name || 'Untitled';
-	title.title = (cs.name || '') + (cs.id ? ` (${cs.id})` : '');
-	nameRow.appendChild(title);
-	hooks.appendDates(nameRow, cs);
-
 	const by = document.createElement('p');
-	by.className = 'gs-comm-author';
-	by.textContent = `by ${cs.authorName || 'Anonymous'}`;
-
-	const descWrap = document.createElement('div');
-	descWrap.className = 'dchat-community-desc-wrap';
-	hooks.bindDescription(descWrap, cs);
-
-	const genreWrap = document.createElement('div');
-	genreWrap.className = 'dchat-community-genre-wrap';
-	hooks.bindGenre(genreWrap, cs);
-
-	const comments = document.createElement('section');
-	comments.className = 'gs-comm-comments gs-comm-comments-inline';
-	comments.setAttribute('aria-label', 'Comments');
-
-	const actions = document.createElement('div');
-	actions.className = 'dchat-scene-actions dchat-community-scene-actions-row gs-comm-actions';
+	by.className = 'gs-store-byline';
+	const cat = storeCategoryOf(cs);
+	by.textContent = `by ${authorOf(cs)} · ${cat.label}`;
+	const blurb = document.createElement('p');
+	blurb.className = 'gs-store-blurb';
+	const desc = String(cs.description || '').trim();
+	blurb.textContent = desc ? desc.slice(0, 180) : 'A community scene, ready to play.';
+	const row = document.createElement('div');
+	row.className = 'gs-store-hero-actions';
 	const play = document.createElement('button');
 	play.type = 'button';
-	play.className = 'dchat-btn accent gs-comm-play';
-	play.dataset.communityPlay = cs.id || '';
+	play.className = 'dchat-btn accent gs-store-play gs-comm-play';
+	play.textContent = 'Play';
+	play.addEventListener('click', () => hooks.onPlay(cs));
+	const view = document.createElement('button');
+	view.type = 'button';
+	view.className = 'dchat-btn secondary';
+	view.textContent = 'View';
+	view.addEventListener('click', open);
+	row.append(play, view);
+	copy.append(kicker, title, by, blurb, row);
+	hero.append(art, copy);
+	parent.appendChild(hero);
+}
+
+function renderHome(container, scenes, hooks) {
+	const home = document.createElement('div');
+	home.className = 'gs-store-home';
+	const featured = scenes.find((cs) => hooks.thumbUrl(cs)) || scenes[0];
+	if (featured) renderHero(home, featured, hooks, container);
+	const noteworthy = scenes.filter((cs) => cs !== featured);
+	if (noteworthy.length) {
+		home.appendChild(shelf('New & Noteworthy', noteworthy, hooks, container, () => {
+			const state = storeState(container);
+			state.chip = 'all';
+			state.grid = true;
+			state.detailId = '';
+			rerenderStore();
+		}));
+	}
+	const groups = new Map();
+	for (const cs of scenes) {
+		const cat = storeCategoryOf(cs);
+		if (!groups.has(cat.id)) groups.set(cat.id, []);
+		groups.get(cat.id).push(cs);
+	}
+	const order = [...STORE_CATEGORIES.map((c) => c.id), STORE_OTHER.id];
+	for (const id of order) {
+		const items = groups.get(id);
+		if (!items || !items.length) continue;
+		const label = storeCategoryById(id).label;
+		home.appendChild(shelf(label, items, hooks, container, () => {
+			const state = storeState(container);
+			state.chip = id;
+			state.grid = false;
+			state.detailId = '';
+			rerenderStore();
+		}));
+	}
+	return home;
+}
+
+function gridTitle(container) {
+	const state = storeState(container);
+	const sort = readSort();
+	const query = readQuery();
+	const parts = [];
+	if (state.chip && state.chip !== 'all') parts.push(storeCategoryById(state.chip).label);
+	else if (DATE_FILTERS[sort]) parts.push({ week: 'This week', month: 'This month', year: 'This year' }[sort]);
+	else if (state.grid) parts.push(sort === 'oldest' ? 'Oldest' : 'All scenes');
+	else parts.push('Scenes');
+	if (query) parts.push(`“${query}”`);
+	return parts.join(' · ');
+}
+
+function renderGrid(container, scenes, hooks) {
+	const wrap = document.createElement('div');
+	wrap.className = 'gs-store-grid-wrap';
+	const head = document.createElement('div');
+	head.className = 'gs-store-shelf-head';
+	const h = document.createElement('h2');
+	h.textContent = gridTitle(container);
+	const count = document.createElement('span');
+	count.className = 'gs-store-count';
+	count.textContent = scenes.length === 1 ? '1 scene' : `${scenes.length} scenes`;
+	head.append(h, count);
+	const grid = document.createElement('div');
+	grid.className = 'gs-store-grid';
+	if (!scenes.length) {
+		const empty = document.createElement('p');
+		empty.className = 'dchat-scene-empty';
+		empty.textContent = 'Nothing matches. Try another genre, date, or search.';
+		wrap.append(head, empty);
+		return wrap;
+	}
+	for (const cs of scenes) grid.appendChild(makeTile(cs, hooks, container));
+	wrap.append(head, grid);
+	return wrap;
+}
+
+function mountCategorySelect(parent, cs, hooks) {
+	const field = document.createElement('label');
+	field.className = 'gs-store-genre-field';
+	const cap = document.createElement('span');
+	cap.textContent = 'Genre';
+	const sel = document.createElement('select');
+	sel.className = 'gs-genre-select';
+	sel.setAttribute('aria-label', 'Genre');
+	const cat = storeCategoryOf(cs);
+	const add = (id, label) => {
+		const opt = document.createElement('option');
+		opt.value = id;
+		opt.textContent = label;
+		sel.appendChild(opt);
+	};
+	for (const c of STORE_CATEGORIES) add(c.id, c.label);
+	add(STORE_OTHER.id, STORE_OTHER.label);
+	sel.value = cat.id;
+	const hint = document.createElement('span');
+	hint.className = 'gs-store-suggest';
+	if (cat.inferred) hint.textContent = 'Suggested from the title';
+	else if (formatGenre(cs) && formatGenre(cs) !== 'Uncategorized' && formatGenre(cs) !== cat.label) hint.textContent = formatGenre(cs);
+	let saving = false;
+	sel.addEventListener('change', async () => {
+		if (saving || typeof hooks.onGenre !== 'function') return;
+		const next = storeCategoryById(sel.value);
+		saving = true;
+		sel.disabled = true;
+		const ok = await hooks.onGenre(cs, next.storage);
+		saving = false;
+		sel.disabled = false;
+		if (!ok) sel.value = storeCategoryOf(cs).id;
+		else hint.textContent = '';
+	});
+	const stop = (e) => e.stopPropagation();
+	sel.addEventListener('pointerdown', stop);
+	field.append(cap, sel);
+	parent.append(field, hint);
+}
+
+function renderDetail(container, cs, hooks) {
+	const page = document.createElement('article');
+	page.className = 'gs-store-detail gs-comm-slide';
+	const back = document.createElement('button');
+	back.type = 'button';
+	back.className = 'gs-store-back';
+	back.textContent = '← Store';
+	back.addEventListener('click', () => {
+		storeState(container).detailId = '';
+		rerenderStore();
+	});
+	const layout = document.createElement('div');
+	layout.className = 'gs-store-detail-layout';
+	const art = artBox(cs, hooks, { eager: true });
+	art.classList.add('gs-store-detail-art');
+	const main = document.createElement('div');
+	main.className = 'gs-store-detail-main gs-comm-main';
+	const title = document.createElement('h2');
+	title.className = 'gs-store-detail-title gs-comm-title';
+	title.textContent = cs.name || 'Untitled';
+	const by = document.createElement('p');
+	by.className = 'gs-store-byline gs-comm-author';
+	by.textContent = `by ${authorOf(cs)}`;
+	const dates = document.createElement('div');
+	hooks.appendDates?.(dates, cs);
+	const genreRow = document.createElement('div');
+	genreRow.className = 'gs-store-genre-row';
+	mountCategorySelect(genreRow, cs, hooks);
+	const actions = document.createElement('div');
+	actions.className = 'dchat-scene-actions dchat-community-scene-actions-row gs-store-actions';
+	const play = document.createElement('button');
+	play.type = 'button';
+	play.className = 'dchat-btn accent gs-store-play gs-comm-play';
 	play.textContent = 'Play';
 	play.addEventListener('click', () => hooks.onPlay(cs));
 	const share = document.createElement('button');
@@ -564,146 +616,71 @@ function buildSlide(cs, index, hooks) {
 	rename.className = 'dchat-btn';
 	rename.textContent = 'Rename';
 	rename.addEventListener('click', () => hooks.onRename(cs));
-	const opener = document.createElement('button');
-	opener.type = 'button';
-	opener.className = 'dchat-btn gs-comm-comments-open';
-	opener.dataset.scene = cs.id || '';
-	opener.textContent = Number.isFinite(cs._commentCount) ? `Comments (${cs._commentCount})` : 'Comments';
-	opener.addEventListener('click', () => openSheet(cs, hooks));
-	actions.append(play, share, rename, opener);
-	hooks.fillActions(actions, cs);
-	main.append(nav, nameRow, by, descWrap, genreWrap, actions, comments);
-
-	inner.append(stage, main);
-	slide.appendChild(inner);
-	return slide;
+	actions.append(play, share, rename);
+	hooks.fillActions?.(actions, cs);
+	const descWrap = document.createElement('div');
+	descWrap.className = 'dchat-community-desc-wrap';
+	hooks.bindDescription?.(descWrap, cs);
+	const comments = document.createElement('section');
+	comments.className = 'gs-comm-comments gs-comm-comments-inline';
+	comments.setAttribute('aria-label', 'Comments');
+	main.append(title, by, dates, genreRow, actions, descWrap, comments);
+	layout.append(art, main);
+	page.append(back, layout);
+	renderComments(comments, cs, hooks);
+	return page;
 }
 
-function bindScroller(container) {
-	if (container._gsBound) return;
-	container._gsBound = true;
-	bindWheel(container);
-	bindTouch(container);
-	container.addEventListener('scroll', () => {
-		if (container._gsLock) return;
-		const index = indexAtScroll(container);
-		if (index !== container._gsPage) syncChrome(container, index);
-		else armPreviews(container, index);
-	}, { passive: true });
-	container._gsObserver = new IntersectionObserver((entries) => {
-		entries.forEach((entry) => {
-			if (entry.isIntersecting) entry.target.dataset.near = '1';
-		});
-		armPreviews(container, Number(container._gsPage) || 0);
-	}, { root: container, rootMargin: '100% 0px', threshold: 0.01 });
-	if (typeof ResizeObserver === 'function') {
-		container._gsResize = new ResizeObserver(() => {
-			const i = Number(container._gsPage) || 0;
-			const slide = container.querySelectorAll('.gs-comm-slide')[i];
-			if (!slide || !slideFits(container, slide)) return;
-			const top = slideOffset(container, slide);
-			if (Math.abs(container.scrollTop - top) > 2) container.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
-		});
-		container._gsResize.observe(container);
+function renderStoreBody(container, hooks) {
+	const state = storeState(container);
+	const scenes = visibleScenes(container);
+	paintChips(state.chip || 'all');
+	if (state.detailId) {
+		const cs = (container._gsScenes || []).find((s) => s && s.id === state.detailId);
+		if (cs) return renderDetail(container, cs, hooks);
+		state.detailId = '';
 	}
-}
-
-function observeSlides(container) {
-	const observer = container._gsObserver;
-	if (!observer) return;
-	container.querySelectorAll('.gs-comm-slide').forEach((slide) => observer.observe(slide));
-}
-
-function finishBuild(container, smoothPending) {
-	bindScroller(container);
-	observeSlides(container);
-	const scenes = container._gsScenes || [];
-	let index = 0;
-	if (Number.isFinite(container._gsPendingIndex)) {
-		index = container._gsPendingIndex;
-		container._gsPendingIndex = null;
-	} else if (container._gsSceneId) {
-		const found = scenes.findIndex((s) => s && s.id === container._gsSceneId);
-		if (found >= 0) index = found;
+	if (!scenes.length) {
+		const empty = document.createElement('div');
+		empty.className = 'dchat-scene-empty';
+		empty.textContent = (container._gsScenes || []).length
+			? 'Nothing matches. Try another genre, date, or search.'
+			: (hooks.emptyText || 'No community scenes yet. Be the first to upload one!');
+		return empty;
 	}
-	const mounted = container.querySelectorAll('.gs-comm-slide').length;
-	if (index >= mounted) {
-		container._gsPendingIndex = index;
-		container._gsNearEnd?.();
-		index = Math.max(0, mounted - 1);
-	}
-	scrollToIndex(container, index, !!smoothPending);
-	syncChrome(container, index);
+	if (wantsGrid(container)) return renderGrid(container, scenes, hooks);
+	return renderHome(container, scenes, hooks);
 }
 
 /**
- * hooks: thumbUrl, isActive, isOwner, onPlay, onShare, onRename, bindDescription,
- * bindGenre, appendDates, fillActions, ownerHeaders, liveThumb, emptyText,
- * totalCount, onNearEnd
+ * hooks: thumbUrl, isActive, isOwner, onPlay, onShare, onRename, onGenre,
+ * bindDescription, appendDates, fillActions, ownerHeaders, emptyText, onNearEnd
  */
 export function renderCommunityPager(container, scenes, hooks) {
-	installKeys();
+	installStoreKeys();
+	bindStoreChrome();
 	if (!container) return;
 	const list = Array.isArray(scenes) ? scenes : [];
-	const prev = container._gsIds || [];
-	const ids = list.map((s) => (s && s.id) || '');
-	const extended = prev.length > 0 && ids.length >= prev.length && prev.every((id, i) => id === ids[i]);
-	const hasSlides = !!container.querySelector('.gs-comm-slide');
+	const prevTop = container.scrollTop;
+	const prevShown = container._gsShownDetail || '';
 	container._gsScenes = list;
-	container._gsIds = ids;
 	container._gsHooks = hooks;
-	container._gsTotal = Number.isFinite(hooks.totalCount) ? hooks.totalCount : list.length;
-	container._gsNearEnd = hooks.onNearEnd;
 	container._gsRerender = () => renderCommunityPager(container, container._gsScenes || [], container._gsHooks || hooks);
-	container.classList.add('gs-comm-scroller');
-
-	if (!list.length) {
-		closeSheet();
-		container.classList.remove('gs-comm-scroller');
-		container.replaceChildren();
-		const empty = document.createElement('div');
-		empty.className = 'dchat-scene-empty';
-		empty.textContent = hooks.emptyText || 'No community scenes yet. Be the first to upload one!';
-		container.appendChild(empty);
-		container._gsIds = [];
-		return;
-	}
-
-	if (extended && hasSlides) {
-		for (let i = prev.length; i < list.length; i++) container.appendChild(buildSlide(list[i], i, hooks));
-		observeSlides(container);
-		const pending = container._gsPendingIndex;
-		syncChrome(container, Number.isFinite(container._gsPage) ? container._gsPage : 0);
-		if (Number.isFinite(pending) && pending < container.querySelectorAll('.gs-comm-slide').length) {
-			container._gsPendingIndex = null;
-			scrollToIndex(container, pending, true);
-		}
-		return;
-	}
-
-	container.replaceChildren();
-	list.forEach((cs, i) => container.appendChild(buildSlide(cs, i, hooks)));
-	finishBuild(container, false);
+	container.classList.add('gs-store');
+	container.classList.remove('gs-comm-scroller');
+	const view = renderStoreBody(container, hooks);
+	const shown = storeState(container).detailId || '';
+	container._gsShownDetail = shown;
+	container.replaceChildren(view);
+	container.scrollTop = shown === prevShown ? prevTop : 0;
 }
 
 if (typeof window !== 'undefined') {
 	window.__gsCommunityShowScene = (id) => {
-		const lists = [document.getElementById('dchat-community-list'), document.getElementById('dchat-community-genres-list')];
-		for (const el of lists) {
-			if (!el) continue;
-			el._gsSceneId = id;
-			const scenes = el._gsScenes || [];
-			const index = scenes.findIndex((s) => s && s.id === id);
-			if (index >= 0 && el.querySelector('.gs-comm-slide')) {
-				if (index >= el.querySelectorAll('.gs-comm-slide').length) {
-					el._gsPendingIndex = index;
-					el._gsNearEnd?.();
-				} else {
-					scrollToIndex(el, index, true);
-				}
-			} else {
-				el._gsRerender?.();
-			}
-		}
+		const el = document.getElementById('dchat-community-list');
+		if (!el) return;
+		storeState(el).detailId = id || '';
+		if (el._gsRerender) el._gsRerender();
+		else el._gsPendingDetail = id;
 	};
 }

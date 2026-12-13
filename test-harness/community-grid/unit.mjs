@@ -12,7 +12,8 @@ import {
 } from '../../site-source/sceneDescription.js';
 import {
   sanitizeGenre, genreForList, sceneMatchesGenreFilter, COMMUNITY_GENRES,
-  findGenre, formatGenre, UNCATEGORIZED_LABEL, applyGenreToRecord
+  findGenre, formatGenre, UNCATEGORIZED_LABEL, applyGenreToRecord,
+  storeCategoryOf, storeCategoryById
 } from '../../site-source/sceneGenre.js';
 
 const dir = dirname(fileURLToPath(import.meta.url));
@@ -100,6 +101,12 @@ ok('filter all matches everything', sceneMatchesGenreFilter({ genre: 'games', su
 ok('filter uncategorized', sceneMatchesGenreFilter({}, { mode: 'uncategorized' }) && !sceneMatchesGenreFilter({ genre: 'games', subGenre: 'action' }, { mode: 'uncategorized' }));
 ok('filter genre all subs', sceneMatchesGenreFilter({ genre: 'games', subGenre: 'action' }, { mode: 'genre', genre: 'games' }) && !sceneMatchesGenreFilter({ genre: 'interactive-experiences', subGenre: 'educational' }, { mode: 'genre', genre: 'games' }));
 ok('filter sub-genre', sceneMatchesGenreFilter({ genre: 'games', subGenre: 'action' }, { mode: 'genre', genre: 'games', subGenre: 'action' }) && !sceneMatchesGenreFilter({ genre: 'games', subGenre: 'puzzle' }, { mode: 'genre', genre: 'games', subGenre: 'action' }));
+ok('store shelf for a tagged puzzle is Games', storeCategoryOf({ genre: 'games', subGenre: 'puzzle' }).id === 'games' && storeCategoryOf({ genre: 'games', subGenre: 'puzzle' }).inferred === false);
+ok('store shelf for a music visualizer is Music', storeCategoryOf({ genre: 'interactive-experiences', subGenre: 'music-visualizers' }).id === 'music');
+ok('untitled garden infers Art', storeCategoryOf({ name: 'Flat garden sketch', description: '' }).id === 'art' && storeCategoryOf({ name: 'Flat garden sketch' }).inferred === true);
+ok('blank title is Other', storeCategoryOf({ name: 'Cowbotmoo' }).id === 'other');
+ok('Art choice stores an art installation', storeCategoryById('art').storage.genre === 'interactive-experiences' && storeCategoryById('art').storage.subGenre === 'art-installations');
+ok('Other choice clears the genre', storeCategoryById('other').storage.genre === '' && storeCategoryById('other').storage.subGenre === '');
 
 console.log(`\n${n - fails}/${n} passed`);
 process.exit(fails ? 1 : 0);

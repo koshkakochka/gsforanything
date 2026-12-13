@@ -1794,6 +1794,201 @@
 			min-height: 0;
 			margin-top: 10px;
 		}
+		#gs-store-bar {
+			flex: 0 0 auto;
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 8px;
+			min-width: 0;
+		}
+		#gs-store-search, #gs-store-sort {
+			box-sizing: border-box;
+			min-height: 40px;
+			border: 1px solid #6d7088;
+			border-radius: 10px;
+			background: #2c2e3e;
+			color: #fff;
+			font: 400 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		#gs-store-search {
+			flex: 1 1 9rem;
+			min-width: 0;
+			padding: 8px 12px;
+		}
+		#gs-store-sort { flex: 0 1 auto; max-width: 100%; padding: 8px 10px; }
+		#gs-store-chips {
+			flex: 1 1 100%;
+			display: flex;
+			gap: 6px;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scrollbar-width: none;
+			padding-bottom: 2px;
+		}
+		#gs-store-chips::-webkit-scrollbar { display: none; }
+		.gs-store-chip {
+			flex: 0 0 auto;
+			border: 1px solid #6d7088;
+			background: #2c2e3e;
+			color: #f4f4f8;
+			border-radius: 999px;
+			padding: 6px 12px;
+			font: 650 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			cursor: pointer;
+		}
+		.gs-store-chip.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
+		#dchat-community-list.gs-store {
+			overflow: auto;
+			overflow-x: hidden;
+			container-type: inline-size;
+			container-name: gsstore;
+			scroll-snap-type: none;
+			margin-top: 4px;
+		}
+		.gs-store-home, .gs-store-grid-wrap, .gs-store-detail {
+			width: min(100%, 1120px);
+			margin-inline: auto;
+			box-sizing: border-box;
+			display: flex;
+			flex-direction: column;
+			gap: clamp(12px, 2.2cqi, 22px);
+			padding: 4px 2px 20px;
+		}
+		.gs-store-hero {
+			display: flex;
+			flex-direction: column;
+			gap: 12px;
+			background: #1a1c28;
+			border: 1px solid #3a3d52;
+			border-radius: clamp(12px, 2cqi, 18px);
+			overflow: hidden;
+		}
+		.gs-store-hero-art { width: 100%; max-height: min(46cqb, 46dvh, 380px); cursor: pointer; }
+		.gs-store-hero-copy {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			padding: 0 14px 14px;
+			min-width: 0;
+		}
+		.gs-store-kicker {
+			margin: 0;
+			font: 700 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			letter-spacing: 0.06em;
+			text-transform: uppercase;
+			color: #9eb6ff;
+		}
+		.gs-store-hero-title, .gs-store-detail-title {
+			margin: 0;
+			font-size: clamp(1.2rem, 4.4cqi, 1.85rem);
+			line-height: 1.2;
+			color: #f7f7fb;
+			overflow-wrap: anywhere;
+		}
+		.gs-store-byline { margin: 0; color: #c8cad8; font-size: clamp(0.85rem, 2.2cqi, 0.95rem); }
+		.gs-store-blurb {
+			margin: 0;
+			color: #d5d7e4;
+			font-size: 14px;
+			line-height: 1.4;
+			display: -webkit-box;
+			-webkit-line-clamp: 3;
+			-webkit-box-orient: vertical;
+			overflow: hidden;
+		}
+		.gs-store-hero-actions, .gs-store-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+		.gs-store-play { min-height: 44px; padding: 0 22px; font-size: 1.02rem; }
+		.gs-store-shelf-head {
+			display: flex;
+			align-items: baseline;
+			justify-content: space-between;
+			gap: 8px;
+			min-width: 0;
+		}
+		.gs-store-shelf-head h2, .gs-store-shelf-head h3 {
+			margin: 0;
+			font-size: clamp(1rem, 3cqi, 1.2rem);
+			color: #f4f4f8;
+		}
+		.gs-store-seeall, .gs-store-back {
+			align-self: flex-start;
+			border: 0;
+			background: transparent;
+			color: #9eb6ff;
+			font: 650 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			cursor: pointer;
+			padding: 4px 0;
+		}
+		.gs-store-shelf-row {
+			display: flex;
+			gap: 10px;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scroll-snap-type: x proximity;
+			padding: 2px 2px 8px;
+			scrollbar-width: thin;
+		}
+		.gs-store-tile {
+			flex: 0 0 clamp(128px, 38cqi, 176px);
+			scroll-snap-align: start;
+			display: flex;
+			flex-direction: column;
+			align-items: stretch;
+			gap: 6px;
+			padding: 0;
+			border: 0;
+			background: transparent;
+			color: inherit;
+			text-align: left;
+			cursor: pointer;
+			min-width: 0;
+		}
+		.gs-store-tile-art, .gs-store-tile .dchat-community-thumb { border-radius: 12px; }
+		.gs-store-tile-name {
+			font: 700 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			color: #f7f7fb;
+			overflow: hidden;
+			display: -webkit-box;
+			-webkit-line-clamp: 2;
+			-webkit-box-orient: vertical;
+		}
+		.gs-store-tile-meta {
+			font-size: 12px;
+			color: #b7b9c8;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.gs-store-grid {
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
+			gap: clamp(10px, 2cqi, 16px);
+		}
+		.gs-store-grid .gs-store-tile { width: 100%; flex: none; }
+		.gs-store-count { color: #b7b9c8; font-size: 13px; flex: 0 0 auto; }
+		.gs-store-detail-layout { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+		.gs-store-detail-art { width: 100%; max-height: min(56cqb, 52dvh, 460px); border-radius: 14px; }
+		.gs-store-detail-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+		.gs-store-genre-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+		.gs-store-genre-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 10rem; min-width: 0; font-size: 12px; color: #c8cad8; }
+		.gs-store-genre-field .gs-genre-select { width: 100%; box-sizing: border-box; min-height: 40px; border-radius: 10px; border: 1px solid #6d7088; background: #2c2e3e; color: #fff; padding: 6px 10px; }
+		.gs-store-suggest { font-size: 12px; color: #9eb6ff; }
+		.gs-store-actions { width: 100%; }
+		@container gsstore (max-width: 520px) {
+			.gs-store-play { width: 100%; }
+		}
+		@container gsstore (min-width: 640px) {
+			.gs-store-hero { flex-direction: row; align-items: stretch; }
+			.gs-store-hero-art { flex: 1.15 1 54%; width: 54%; max-width: 62%; max-height: none; }
+			.gs-store-hero-copy { flex: 0.85 1 220px; padding: 16px 16px 16px 4px; justify-content: center; }
+			.gs-store-detail-layout {
+				display: grid;
+				grid-template-columns: minmax(0, 1.15fr) minmax(240px, 0.85fr);
+				align-items: start;
+				gap: clamp(12px, 2cqi, 22px);
+			}
+		}
 		#dchat-community-list.gs-comm-scroller,
 		#dchat-community-genres-list.gs-comm-scroller {
 			overflow-x: hidden;
@@ -4322,14 +4517,23 @@
 		<div id="dchat-panel-community" class="dchat-panel">
 			<div id="dchat-community" style="display:flex;flex-direction:column;flex:1;min-height:0">
 				<div id="dchat-community-subtabs">
-					<button type="button" class="dchat-subtab active" data-community-section="scenes">Scenes</button>
-					<button type="button" class="dchat-subtab" data-community-section="genres">Genres</button>
+					<button type="button" class="dchat-subtab active" data-community-section="scenes">Store</button>
 					<button type="button" class="dchat-subtab" data-community-section="themes">Themes</button>
 				</div>
 
 				<div id="dchat-community-section-scenes" class="dchat-community-section active">
 					<div id="dchat-community-buttons"></div>
-					<p class="dchat-community-loadhint">Loading a scene replaces the current one, chat history included.</p>
+					<div id="gs-store-bar">
+						<input id="gs-store-search" type="search" placeholder="Search scenes" aria-label="Search scenes" autocomplete="off" />
+						<select id="gs-store-sort" aria-label="Sort and date">
+							<option value="newest">Newest</option>
+							<option value="oldest">Oldest</option>
+							<option value="week">This week</option>
+							<option value="month">This month</option>
+							<option value="year">This year</option>
+						</select>
+						<div id="gs-store-chips" role="tablist" aria-label="Genres"></div>
+					</div>
 					<div id="dchat-community-list"></div>
 				</div>
 
