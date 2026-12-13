@@ -6516,9 +6516,11 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 	}
 	run.then(stopCapture, stopCapture);
 	// Async work (await gsImportModel and the rest) often finishes after the
-	// loop has gone idle. Reveal when the block's own promise settles, not
-	// only when the attribution wait gives up.
-	run.then(() => revealSceneAfterCode(), () => revealSceneAfterCode());
+	// loop has gone idle. Present when the block's own promise settles, not
+	// only when the attribution wait gives up. This is the same step Re-run
+	// takes after the code, so a mesh built on the flat page is shown then
+	// instead of staying hidden until the button.
+	run.then(() => presentSceneAfterCode(), () => presentSceneAfterCode());
 	// A block that keeps awaiting (big model download) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
 	// Capture stays up until the block's own promise settles, so a late
@@ -7446,7 +7448,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 		updateStatus('Connected', 'connected');
 	}
 	renderSceneViewToggle();
-	revealSceneAfterCode();
+	presentSceneAfterCode();
 }
 
 // ============================================================================
@@ -7676,7 +7678,7 @@ async function sendMessage(userMessage, queued) {
 				}
 			}
 			await execChain;
-			revealSceneAfterCode();
+			presentSceneAfterCode();
 			streamCodePreview = null;
 			if (bubble) {
 				bubble.streaming = false;
@@ -9889,6 +9891,22 @@ function applyScene2dPresentation() {
 	gsRequestFrames(800);
 }
 
+// What Re-run does once the code has finished, and what the first run has to
+// do too. reveal sizes the canvas that is already showing. settle is the part
+// Re-run had and the first run skipped: a mesh, a p5 plane or a 2.5D piece
+// built while the page is still the flat 2D default stays invisible until
+// the view leaves that page. A pure gs['2d'] drawing has no mesh, so settle
+// leaves the flat page alone. An explicit Environment choice (sceneModeHold)
+// and a saved scene's own view are left as they are.
+function presentSceneAfterCode() {
+	revealSceneAfterCode();
+	if (!sceneModeHold && !sceneViewRemembered) settleLoadedScene(activeScene);
+	if (sceneEnv.dim === '2.5d') {
+		try { update25dCamera(); } catch { /* 2.5D camera not ready */ }
+	}
+	revealSceneAfterCode();
+}
+
 // What the Environment 2D / 2.5D / 3D and Flat page buttons do, run after
 // scene code instead of waiting for a second click. The flat page, the in-3D
 // panel and the WebGL buffer are sized only once the mode is actually
@@ -9977,10 +9995,7 @@ async function rerunCurrentScene() {
 		for (let i = 0; i < sessionCodes.length; i++) {
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
-		revealSceneAfterCode();
-		if (!sceneModeHold && !sceneViewRemembered) settleLoadedScene(activeScene);
-		if (sceneEnv.dim === '2.5d') update25dCamera();
-		revealSceneAfterCode();
+		presentSceneAfterCode();
 		notifyCodeEditorExternalChange();
 		renderDomSceneList();
 		const btn = document.getElementById('gs-rerun-btn');
