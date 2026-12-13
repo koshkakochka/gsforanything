@@ -9364,6 +9364,9 @@ const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
 
 const SCENE_ENV_STORAGE_KEY = 'gs.sceneEnvironment';
+// v2: older builds stored In 3D in gs.scene2dView, including from auto-settle
+// and from entering VR. Ignore that key so a fresh load is Flat page.
+const SCENE_2D_VIEW_KEY = 'gs.scene2dView.v2';
 const SCENE_ENV_DEFAULT = { dim: '2d', lib2d: 'p5', lib3d: 'three' };
 const SCENE_ENV_LIBS = { '2d': ['p5', 'canvas'], '3d': ['three', 'webgl'] };
 let sceneEnv = { ...SCENE_ENV_DEFAULT };
@@ -9499,7 +9502,8 @@ if (GS_DEPS) GS_DEPS.onChange(renderDependenciesUi);
 try {
 	const savedPref = localStorage.getItem('gs.sceneModePreference');
 	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') sceneModePreference = savedPref;
-	const savedView = localStorage.getItem('gs.scene2dView');
+	localStorage.removeItem('gs.scene2dView');
+	const savedView = localStorage.getItem(SCENE_2D_VIEW_KEY);
 	if (savedView === 'flat' || savedView === 'window') scene2dView = savedView;
 } catch { /* storage blocked */ }
 if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
@@ -10092,14 +10096,16 @@ function setSceneModePreference(next, { persist = true } = {}) {
 	applyScene2dPresentation();
 }
 
-function setScene2dView(next, { persist = true, user = false, auto = false } = {}) {
+function setScene2dView(next, { user = false, auto = false } = {}) {
 	if (user || !auto) {
 		sceneModeHold = true;
 		sceneViewLocked = false;
 	}
 	scene2dView = normalizeScene2dView(next);
-	if (persist) {
-		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
+	// Only the Flat page / In 3D buttons write the preference. Settle, scene
+	// load, and entering VR change the view for this session only.
+	if (user) {
+		try { localStorage.setItem(SCENE_2D_VIEW_KEY, scene2dView); } catch { /* storage blocked */ }
 	}
 	applyScene2dPresentation();
 }
@@ -10113,7 +10119,7 @@ function restoreSavedPlayback() {
 	try {
 		const savedPref = localStorage.getItem('gs.sceneModePreference');
 		if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') pref = savedPref;
-		const savedView = localStorage.getItem('gs.scene2dView');
+		const savedView = localStorage.getItem(SCENE_2D_VIEW_KEY);
 		if (savedView === 'flat' || savedView === 'window') view = savedView;
 	} catch { /* storage blocked */ }
 	sceneModePreference = pref;
@@ -10162,7 +10168,7 @@ function presentLoadedScene() {
 		renderSceneViewToggle();
 		return;
 	}
-	if (scene2dView !== 'window') setScene2dView('window', { persist: false, auto: true });
+	if (scene2dView !== 'window') setScene2dView('window', { auto: true });
 }
 
 function settleLoadedScene(record) {
@@ -10325,8 +10331,8 @@ function rebuildPrompt(target) {
 }
 
 async function chooseScenePresentation(id) {
-	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat'); return; }
-	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window'); return; }
+	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat', { user: true }); return; }
+	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window', { user: true }); return; }
 	// A live 2D canvas stays that game. 2.5D is the same picture on a board,
 	// not a newly generated scene, so the cells and the state do not change.
 	if (scene2dLive && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
@@ -13628,7 +13634,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 	renderXrModeToggle();
 	// Flat 2D has no headset page. Entering VR shows the same canvas on a
 	// panel at eye level; the game state stays.
-	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window');
+	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window', { auto: true });
 	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
 	if (sceneEnv.dim === '2.5d') {
 		if (scene2dLive) place25dBoardDiorama();

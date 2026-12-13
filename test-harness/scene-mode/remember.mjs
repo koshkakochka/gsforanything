@@ -102,7 +102,7 @@ function pageState() {
 		dim: document.querySelector('#dchat-dim-mode [aria-checked="true"]')?.dataset.dim || '',
 		presentation: document.querySelector('#dchat-2d-view [aria-checked="true"]')?.dataset.view || '',
 		storedPref: localStorage.getItem('gs.sceneModePreference'),
-		storedView: localStorage.getItem('gs.scene2dView'),
+		storedView: localStorage.getItem('gs.scene2dView.v2'),
 		fov: camera.fov,
 		box: !!scene.getObjectByName('mode-box'),
 		slab: !!scene.getObjectByName('gs-25d-root'),
@@ -183,7 +183,7 @@ try {
 	// Global default is 3D + In 3D. Loading must not write that.
 	await page.evaluate(() => {
 		window.gsSceneMode.setPreference('3d');
-		localStorage.setItem('gs.scene2dView', 'window');
+		localStorage.setItem('gs.scene2dView.v2', 'window');
 	});
 
 	for (const item of cases) {
@@ -221,7 +221,7 @@ try {
 	// Same box, saved before this feature: auto-open In 3D, global untouched.
 	const old = await page.evaluate(async (code) => {
 		localStorage.setItem('gs.sceneModePreference', '2d');
-		localStorage.setItem('gs.scene2dView', 'flat');
+		localStorage.setItem('gs.scene2dView.v2', 'flat');
 		window.gsSceneMode.release();
 		window.gsSceneMode.setPreference('2d');
 		window.gsSceneMode.setView('flat');
@@ -235,7 +235,7 @@ try {
 		return {
 			state,
 			storedPref: localStorage.getItem('gs.sceneModePreference'),
-			storedView: localStorage.getItem('gs.scene2dView'),
+			storedView: localStorage.getItem('gs.scene2dView.v2'),
 			flat: document.getElementById('gs-2d-root').classList.contains('gs-2d-flat'),
 			box: !!scene.getObjectByName('mode-box'),
 		};
@@ -249,7 +249,7 @@ try {
 		data.codeBlocks = [code];
 		data.name = 'Locked 3D';
 		localStorage.setItem('gs.sceneModePreference', '2d');
-		localStorage.setItem('gs.scene2dView', 'flat');
+		localStorage.setItem('gs.scene2dView.v2', 'flat');
 		const state = await window.gsSceneMode.load(data);
 		return {
 			state,
@@ -284,12 +284,12 @@ try {
 
 	const fromSlot = await page.evaluate(async () => {
 		localStorage.setItem('gs.sceneModePreference', '3d');
-		localStorage.setItem('gs.scene2dView', 'flat');
+		localStorage.setItem('gs.scene2dView.v2', 'flat');
 		window.gsSceneMode.setPreference('3d');
 		const res = await fetch('/api/load-scene');
 		const data = await res.json();
 		const state = await window.gsSceneMode.load(data);
-		return { state, storedPref: localStorage.getItem('gs.sceneModePreference'), storedView: localStorage.getItem('gs.scene2dView') };
+		return { state, storedPref: localStorage.getItem('gs.sceneModePreference'), storedView: localStorage.getItem('gs.scene2dView.v2') };
 	});
 	ok('loading the export slot restores In 3D', fromSlot.state.playing === '2d' && fromSlot.state.view === 'window' && fromSlot.state.chosen === true && fromSlot.storedPref === '3d' && fromSlot.storedView === 'flat', JSON.stringify(fromSlot));
 
@@ -312,7 +312,7 @@ try {
 		await shared.setViewport({ width: 1280, height: 800 });
 		await shared.evaluateOnNewDocument(() => {
 			localStorage.setItem('gs.sceneModePreference', '3d');
-			localStorage.setItem('gs.scene2dView', 'flat');
+			localStorage.setItem('gs.scene2dView.v2', 'flat');
 		});
 		await stubApis(shared);
 		await shared.goto(base + path, { waitUntil: 'domcontentloaded', timeout: 60000 });
