@@ -911,6 +911,7 @@
 			max-width: 100%;
 			min-width: 0;
 			box-sizing: border-box;
+			position: relative;
 		}
 		#desktop-model-row label {
 			font-size: 12px; color: rgba(255, 255, 255, 0.72);
@@ -928,7 +929,7 @@
 		}
 		#desktop-model-select option { background: #1f2030; color: #fff; }
 		#desktop-model-select option:disabled { color: rgba(255, 255, 255, 0.35); }
-		#gs-token-wrap { position: relative; flex: 0 0 auto; }
+		#gs-token-wrap { position: static; flex: 0 0 auto; }
 		#gs-token-pill {
 			border: 1px solid rgba(255, 255, 255, 0.28);
 			background: rgba(255, 255, 255, 0.08);
@@ -945,9 +946,10 @@
 			position: absolute;
 			z-index: 5;
 			top: calc(100% + 6px);
-			right: 0;
-			min-width: 220px;
-			max-width: min(280px, 80vw);
+			right: 8px;
+			left: auto;
+			width: 240px;
+			max-width: calc(100% - 16px);
 			padding: 10px 12px;
 			border-radius: 12px;
 			background: #1c1d2b;
@@ -3893,7 +3895,7 @@
 		html.gs-phone #dchat-custom-prompt-pill { min-height: 44px; }
 		html.gs-phone #desktop-model-row { padding: 6px 12px; flex-wrap: wrap; }
 		html.gs-phone #gs-token-pill { min-height: 44px; font-size: 14px; }
-		html.gs-phone #gs-token-pop { left: 0; right: 0; max-width: none; }
+		html.gs-phone #gs-token-pop { left: 8px; right: 8px; width: auto; max-width: none; }
 		/* Chat input: attach / camera / mic / history go behind a "More" (+)
 		   button, so the compose row is just [+] [message] [Send]. */
 		#desktop-chat-more { display: none; }
