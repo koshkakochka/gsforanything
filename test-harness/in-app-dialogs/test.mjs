@@ -82,7 +82,7 @@ if (want('desktop')) {
   const p = await open({ width: 1280, height: 800 });
   // Clear scene: Escape cancels, keyboard + click OK clears.
   await addBox(p);
-  await tabTo(p, 'scenes'); await sleep(300);
+  await tabTo(p, 'env'); await sleep(300);
   const clearBtn = await p.$('[data-action="scenes:clear"]');
   if (clearBtn) await clearBtn.click(); else await action(p, 'scenes:clear');
   await sleep(300);

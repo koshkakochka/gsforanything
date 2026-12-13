@@ -1,4 +1,5 @@
-// Scenes tab has only Import / Clear; Share & Export is its own menu tab (link, 3D export; no Embed section).
+// Scenes tab has Import only. Clear All From Scene is on the Environment tab.
+// Share & Export is its own menu tab (link, 3D export; no Embed section).
 // BASE=https://localhost:3588 SHOT_DIR=/workspace/gs-scenes-tab-shots node test.mjs
 import fs from 'fs';
 import os from 'os';
@@ -17,8 +18,7 @@ const check = (n, ok, d = '') => {
 const PHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const EXPECTED = [
 	{ action: 'scenes:importFile', label: 'Import .vrscene.json' },
-	{ action: 'scenes:importModel', label: 'Import model' },
-	{ action: 'scenes:clear', label: 'Clear All From Scene' }
+	{ action: 'scenes:importModel', label: 'Import model' }
 ];
 const FIXTURE = {
 	version: 1,
@@ -107,9 +107,10 @@ function measureButtons() {
 
 async function assertScenesButtons(p, label, { minHeight = 0 } = {}) {
 	const m = await p.evaluate(measureButtons);
-	check(`${label}: exactly three Scenes buttons`, m.btns.length === 3 && m.actions.length === 3, m);
-	check(`${label}: only Import scene, Import model, and Clear actions`,
+	check(`${label}: exactly two Scenes buttons`, m.btns.length === 2 && m.actions.length === 2, m);
+	check(`${label}: only Import scene and Import model`,
 		m.actions.join(',') === EXPECTED.map((e) => e.action).join(',')
+		&& !m.actions.includes('scenes:clear')
 		&& !m.actions.includes('scenes:export') && !m.actions.includes('scenes:loadSaved')
 		&& !m.actions.includes('scenes:openShareTab'), m.actions);
 	check(`${label}: button labels are exact`, m.labels.join(' | ') === EXPECTED.map((e) => e.label).join(' | '), m.labels);
@@ -294,8 +295,8 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 		&& /rtCube/.test(JSON.stringify(dl.json.codeBlocks)) && dl.json.name === 'Roundtrip Cubes',
 		{ name: dl.json?.name, blocks: dl.json?.codeBlocks?.length, filename: dl.filename });
 
-	await selectTab(p, 'scenes');
-	await p.evaluate(() => document.querySelector('#dchat-scenes-buttons [data-action="scenes:clear"]').click());
+	await selectTab(p, 'env');
+	await p.evaluate(() => document.querySelector('#dchat-clear-scene [data-action="scenes:clear"]').click());
 	await sleep(300);
 	await p.evaluate(() => document.querySelector('#gs-dialog [data-gs-dialog=ok]')?.click());
 	await sleep(700);

@@ -464,8 +464,7 @@ const dchatHdriRotation = document.getElementById('dchat-hdri-rotation');
 const SCENES_BUTTONS = [
 	{ id: 'exampleRobot', label: 'Example: Talking robot', action: 'scenes:exampleRobot', variant: 'accent' },
 	{ id: 'importFile', label: 'Import .vrscene.json', action: 'scenes:importFile' },
-	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' },
-	{ id: 'clearScene', label: 'Clear All From Scene', action: 'scenes:clear', variant: 'secondary' }
+	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' }
 ];
 // Share & Export lives on its own menu tab (data-tab="share"). "Export" (save
 // to the server slot) and "Load Saved" stay as handleMenuAction cases for tests
@@ -13172,6 +13171,9 @@ dchatColorPicker.addEventListener('input', () => {
 	noteEnvironmentChanged();
 });
 dchatResetCameraBtn.addEventListener('click', resetCameraView);
+// Same confirm and clear as before (scenes:clear → clearSceneContent). The
+// button lives on the Environment tab now, not in the Scenes button list.
+document.getElementById('dchat-clear-scene-btn')?.addEventListener('click', () => handleMenuAction('scenes:clear'));
 
 // Scenes / Community tabs: shared button specs (SCENES_BUTTONS,
 // COMMUNITY_BUTTONS) mounted once as HTML buttons - their content never
