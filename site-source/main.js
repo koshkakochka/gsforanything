@@ -73,6 +73,14 @@ import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 import { createDesktopUi } from './desktopUi.js';
 import { createModelAssets, initModelGenPanel, readModelGenSettings } from './modelGen.js';
 
+// Paste a YouTube link here to show it in the startup support modal.
+// A normal watch URL (https://www.youtube.com/watch?v=...), a youtu.be link,
+// or an embed URL all work. Leave it empty to hide the video.
+const STARTUP_YOUTUBE_URL = '';
+const STARTUP_KOFI_URL = 'https://ko-fi.com/koshkakochka';
+const STARTUP_SUPPORT_KEY = 'gs.startupSupport.dismiss';
+let startupSupportHandle = null;
+
 // Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
 // window, and cleared with the scene (see clearUserObjects / teardownBlock).
 const gsDesktopUi = createDesktopUi();
@@ -13636,6 +13644,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 	// panel at eye level; the game state stays.
 	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window', { auto: true });
 	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	startupSupportHandle?.close('vr');
 	if (sceneEnv.dim === '2.5d') {
 		if (scene2dLive) place25dBoardDiorama();
 		else place25dDiorama();
@@ -14149,6 +14158,111 @@ if (rememberTheme) {
 
 
 bootSharedScene();
+maybeShowStartupSupport();
+
+// Support modal on a normal app open. Share links (/e/, /s/, ?scene=) and an
+// already-running VR session skip it so the scene itself is what you see.
+function youtubeEmbedSrc(url) {
+	const raw = String(url || '').trim();
+	if (!raw) return '';
+	let id = '';
+	try {
+		const u = new URL(raw, 'https://www.youtube.com');
+		const host = u.hostname.replace(/^www\./, '');
+		if (host === 'youtu.be') id = u.pathname.split('/').filter(Boolean)[0] || '';
+		else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+			if (u.pathname.startsWith('/embed/') || u.pathname.startsWith('/shorts/')) id = u.pathname.split('/')[2] || '';
+			else id = u.searchParams.get('v') || '';
+		}
+	} catch { /* not a URL */ }
+	if (!id) {
+		const m = raw.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{6,})/);
+		id = m ? m[1] : '';
+	}
+	id = id.replace(/[^\w-]/g, '').slice(0, 20);
+	return id ? `https://www.youtube-nocookie.com/embed/${id}` : '';
+}
+
+function maybeShowStartupSupport() {
+	try { if (localStorage.getItem(STARTUP_SUPPORT_KEY) === '1') return; } catch { /* show it */ }
+	if (navigator.webdriver) return;
+	if (parseShareRoute().sceneId) return;
+	if (displayOnlyMode) return;
+	if (renderer.xr?.isPresenting || mobileXRMode) return;
+	if (!document.getElementById('gs-startup-support-style')) {
+		const style = document.createElement('style');
+		style.id = 'gs-startup-support-style';
+		style.textContent = `
+			#gs-startup-support .gs-modal-card { width: min(520px, 100%); }
+			.gs-startup-lead { margin: 0; color: rgba(255,255,255,0.88); }
+			.gs-startup-video { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+			.gs-startup-video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+			.gs-startup-kofi {
+				display: flex; align-items: center; justify-content: center;
+				min-height: 44px; padding: 0 18px; border-radius: 10px; text-decoration: none;
+				background: linear-gradient(135deg, #4f46e5, #6d28d9);
+				border: 1px solid var(--dchat-accent-border, #818cf8);
+				color: #fff; font: 600 15px/1 var(--dchat-font, -apple-system, BlinkMacSystemFont, sans-serif);
+			}
+			.gs-startup-dismiss { display: flex; align-items: center; gap: 10px; cursor: pointer; min-height: 44px; }
+			.gs-startup-dismiss input { width: 20px; height: 20px; margin: 0; }
+			@media (max-width: 640px) {
+				#gs-startup-support .gs-modal-card { padding: 16px; gap: 12px; }
+			}
+		`;
+		document.head.appendChild(style);
+	}
+	const embed = youtubeEmbedSrc(STARTUP_YOUTUBE_URL);
+	const body = document.createElement('div');
+	body.style.display = 'flex';
+	body.style.flexDirection = 'column';
+	body.style.gap = '12px';
+	const lead = document.createElement('p');
+	lead.className = 'gs-startup-lead';
+	lead.textContent = embed
+		? 'GS is free. Here is a short look at how it works, and a way to support it if you want to.'
+		: 'GS is free. If it is useful to you, you can support it on Ko-fi.';
+	body.append(lead);
+	if (embed) {
+		const frame = document.createElement('div');
+		frame.className = 'gs-startup-video';
+		const iframe = document.createElement('iframe');
+		iframe.src = embed;
+		iframe.title = 'GS on YouTube';
+		iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+		iframe.allowFullscreen = true;
+		iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+		frame.append(iframe);
+		body.append(frame);
+	}
+	const kofi = document.createElement('a');
+	kofi.className = 'gs-startup-kofi';
+	kofi.href = STARTUP_KOFI_URL;
+	kofi.target = '_blank';
+	kofi.rel = 'noopener noreferrer';
+	kofi.textContent = 'Support on Ko-fi';
+	body.append(kofi);
+	const label = document.createElement('label');
+	label.className = 'gs-startup-dismiss';
+	const box = document.createElement('input');
+	box.type = 'checkbox';
+	box.id = 'gs-startup-dismiss';
+	label.append(box, document.createTextNode("Don't show again"));
+	body.append(label);
+	startupSupportHandle = openGsModal({
+		id: 'gs-startup-support',
+		title: 'Welcome to GS',
+		body,
+		closeOnBackdrop: true,
+		actions: [],
+		onClose: () => {
+			if (box.checked) {
+				try { localStorage.setItem(STARTUP_SUPPORT_KEY, '1'); } catch { /* storage blocked */ }
+			}
+			startupSupportHandle = null;
+		}
+	});
+}
 
 // Snapshot system objects so we can distinguish user-created objects later
 snapshotSystemObjects();
