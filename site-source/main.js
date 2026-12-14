@@ -76,7 +76,7 @@ import { createModelAssets, initModelGenPanel, readModelGenSettings } from './mo
 // Paste a YouTube link here to show it in the startup support modal.
 // A normal watch URL (https://www.youtube.com/watch?v=...), a youtu.be link,
 // or an embed URL all work. Leave it empty to hide the video.
-const STARTUP_YOUTUBE_URL = '';
+const STARTUP_YOUTUBE_URL = 'https://youtu.be/ZbzBKS8MG2I?si=MNQqyplpEObNkCil';
 const STARTUP_KOFI_URL = 'https://ko-fi.com/koshkakochka';
 let startupSupportHandle = null;
 
@@ -14179,7 +14179,7 @@ function youtubeEmbedSrc(url) {
 		id = m ? m[1] : '';
 	}
 	id = id.replace(/[^\w-]/g, '').slice(0, 20);
-	return id ? `https://www.youtube-nocookie.com/embed/${id}` : '';
+	return id ? `https://www.youtube.com/embed/${id}` : '';
 }
 
 function maybeShowStartupSupport() {
@@ -14194,6 +14194,7 @@ function maybeShowStartupSupport() {
 		style.textContent = `
 			#gs-startup-support .gs-modal-card { width: min(520px, 100%); }
 			.gs-startup-lead { margin: 0; color: rgba(255,255,255,0.88); }
+			.gs-startup-video-title { margin: 0; font-size: 1em; font-weight: 700; }
 			.gs-startup-video { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
 			.gs-startup-video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 			.gs-startup-kofi {
@@ -14221,6 +14222,9 @@ function maybeShowStartupSupport() {
 		: 'GS is free. If it is useful to you, you can support it on Ko-fi.';
 	body.append(lead);
 	if (embed) {
+		const videoTitle = document.createElement('h3');
+		videoTitle.className = 'gs-startup-video-title';
+		videoTitle.textContent = 'GSForAnything Introduction';
 		const frame = document.createElement('div');
 		frame.className = 'gs-startup-video';
 		const iframe = document.createElement('iframe');
@@ -14230,7 +14234,7 @@ function maybeShowStartupSupport() {
 		iframe.allowFullscreen = true;
 		iframe.referrerPolicy = 'strict-origin-when-cross-origin';
 		frame.append(iframe);
-		body.append(frame);
+		body.append(videoTitle, frame);
 	}
 	const kofi = document.createElement('a');
 	kofi.className = 'gs-startup-kofi';
