@@ -78,7 +78,6 @@ import { createModelAssets, initModelGenPanel, readModelGenSettings } from './mo
 // or an embed URL all work. Leave it empty to hide the video.
 const STARTUP_YOUTUBE_URL = '';
 const STARTUP_KOFI_URL = 'https://ko-fi.com/koshkakochka';
-const STARTUP_SUPPORT_KEY = 'gs.startupSupport.dismiss';
 let startupSupportHandle = null;
 
 // Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
@@ -14184,7 +14183,7 @@ function youtubeEmbedSrc(url) {
 }
 
 function maybeShowStartupSupport() {
-	try { if (localStorage.getItem(STARTUP_SUPPORT_KEY) === '1') return; } catch { /* show it */ }
+	try { localStorage.removeItem('gs.startupSupport.dismiss'); } catch { /* storage blocked */ }
 	if (navigator.webdriver) return;
 	if (parseShareRoute().sceneId) return;
 	if (displayOnlyMode) return;
@@ -14204,8 +14203,6 @@ function maybeShowStartupSupport() {
 				border: 1px solid var(--dchat-accent-border, #818cf8);
 				color: #fff; font: 600 15px/1 var(--dchat-font, -apple-system, BlinkMacSystemFont, sans-serif);
 			}
-			.gs-startup-dismiss { display: flex; align-items: center; gap: 10px; cursor: pointer; min-height: 44px; }
-			.gs-startup-dismiss input { width: 20px; height: 20px; margin: 0; }
 			@media (max-width: 640px) {
 				#gs-startup-support .gs-modal-card { padding: 16px; gap: 12px; }
 			}
@@ -14242,25 +14239,13 @@ function maybeShowStartupSupport() {
 	kofi.rel = 'noopener noreferrer';
 	kofi.textContent = 'Support on Ko-fi';
 	body.append(kofi);
-	const label = document.createElement('label');
-	label.className = 'gs-startup-dismiss';
-	const box = document.createElement('input');
-	box.type = 'checkbox';
-	box.id = 'gs-startup-dismiss';
-	label.append(box, document.createTextNode("Don't show again"));
-	body.append(label);
 	startupSupportHandle = openGsModal({
 		id: 'gs-startup-support',
 		title: 'Welcome to GS',
 		body,
 		closeOnBackdrop: true,
 		actions: [],
-		onClose: () => {
-			if (box.checked) {
-				try { localStorage.setItem(STARTUP_SUPPORT_KEY, '1'); } catch { /* storage blocked */ }
-			}
-			startupSupportHandle = null;
-		}
+		onClose: () => { startupSupportHandle = null; }
 	});
 }
 
