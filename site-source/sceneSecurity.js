@@ -1,5 +1,10 @@
 // Shared security review for community scene code. The worker runs this before
 // an upload is stored. The browser runs it again before the code executes.
+// Both calls use GPT 6.1 Sol. The backend key is the app menu id; the model
+// id is the OpenAI chat-completions id.
+
+export const SECURITY_REVIEW_BACKEND = 'openai-sol';
+export const SECURITY_REVIEW_MODEL = 'gpt-6.1-sol';
 // Findings quote the offending line so the upload UI and the load dialog can
 // show the reason without a second lookup.
 

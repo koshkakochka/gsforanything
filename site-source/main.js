@@ -24,7 +24,7 @@ import {
 } from './sceneEnvironment.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
-import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
+import { SECURITY_REVIEW_BACKEND, SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
 import { installTripo } from './tripoScene.js';
@@ -4129,36 +4129,29 @@ async function reviewCommunityCode(codeBlocks, sceneId) {
 	const ask = `GS_SECURITY_REVIEW\nReview this community scene. Reply with one JSON object only: {"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}. Do not include vr-exec.\n\n${code}`;
 	let text = '';
 	try {
-		if (selectedBackend === 'agent') {
-			if (!agentLink?.isPaired?.()) throw new Error('Pair an external agent before loading community code, or choose another model.');
-			text = await agentLink.waitForAssistant('user', ask, 45000);
-		} else if (selectedBackend === 'ollama') {
-			const data = await callOllamaDirect(SECURITY_REVIEW_PROMPT, [{ role: 'user', content: ask }], selectedOllamaModel);
-			text = data.content?.[0]?.text || '';
-		} else {
-			const response = await fetch('/api/chat', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					messages: [{ role: 'user', content: ask }],
-					backend: selectedBackend,
-					systemPrompt: SECURITY_REVIEW_PROMPT,
-				}),
-			});
-			const payload = await response.json().catch(() => ({}));
-			if (!response.ok) throw new Error(payload.error || 'The security review did not finish.');
-			text = payload.content?.[0]?.text || '';
-		}
+		const response = await fetch('/api/chat', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				messages: [{ role: 'user', content: ask }],
+				backend: SECURITY_REVIEW_BACKEND,
+				systemPrompt: SECURITY_REVIEW_PROMPT,
+			}),
+		});
+		const payload = await response.json().catch(() => ({}));
+		if (!response.ok) throw new Error(payload.error || 'The security review did not finish.');
+		text = payload.content?.[0]?.text || '';
 	} catch (err) {
-		return { safe: false, findings: [{ reason: err.message || 'Could not verify this scene. Try again.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.' };
+		const message = err.message || 'Could not verify this scene. Try again.';
+		return { safe: false, findings: [{ reason: message, lines: '', snippet: '' }], message: `${SECURITY_REVIEW_MODEL}: ${message}`, model: SECURITY_REVIEW_MODEL };
 	}
 	const verdict = parseSecurityVerdict(text);
 	if (!verdict) {
-		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.', model: getActiveModelDisplayName() };
+		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.', model: SECURITY_REVIEW_MODEL };
 	}
 	const findings = completeSnippets(verdict.findings, codeBlocks);
-	if (!verdict.safe) return remember({ safe: false, findings, message: 'This community scene was blocked before it could run.', model: getActiveModelDisplayName() });
-	return remember({ safe: true, findings: [], sceneId, model: getActiveModelDisplayName() });
+	if (!verdict.safe) return remember({ safe: false, findings, message: 'This community scene was blocked before it could run.', model: SECURITY_REVIEW_MODEL });
+	return remember({ safe: true, findings: [], sceneId, model: SECURITY_REVIEW_MODEL });
 }
 
 async function loadSceneData(data, fallbackName, { key, source = 'file', extra = null } = {}) {
