@@ -8637,6 +8637,24 @@ function setCameraFocus(objs) {
 function placeRefocusButton() {
 	const btn = refocusBtn;
 	if (!btn) return;
+	const chat = document.getElementById('desktop-chat');
+	const chatOpen = chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode;
+	const dock = document.getElementById('gs-dock');
+	// While the chat is open, sit in its header next to Re-run. A floating
+	// button on a phone lands on top of the messages.
+	if (chatOpen && dock) {
+		btn.classList.remove('gs-refocus-float');
+		btn.style.left = '';
+		btn.style.top = '';
+		btn.style.right = '';
+		btn.style.bottom = '';
+		btn.style.transform = '';
+		const rerun = document.getElementById('gs-rerun-btn');
+		if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
+			dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
+		}
+		return;
+	}
 	btn.classList.add('gs-refocus-float');
 	if (btn.parentNode !== document.body) document.body.appendChild(btn);
 	const margin = 16;
@@ -8653,7 +8671,6 @@ function placeRefocusButton() {
 		if (r.width < 2 || r.height < 2) return;
 		blockers.push(r);
 	};
-	const chat = document.getElementById('desktop-chat');
 	if (chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode) add(chat);
 	add(document.getElementById('ui-toggle'));
 	add(document.getElementById('gs-stick-left'));
@@ -11878,6 +11895,7 @@ let _chatSizeBeforeExpand = null;
 function setDesktopChatMinimized(minimized) {
 	desktopChat.classList.toggle('hidden', minimized);
 	if (!minimized) fitDesktopChatToViewport();
+	placeRefocusButton();
 }
 
 function saveDesktopChatSize() {
