@@ -14274,8 +14274,8 @@ function maybeShowStartupSupport() {
 	const lead = document.createElement('p');
 	lead.className = 'gs-startup-lead';
 	lead.textContent = embed
-		? 'GS is free. Here is a short look at how it works, and a way to support it if you want to.'
-		: 'GS is free. If it is useful to you, you can support it on Ko-fi.';
+		? 'GS is free. Here is a short look at how it works, and a way to support it if you want to, and a way to support with a donation.'
+		: 'GS is free. If it is useful to you, you can support it on Ko-fi, and a way to support with a donation.';
 	body.append(lead);
 	if (embed) {
 		const videoTitle = document.createElement('h3');
@@ -14297,7 +14297,7 @@ function maybeShowStartupSupport() {
 	kofi.href = STARTUP_KOFI_URL;
 	kofi.target = '_blank';
 	kofi.rel = 'noopener noreferrer';
-	kofi.textContent = 'Support on Ko-fi';
+	kofi.textContent = 'Donate on Kofi';
 	body.append(kofi);
 	startupSupportHandle = openGsModal({
 		id: 'gs-startup-support',
