@@ -312,7 +312,7 @@
 			cursor: pointer;
 			touch-action: manipulation;
 		}
-		html.gs-phone #gs-refocus.gs-refocus-float { height: 44px; font-size: 15px; padding: 0 16px; }
+		html.gs-phone #gs-refocus.gs-refocus-float { height: 44px; font-size: 16px; padding: 0 16px; }
 		html.gs-kb #gs-refocus.gs-refocus-float,
 		body.gs-cardboard-active #gs-refocus.gs-refocus-float { display: none !important; }
 
@@ -2565,15 +2565,18 @@
 		   back. While the menu is open the '_' button does the hiding. */
 		#ui-toggle {
 			position: fixed;
-			top: 20px;
-			left: 20px;
+			/* --gs-vv-* is the visual viewport in position:fixed coordinates
+			   (0 when fixed already tracks it). Keeps Show UI on screen after
+			   a pinch-zoom or the iOS keyboard. */
+			top: calc(var(--gs-vv-top, 0px) + 20px);
+			left: calc(var(--gs-vv-left, 0px) + 20px);
 			z-index: 1500;
 			padding: 8px 14px;
 			border: none;
 			border-radius: 8px;
 			background: rgba(30, 30, 40, 0.9);
 			color: #fff;
-			font-size: 14px;
+			font-size: 16px;
 			font-weight: 600;
 			cursor: pointer;
 			pointer-events: auto;
@@ -3895,9 +3898,10 @@
 		html.gs-phone #desktop-chat-header-buttons { gap: 8px; margin-left: 24px; }
 		html.gs-phone #desktop-chat-header-buttons button { width: 44px; height: 44px; font-size: 16px; border-radius: 10px; }
 		html.gs-phone #ui-toggle {
-			top: max(18px, calc(env(safe-area-inset-top, 0px) + 6px));
-			left: max(16px, calc(env(safe-area-inset-left, 0px) + 8px));
+			top: calc(var(--gs-vv-top, 0px) + max(18px, env(safe-area-inset-top, 0px) + 6px));
+			left: calc(var(--gs-vv-left, 0px) + max(16px, env(safe-area-inset-left, 0px) + 8px));
 			padding: 0 14px;
+			font-size: 16px;
 		}
 		html.gs-phone #gs-menu-hamburger { width: 44px; height: 44px; }
 		/* display:block + line-height, not flex: text-overflow:ellipsis
@@ -3981,7 +3985,7 @@
 				min-width: 0;
 				min-height: 0;
 			}
-			html.gs-phone #ui-toggle { top: max(14px, calc(env(safe-area-inset-top, 0px) + 6px)); }
+			html.gs-phone #ui-toggle { top: calc(var(--gs-vv-top, 0px) + max(14px, env(safe-area-inset-top, 0px) + 6px)); }
 		}
 
 		/* ---- On-screen keyboard open (html.gs-kb, phones only) ----
@@ -3990,7 +3994,6 @@
 		   needed to type: the recent messages and the input row, like a
 		   messaging app. Everything is restored when the keyboard closes. */
 		html.gs-kb #gs-dock,
-		html.gs-kb #ui-toggle,
 		html.gs-kb #gs-twin-sticks,
 		html.gs-kb #gs-gamepad-toast { display: none !important; }
 		html.gs-kb-chat #desktop-chat {
