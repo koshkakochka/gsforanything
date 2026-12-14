@@ -23,8 +23,10 @@
 // `gamepad: 'A' | 'LS-Up' | 'RT' | 'DLeft' | …` and `xr: 'R-Trigger' |
 // 'L-Stick-Up' | 'A' | …` (inputBindings.js); omitted ones are generated from
 // the key (W/A/S/D → left stick, Space → A / right trigger, …), '' means none.
-// isDown() and onPress() answer for all three. The user can remap the gamepad
-// / VR bindings in the panel (click a Gamepad / VR field, then press, or pick
+// Touch (`touch: 'Stick-Up' | 'DPad-Left' | 'Btn'`) is generated the same way
+// and drawn on phones and tablets (touchGameControls.js). isDown() and
+// onPress() answer for the key, the gamepad, VR, and that touch control.
+// The user can remap the gamepad / VR bindings in the panel (click a Gamepad / VR field, then press, or pick
 // from the list; controllerBindings.js), stored per scheme id and param in
 // localStorage `gs.controllerBindings.v1` and in the scene file
 // (`customControllerBindings`); bindings(name) returns the live ones.
@@ -40,7 +42,7 @@
 // (localStorage `gs.customControls.v1`, per scheme id) > the declared default.
 
 import { normalizeCode, parseKeyName, keyLabel, codeMatches, createKeyInput, findDuplicates, describeDuplicates } from './controlBindings.js';
-import { normalizePadBinding, normalizeXrBinding, autoBindings, padValue, xrValue, xrStickOf, xrButtonOf } from './inputBindings.js';
+import { normalizePadBinding, normalizeXrBinding, normalizeTouchBinding, autoBindings, padValue, xrValue, xrStickOf, xrButtonOf, touchShort, touchLabel } from './inputBindings.js';
 import { createBindField, schemeOverrides, saveSchemeOverrides, normalizeBinding, bindShort, DEVICE_NAME, capture } from './controllerBindings.js';
 
 export const CUSTOM_CONTROLS_STORAGE_KEY = 'gs.customControls.v1';
@@ -89,6 +91,11 @@ function normalizeParam(p, i) {
 			const x = normalizeXrBinding(p.xr);
 			if (x === null) throw new Error(`params[${i}] "${name}": xr "${p.xr}" is not a VR controller input (e.g. 'R-Trigger', 'L-Stick-Up', 'A', 'L-Squeeze')`);
 			out.xr = x;
+		}
+		if (p.touch !== undefined) {
+			const t = normalizeTouchBinding(p.touch);
+			if (t === null) throw new Error(`params[${i}] "${name}": touch "${p.touch}" is not a touch control (e.g. 'Stick-Up', 'DPad-Left', 'Btn')`);
+			out.touch = t;
 		}
 	} else if (type === 'number') {
 		const min = Number.isFinite(+p.min) ? +p.min : 0;
@@ -160,7 +167,8 @@ export function createCustomControls(opts = {}) {
 		return p.name in o ? o[p.name] : (p[device] || '');
 	}
 	function inputValue(s, p) {
-		return Math.max(padValue(bound(s, p, 'gamepad'), opts.getPad?.()), xrValue(bound(s, p, 'xr'), opts.getXr?.()));
+		const touch = opts.getTouch?.(p.touch, s.id, p.name) || 0;
+		return Math.max(padValue(bound(s, p, 'gamepad'), opts.getPad?.()), xrValue(bound(s, p, 'xr'), opts.getXr?.()), touch);
 	}
 	// Per frame (main.js, after the pads are polled): onPress for gamepad / VR
 	// presses (rising edge past half travel).
@@ -226,8 +234,8 @@ export function createCustomControls(opts = {}) {
 			isDown(name) { const p = s.byName.get(name); return !!p && p.type === 'key' && !isTyping() && (isCodeDown(s.values[name]) || inputValue(s, p) > 0.5); },
 			/** 0..1: the key (1), or how far the bound stick / trigger is pushed (gamepad or VR). */
 			value(name) { const p = s.byName.get(name); if (!p || p.type !== 'key' || isTyping()) return 0; return isCodeDown(s.values[name]) ? 1 : inputValue(s, p); },
-			/** { gamepad, xr } bindings of a key param as they are now (the user may have remapped them; '' = none). */
-			bindings(name) { const p = s.byName.get(name); return p && p.type === 'key' ? { gamepad: bound(s, p, 'gamepad'), xr: bound(s, p, 'xr') } : null; },
+			/** { gamepad, xr, touch } bindings of a key param as they are now (gamepad / VR may be remapped; '' = none). */
+			bindings(name) { const p = s.byName.get(name); return p && p.type === 'key' ? { gamepad: bound(s, p, 'gamepad'), xr: bound(s, p, 'xr'), touch: p.touch || '' } : null; },
 			/** The bound key's short name ('W', 'ArrowUp', 'Space'). */
 			keyName(name) { return keyLabel(s.values[name]); },
 			onChange(fn) { if (typeof fn === 'function') s.changeListeners.add(fn); return () => s.changeListeners.delete(fn); },
@@ -579,6 +587,18 @@ export function createCustomControls(opts = {}) {
 				bindFields.set(`${s.id}:${p.name}:${d}`, f);
 				cols.appendChild(f.el);
 			}
+			const chip = document.createElement('span');
+			chip.className = 'gs-bind-chip' + (p.touch ? '' : ' none');
+			chip.dataset.kind = 'touch';
+			chip.dataset.auto = p.touchAuto ? '1' : '0';
+			chip.dataset.binding = p.touch || '';
+			const cap = document.createElement('small');
+			cap.textContent = 'Touch ';
+			const val = document.createElement('b');
+			val.textContent = touchShort(p.touch);
+			chip.title = `Touch screen: ${touchLabel(p.touch)}. Shown on phones and tablets.`;
+			chip.append(cap, val);
+			cols.appendChild(chip);
 			row.appendChild(cols);
 		}
 		fieldSync.set(`${s.id}:${p.name}`, sync);
@@ -648,7 +668,7 @@ export function createCustomControls(opts = {}) {
 				id: s.id, name: s.name, description: s.description, cameraMode: s.cameraMode,
 				params: s.params.map((p) => ({ ...p, options: p.options ? p.options.map((o) => ({ ...o })) : undefined })),
 				values: { ...s.values },
-				bindings: Object.fromEntries(s.params.filter((p) => p.type === 'key').map((p) => [p.name, { gamepad: bound(s, p, 'gamepad'), xr: bound(s, p, 'xr') }])),
+				bindings: Object.fromEntries(s.params.filter((p) => p.type === 'key').map((p) => [p.name, { gamepad: bound(s, p, 'gamepad'), xr: bound(s, p, 'xr'), touch: p.touch || '' }])),
 				remapped: { gamepad: { ...s.over.gamepad }, xr: { ...s.over.xr } }
 			}));
 		},
@@ -661,6 +681,16 @@ export function createCustomControls(opts = {}) {
 		forScene,
 		setPendingSceneValues,
 		refreshAllWarnings() { for (const s of schemes.values()) refreshWarnings(s); },
+		/** Key params that have an on-screen touch control. */
+		touchSpecs() {
+			const out = [];
+			for (const s of schemes.values()) {
+				for (const p of s.params) {
+					if (p.type === 'key' && p.touch) out.push({ schemeId: s.id, name: p.name, label: p.label, touch: p.touch });
+				}
+			}
+			return out;
+		},
 		mount(el) { mount = el; render(); },
 		get count() { return schemes.size; }
 	};
