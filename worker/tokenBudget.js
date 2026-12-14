@@ -36,7 +36,7 @@ export function providerErrorText(parsed, fallback = "") {
 
 export function isCreditError(message) {
   const text = String(message || "").toLowerCase();
-  return /no credits|out of credits|credit balance|insufficient[_\s-]?quota|billing_hard_limit|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds/.test(text);
+  return /no credits|out of credits|credit[_ ]balance|insufficient[_\s-]?quota|billing_hard_limit|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds/.test(text);
 }
 
 export function usageTokens(usage) {
@@ -151,6 +151,19 @@ export function creditProbeFresh(row, now = Date.now(), ttl = CREDIT_PROBE_TTL_M
   return Number.isFinite(t) && t > 0 && now - t < ttl;
 }
 
+/**
+ * Ledger patch for one probe result. A billing error marks the provider
+ * exhausted. A successful check clears that. Any other failure (a rejected
+ * probe request, a timeout, a 5xx) is not evidence the account is empty, so
+ * a previously stored exhausted flag is dropped instead of kept forever.
+ */
+export function probeLedgerPatch(result) {
+  if (!result || result.skip) return null;
+  if (result.exhausted) return { outOfCredits: true };
+  if (result.ok) return { clearOutOfCredits: true, tokens: usageTokens(result.usage) };
+  return { clearOutOfCredits: true };
+}
+
 async function readLedger(env) {
   if (!env?.SCENES) return {};
   try {
@@ -203,19 +216,10 @@ export async function refreshCreditProbes(env, probe) {
   let book = ledger;
   let changed = false;
   for (const result of results) {
-    if (!result || result.skip) continue;
+    const patch = probeLedgerPatch(result);
+    if (!patch) continue;
     changed = true;
-    if (result.exhausted) {
-      book = applyLedgerChange(book, result.id, { outOfCredits: true, probedAt: now });
-    } else if (result.ok) {
-      book = applyLedgerChange(book, result.id, {
-        tokens: usageTokens(result.usage),
-        clearOutOfCredits: true,
-        probedAt: now,
-      });
-    } else {
-      book = applyLedgerChange(book, result.id, { probedAt: now });
-    }
+    book = applyLedgerChange(book, result.id, { ...patch, probedAt: now });
   }
   if (changed) await writeLedger(env, book);
 }

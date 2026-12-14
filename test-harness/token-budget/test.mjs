@@ -5,6 +5,7 @@ import {
   budgetSnapshot,
   creditProbeFresh,
   isCreditError,
+  probeLedgerPatch,
   modelsFromBackends,
   providerErrorText,
   usageFromProviderBody,
@@ -17,6 +18,15 @@ assert.equal(isCreditError('insufficient_quota You exceeded your current quota, 
 assert.equal(isCreditError(providerErrorText({ error: { code: 'insufficient_quota', message: 'billing' } })), true);
 assert.equal(isCreditError('{"code":"permission-denied","error":"Your team has either used all available credits or reached its monthly spending limit."}'), true);
 assert.equal(isCreditError('rate limit exceeded'), false);
+assert.equal(isCreditError("Invalid 'max_completion_tokens': integer below minimum value."), false);
+assert.equal(isCreditError('credit_balance_exhausted'), true);
+assert.deepEqual(probeLedgerPatch({ exhausted: true }), { outOfCredits: true });
+assert.deepEqual(probeLedgerPatch({ ok: true, usage: { inputTokens: 3, outputTokens: 1 } }), { clearOutOfCredits: true, tokens: 4 });
+assert.deepEqual(probeLedgerPatch({ ok: false, status: 400 }), { clearOutOfCredits: true });
+assert.equal(probeLedgerPatch({ skip: true }), null);
+const cleared = applyLedgerChange({ openai: { used: 10, outOfCredits: true, budgetOverride: null, probedAt: 1 } }, 'openai', probeLedgerPatch({ ok: false }));
+assert.equal(cleared.openai.outOfCredits, false);
+assert.equal(cleared.openai.used, 10);
 assert.equal(creditProbeFresh({ probedAt: Date.now() - 1000 }), true);
 assert.equal(creditProbeFresh({ probedAt: Date.now() - 10 * 60 * 1000 }), false);
 
