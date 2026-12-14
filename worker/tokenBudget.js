@@ -20,10 +20,23 @@ export const DEV_TOKEN_BUDGETS = {
 };
 
 const LEDGER_KEY = "token-ledger:v1";
+// One cheap provider check is reused for a few minutes so opening the page
+// does not send a request to every vendor on every refresh.
+export const CREDIT_PROBE_TTL_MS = 5 * 60 * 1000;
+
+export function providerErrorText(parsed, fallback = "") {
+  const err = parsed && typeof parsed === "object" && "error" in parsed ? parsed.error : parsed;
+  if (typeof err === "string") return err.slice(0, 500);
+  if (err && typeof err === "object") {
+    const parts = [err.code, err.type, err.message].filter((part) => typeof part === "string" && part);
+    if (parts.length) return parts.join(" ").slice(0, 500);
+  }
+  return String(fallback || "").slice(0, 500);
+}
 
 export function isCreditError(message) {
   const text = String(message || "").toLowerCase();
-  return /no credits|out of credits|credit balance|insufficient_quota|spending limit|payment required|add credits|purchase more credits|used all available credits/.test(text);
+  return /no credits|out of credits|credit balance|insufficient[_\s-]?quota|billing_hard_limit|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds/.test(text);
 }
 
 export function usageTokens(usage) {
@@ -115,20 +128,27 @@ export function modelsFromBackends(backends, providers) {
   return models;
 }
 
-export function applyLedgerChange(ledger, provider, { tokens = 0, outOfCredits = false, budgetOverride, resetUsed = false, clearOutOfCredits = false } = {}) {
+export function applyLedgerChange(ledger, provider, { tokens = 0, outOfCredits = false, budgetOverride, resetUsed = false, clearOutOfCredits = false, probedAt } = {}) {
   const book = ledger && typeof ledger === "object" ? { ...ledger } : {};
   const prev = book[provider] && typeof book[provider] === "object" ? book[provider] : emptyRow();
   const next = {
     used: resetUsed ? 0 : (Number(prev.used) > 0 ? Math.round(Number(prev.used)) : 0),
     outOfCredits: !!prev.outOfCredits,
     budgetOverride: prev.budgetOverride == null ? null : prev.budgetOverride,
+    probedAt: Number.isFinite(Number(prev.probedAt)) ? Number(prev.probedAt) : null,
   };
   if (tokens > 0) next.used += Math.round(tokens);
   if (outOfCredits) next.outOfCredits = true;
   if (clearOutOfCredits) next.outOfCredits = false;
   if (budgetOverride != null) next.budgetOverride = budgetOverride;
+  if (probedAt != null) next.probedAt = probedAt;
   book[provider] = next;
   return book;
+}
+
+export function creditProbeFresh(row, now = Date.now(), ttl = CREDIT_PROBE_TTL_MS) {
+  const t = Number(row?.probedAt);
+  return Number.isFinite(t) && t > 0 && now - t < ttl;
 }
 
 async function readLedger(env) {
@@ -151,16 +171,53 @@ async function writeLedger(env, book) {
 export async function recordProviderUse(env, provider, { usage, creditError, budgetOverride, resetUsed, clearOutOfCredits } = {}) {
   if (!BUDGET_PROVIDERS.includes(provider)) return;
   const tokens = usageTokens(usage);
-  const flag = creditError === true || isCreditError(creditError);
-  if (!tokens && !flag && budgetOverride == null && !resetUsed && !clearOutOfCredits) return;
+  const flag = creditError === true || (!!creditError && isCreditError(creditError));
+  // A later successful call means the account has credits again.
+  const clear = !!clearOutOfCredits || (tokens > 0 && !flag);
+  if (!tokens && !flag && !clear && budgetOverride == null && !resetUsed) return;
   const book = applyLedgerChange(await readLedger(env), provider, {
     tokens,
     outOfCredits: flag,
     budgetOverride,
     resetUsed,
-    clearOutOfCredits,
+    clearOutOfCredits: clear,
   });
   await writeLedger(env, book);
+}
+
+// probe(provider) returns { skip }, { ok, usage }, { exhausted }, or { ok: false }.
+// A fresh result is kept for CREDIT_PROBE_TTL_MS so page loads share one check.
+export async function refreshCreditProbes(env, probe) {
+  if (!env?.SCENES || typeof probe !== "function") return;
+  const ledger = await readLedger(env);
+  const now = Date.now();
+  const due = BUDGET_PROVIDERS.filter((id) => !creditProbeFresh(ledger[id], now));
+  if (!due.length) return;
+  const results = await Promise.all(due.map(async (id) => {
+    try {
+      return { id, ...(await probe(id) || {}) };
+    } catch {
+      return { id, ok: false };
+    }
+  }));
+  let book = ledger;
+  let changed = false;
+  for (const result of results) {
+    if (!result || result.skip) continue;
+    changed = true;
+    if (result.exhausted) {
+      book = applyLedgerChange(book, result.id, { outOfCredits: true, probedAt: now });
+    } else if (result.ok) {
+      book = applyLedgerChange(book, result.id, {
+        tokens: usageTokens(result.usage),
+        clearOutOfCredits: true,
+        probedAt: now,
+      });
+    } else {
+      book = applyLedgerChange(book, result.id, { probedAt: now });
+    }
+  }
+  if (changed) await writeLedger(env, book);
 }
 
 export function isDevRequest(env, request) {

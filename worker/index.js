@@ -15,7 +15,7 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
-import { isCreditError, publicBudget, recordProviderUse, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
+import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refreshCreditProbes, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
@@ -109,12 +109,70 @@ function budgetProvider(backend, env) {
   return null;
 }
 
+async function probeProviderCredit(env, provider) {
+  const signal = AbortSignal.timeout(12000);
+  let res;
+  if (provider === "openai") {
+    if (!env.OPENAI_API_KEY) return { skip: true };
+    res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
+      body: JSON.stringify({
+        model: OPENAI_SOL_MODEL,
+        max_completion_tokens: 1,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+  } else if (provider === "xai") {
+    if (!env.XAI_API_KEY) return { skip: true };
+    res = await fetch("https://api.x.ai/v1/chat/completions", {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json", authorization: `Bearer ${env.XAI_API_KEY}` },
+      body: JSON.stringify({
+        model: "grok-4.3",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+  } else if (provider === "anthropic") {
+    if (!env.CLAUDE_API_KEY) return { skip: true };
+    res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      signal,
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": env.CLAUDE_API_KEY,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: "claude-haiku-5-5",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+  } else {
+    return { skip: true };
+  }
+  if (res.ok) {
+    const parsed = await res.json().catch(() => ({}));
+    return { ok: true, usage: usageFromProviderBody(parsed) };
+  }
+  const text = await res.text();
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch { parsed = null; }
+  const message = providerErrorText(parsed, text);
+  if (res.status === 402 || isCreditError(message)) return { exhausted: true };
+  return { ok: false };
+}
+
 async function accountChatResult(env, backend, result) {
   const provider = budgetProvider(backend, env);
   if (!provider || !result) return;
   try {
     if (result.error) {
-      const message = result.data?.error?.message || result.data?.error || "";
+      const message = providerErrorText(result.data, "");
       if (isCreditError(message)) await recordProviderUse(env, provider, { creditError: message });
       return;
     }
@@ -313,7 +371,7 @@ async function classifyStreamResponse(res, kind) {
     const text = await res.text();
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
-    const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
+    const message = providerErrorText(parsed, text) || `API error: ${res.status}`;
     return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
   }
   const ct = (res.headers.get("content-type") || "").toLowerCase();
@@ -711,6 +769,8 @@ async function handleApi(request, env) {
   }
 
   if (path === "/api/token-budget" && method === "GET") {
+    try { await refreshCreditProbes(env, (provider) => probeProviderCredit(env, provider)); }
+    catch { /* show the last saved ledger if a probe throws */ }
     const report = await publicBudget(env, request, getAvailableBackends(env));
     return json(report, 200, { "cache-control": "no-store" });
   }
@@ -796,7 +856,7 @@ async function handleApi(request, env) {
     try {
       const provider = budgetProvider(prepared.backend, env);
       if (result?.body?.usage) await recordProviderUse(env, provider, { usage: result.body.usage });
-      if (result?.body?.error && isCreditError(result.body.error)) await recordProviderUse(env, provider, { creditError: result.body.error });
+      if (result?.body?.error && isCreditError(providerErrorText(result.body))) await recordProviderUse(env, provider, { creditError: providerErrorText(result.body) });
     } catch { /* ledger is best-effort */ }
     return json(result.body, result.status);
   }
