@@ -3,15 +3,22 @@ import {
   DEV_TOKEN_BUDGETS,
   applyLedgerChange,
   budgetSnapshot,
+  creditProbeFresh,
   isCreditError,
   modelsFromBackends,
+  providerErrorText,
   usageFromProviderBody,
   usageTokens,
 } from '../../worker/tokenBudget.js';
 
 assert.equal(isCreditError('You have no credits remaining. Add credits to continue.'), true);
 assert.equal(isCreditError('Your team has either used all available credits or reached its monthly spending limit.'), true);
+assert.equal(isCreditError('insufficient_quota You exceeded your current quota, please check your plan and billing details.'), true);
+assert.equal(isCreditError(providerErrorText({ error: { code: 'insufficient_quota', message: 'billing' } })), true);
+assert.equal(isCreditError('{"code":"permission-denied","error":"Your team has either used all available credits or reached its monthly spending limit."}'), true);
 assert.equal(isCreditError('rate limit exceeded'), false);
+assert.equal(creditProbeFresh({ probedAt: Date.now() - 1000 }), true);
+assert.equal(creditProbeFresh({ probedAt: Date.now() - 10 * 60 * 1000 }), false);
 
 assert.equal(usageTokens({ inputTokens: 10, outputTokens: 4 }), 14);
 assert.deepEqual(usageFromProviderBody({ usage: { prompt_tokens: 3, completion_tokens: 2 } }), { inputTokens: 3, outputTokens: 2 });
