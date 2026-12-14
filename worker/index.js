@@ -109,21 +109,48 @@ function budgetProvider(backend, env) {
   return null;
 }
 
+async function readProbeResponse(res) {
+  if (res.ok) {
+    const parsed = await res.json().catch(() => ({}));
+    return { ok: true, usage: usageFromProviderBody(parsed) };
+  }
+  const text = await res.text();
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch { parsed = null; }
+  const message = providerErrorText(parsed, text);
+  if (res.status === 402 || isCreditError(message)) return { exhausted: true };
+  return { ok: false, status: res.status };
+}
+
+function openAiProbeRequest(env, signal, maxCompletionTokens) {
+  return fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    signal,
+    headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
+    body: JSON.stringify({
+      model: OPENAI_SOL_MODEL,
+      // A 1-token cap is rejected by this model (the completion never
+      // finishes). That 400 is not a billing error, but it used to leave a
+      // stored "exhausted" flag in place. Match a request the key can complete.
+      max_completion_tokens: maxCompletionTokens,
+      messages: [
+        { role: "system", content: "Reply with ok." },
+        { role: "user", content: "ok" },
+      ],
+    }),
+  });
+}
+
 async function probeProviderCredit(env, provider) {
   const signal = AbortSignal.timeout(12000);
   let res;
   if (provider === "openai") {
     if (!env.OPENAI_API_KEY) return { skip: true };
-    res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      signal,
-      headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-      body: JSON.stringify({
-        model: OPENAI_SOL_MODEL,
-        max_completion_tokens: 1,
-        messages: [{ role: "user", content: "hi" }],
-      }),
-    });
+    let outcome = await readProbeResponse(await openAiProbeRequest(env, signal, 64));
+    if (outcome.ok === false && outcome.status === 400) {
+      outcome = await readProbeResponse(await openAiProbeRequest(env, signal, 1024));
+    }
+    return outcome;
   } else if (provider === "xai") {
     if (!env.XAI_API_KEY) return { skip: true };
     res = await fetch("https://api.x.ai/v1/chat/completions", {
@@ -155,16 +182,7 @@ async function probeProviderCredit(env, provider) {
   } else {
     return { skip: true };
   }
-  if (res.ok) {
-    const parsed = await res.json().catch(() => ({}));
-    return { ok: true, usage: usageFromProviderBody(parsed) };
-  }
-  const text = await res.text();
-  let parsed = null;
-  try { parsed = JSON.parse(text); } catch { parsed = null; }
-  const message = providerErrorText(parsed, text);
-  if (res.status === 402 || isCreditError(message)) return { exhausted: true };
-  return { ok: false };
+  return readProbeResponse(res);
 }
 
 async function accountChatResult(env, backend, result) {
