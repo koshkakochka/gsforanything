@@ -8630,7 +8630,42 @@ function setCameraFocus(objs) {
 
 const touchGame = createTouchGameControls();
 
+// position:fixed is tied to the layout viewport on iOS after a pinch-zoom or
+// when the keyboard opens. A 0×0 probe at fixed (0,0) measures that gap:
+// its getBoundingClientRect is where layout (0,0) sits in the visual
+// viewport, so the variables are the visual origin in fixed coordinates.
+// They stay 0 where fixed already tracks the visual viewport.
+function syncVisualViewportPin() {
+	if (!document.getElementById('gs-vv-probe')) {
+		const probe = document.createElement('div');
+		probe.id = 'gs-vv-probe';
+		probe.setAttribute('aria-hidden', 'true');
+		probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;margin:0;padding:0;border:0;pointer-events:none;visibility:hidden';
+		document.documentElement.appendChild(probe);
+	}
+	const probe = document.getElementById('gs-vv-probe');
+	const pr = probe.getBoundingClientRect();
+	const vv = window.visualViewport;
+	const top = -pr.top;
+	const left = -pr.left;
+	const width = vv && vv.width > 0 ? vv.width : window.innerWidth;
+	const height = vv && vv.height > 0 ? vv.height : window.innerHeight;
+	const root = document.documentElement.style;
+	const next = {
+		'--gs-vv-top': `${Math.round(top)}px`,
+		'--gs-vv-left': `${Math.round(left)}px`,
+		'--gs-vv-width': `${Math.round(width)}px`,
+		'--gs-vv-height': `${Math.round(height)}px`,
+	};
+	for (const [name, value] of Object.entries(next)) {
+		if (root.getPropertyValue(name) !== value) root.setProperty(name, value);
+	}
+	return { top, left, width, height };
+}
+window.gsSyncVisualViewportPin = syncVisualViewportPin;
+
 function placeRefocusButton() {
+	const pin = syncVisualViewportPin();
 	touchGame.place();
 	const btn = refocusBtn;
 	if (!btn) return;
@@ -8655,8 +8690,8 @@ function placeRefocusButton() {
 	btn.classList.add('gs-refocus-float');
 	if (btn.parentNode !== document.body) document.body.appendChild(btn);
 	const margin = 16;
-	const vw = window.innerWidth;
-	const vh = window.innerHeight;
+	const vw = pin.width;
+	const vh = pin.height;
 	btn.style.right = 'auto';
 	btn.style.transform = 'none';
 	const blockers = [];
@@ -8693,8 +8728,8 @@ function placeRefocusButton() {
 		const y = Math.max(margin, Math.min(vh - bh - margin, candidate[1]));
 		if (!hits(x, y)) { spot = [x, y]; break; }
 	}
-	btn.style.left = `${Math.round(spot[0])}px`;
-	btn.style.top = `${Math.round(spot[1])}px`;
+	btn.style.left = `${Math.round(pin.left + spot[0])}px`;
+	btn.style.top = `${Math.round(pin.top + spot[1])}px`;
 	btn.style.bottom = 'auto';
 }
 window.addEventListener('resize', () => placeRefocusButton());
@@ -12119,6 +12154,7 @@ function scheduleFitDesktopChat() {
 	if (_fitChatRaf) return;
 	_fitChatRaf = requestAnimationFrame(() => {
 		_fitChatRaf = 0;
+		syncVisualViewportPin();
 		fitDesktopChatToViewport();
 		placeRefocusButton();
 	});
@@ -12184,7 +12220,7 @@ document.addEventListener('visibilitychange', () => {
 // ============================================================================
 // html.gs-phone   a touch screen whose short side is <= 600px.
 // html.gs-kb      a text field has focus and the on-screen keyboard is (or is
-//                 about to be) up. Hides the dock, Show UI, joysticks.
+//                 about to be) up. Hides the dock and joysticks. Show UI stays.
 // html.gs-kb-chat the field is inside the GS panel: the panel fills the
 //                 visible area above the keyboard (--gs-kb-*) with only the
 //                 messages / editor and the input row, like a messaging app.

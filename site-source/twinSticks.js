@@ -12,7 +12,11 @@
 // (so pushing the left stick up gives y < 0 = forward).
 
 const STYLE = `
-#gs-twin-sticks { position: fixed; inset: 0; pointer-events: none; z-index: 990; }
+#gs-twin-sticks {
+	position: fixed; pointer-events: none; z-index: 990;
+	top: var(--gs-vv-top, 0px); left: var(--gs-vv-left, 0px);
+	width: var(--gs-vv-width, 100vw); height: var(--gs-vv-height, 100dvh);
+}
 #gs-twin-sticks[hidden] { display: none; }
 .gs-stick {
 	position: absolute; width: var(--gs-stick-size, 96px); height: var(--gs-stick-size, 96px);

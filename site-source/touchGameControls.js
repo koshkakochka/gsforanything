@@ -7,7 +7,11 @@
 // chat window or the Refocus button.
 
 const STYLE = `
-#gs-touch-game { position: fixed; inset: 0; pointer-events: none; z-index: 980; }
+#gs-touch-game {
+	position: fixed; pointer-events: none; z-index: 980;
+	top: var(--gs-vv-top, 0px); left: var(--gs-vv-left, 0px);
+	width: var(--gs-vv-width, 100vw); height: var(--gs-vv-height, 100dvh);
+}
 #gs-touch-game[hidden] { display: none; }
 .gs-touch-stick, .gs-touch-dpad, .gs-touch-actions { position: absolute; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
 .gs-touch-stick {
@@ -216,8 +220,15 @@ export function createTouchGameControls() {
 		}
 	}
 
+	function viewSize() {
+		const vv = window.visualViewport;
+		return {
+			w: vv && vv.width > 0 ? vv.width : window.innerWidth,
+			h: vv && vv.height > 0 ? vv.height : window.innerHeight,
+		};
+	}
 	function placeBox(el, w, h, candidates, blocks) {
-		const vw = window.innerWidth, vh = window.innerHeight;
+		const { w: vw, h: vh } = viewSize();
 		for (const c of candidates) {
 			const x = Math.max(MARGIN, Math.min(vw - w - MARGIN, c.x));
 			const y = Math.max(MARGIN, Math.min(vh - h - MARGIN, c.y));
@@ -232,9 +243,10 @@ export function createTouchGameControls() {
 		return null;
 	}
 	function place() {
+		if (typeof window.gsSyncVisualViewportPin === 'function') window.gsSyncVisualViewportPin();
 		if (root.hidden) return;
 		const blocks = blockerRects();
-		const vw = window.innerWidth, vh = window.innerHeight;
+		const { w: vw, h: vh } = viewSize();
 		if (stick) {
 			const placed = placeBox(stick, 96, 96, [
 				{ x: MARGIN, y: vh - 96 - MARGIN },
@@ -277,6 +289,10 @@ export function createTouchGameControls() {
 	}
 
 	window.addEventListener('resize', () => place());
+	if (window.visualViewport) {
+		window.visualViewport.addEventListener('resize', () => place());
+		window.visualViewport.addEventListener('scroll', () => place());
+	}
 	window.matchMedia('(pointer: coarse)').addEventListener('change', applyVisibility);
 	new MutationObserver(applyVisibility).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 	if (document.body) new MutationObserver(applyVisibility).observe(document.body, { attributes: true, attributeFilter: ['class'] });
