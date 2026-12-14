@@ -218,8 +218,8 @@ async function sendChat(p) {
 		sameLine: (() => { const k = r.querySelector('input').getBoundingClientRect(), c = r.querySelector('.gs-bind-chip').getBoundingClientRect(); return Math.abs(k.top - c.top) < 8; })()
 	})));
 	const rowTxt = rows.map((r) => [r.label, r.key, ...r.chips.map((c) => c[1])].join(' | '));
-	check('Custom Controls rows: Label | Key | Gamepad | VR for every key param (generated defaults)', rows.length === 8 && rowTxt[0] === 'Accelerate | W | Gamepad LS ↑ | VR L stick ↑' && rowTxt[5] === 'Boost | Space | Gamepad A | VR A' && rowTxt[6] === 'Shoot | F | Gamepad X | VR R trigger' && rows[0].chips.every((c) => c[2] === '1'), rowTxt);
-	check('… explicit bindings shown too (Horn | H | Gamepad Y | VR B)', rowTxt[7] === 'Horn | H | Gamepad Y | VR B' && rows[7].chips.every((c) => c[2] === '0'), rowTxt[7]);
+	check('Custom Controls rows: Label | Key | Gamepad | VR | Touch for every key param (generated defaults)', rows.length === 8 && rowTxt[0] === 'Accelerate | W | Gamepad LS ↑ | VR L stick ↑ | Touch Stick ↑' && rowTxt[5] === 'Boost | Space | Gamepad A | VR A | Touch Button' && rowTxt[6] === 'Shoot | F | Gamepad X | VR R trigger | Touch Button' && rows[0].chips.every((c) => c[2] === '1'), rowTxt);
+	check('… explicit bindings shown too (Horn | H | Gamepad Y | VR B | Touch Button)', rowTxt[7] === 'Horn | H | Gamepad Y | VR B | Touch Button' && rows[7].chips.filter((c) => c[0] !== 'touch').every((c) => c[2] === '0'), rowTxt[7]);
 	check('… gamepad / VR columns sit on the key\'s line on desktop', rows.every((r) => r.sameLine), rows.map((r) => r.sameLine));
 	fs.writeFileSync(`${SHOT_DIR}/custom-controls-rows.txt`, rowTxt.join('\n') + '\n');
 	await p.screenshot({ path: `${SHOT_DIR}/desktop-custom-controls-bindings.png` });
@@ -314,9 +314,9 @@ for (const [vp, opt, name] of [[{ width: 1280, height: 800 }, {}, 'desktop'], [{
 		overflow: document.documentElement.scrollWidth > innerWidth,
 		rowOverflow: [...document.querySelectorAll('.gs-cc-param')].some((r) => r.scrollWidth > r.clientWidth + 1)
 	}));
-	check(`${name}: sample third-person scene — Custom 3rd Person Controls card lists Gamepad + VR for every control`, t.rows.length === 7
-		&& t.rows[0] === 'Move forward | W | Gamepad LS ↑ | VR L stick ↑' && t.rows[4] === 'Jump | Space | Gamepad A | VR A'
-		&& t.rows[5] === 'Fire | F | Gamepad RT | VR R trigger' && t.rows[6] === 'Reload | R | Gamepad Y | VR L trigger', t.rows);
+	check(`${name}: sample third-person scene — Custom 3rd Person Controls card lists Gamepad + VR + Touch for every control`, t.rows.length === 7
+		&& t.rows[0] === 'Move forward | W | Gamepad LS ↑ | VR L stick ↑ | Touch Stick ↑' && t.rows[4] === 'Jump | Space | Gamepad A | VR A | Touch Button'
+		&& t.rows[5] === 'Fire | F | Gamepad RT | VR R trigger | Touch Button' && t.rows[6] === 'Reload | R | Gamepad Y | VR L trigger | Touch Button', t.rows);
 	check(`${name}: Custom Controls columns fit (no horizontal overflow)`, !t.overflow && !t.rowOverflow, t);
 	if (name === 'desktop') fs.writeFileSync(`${SHOT_DIR}/tps-custom-controls-rows.txt`, t.rows.join('\n') + '\n');
 	await p.screenshot({ path: `${SHOT_DIR}/${name}-tps-custom-controls.png` });

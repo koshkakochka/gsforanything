@@ -47,6 +47,7 @@ import { createCameraControls, CAMERA_MODES, CAMERA_MODE_LABELS, STICK_MODES, no
 import { selectFocusEntries, fitPose, unionBoxes, DEFAULT_POSE } from './cameraRefocus.js';
 import * as gsKeyBindings from './controlBindings.js';
 import { createCustomControls } from './customControls.js';
+import { createTouchGameControls } from './touchGameControls.js';
 import { createCustomCameraModes } from './customCameraModes.js';
 import { CONTROLLER_STYLES, GLOBAL_PAD_ROWS, DEFAULT_LOCOMOTION, padValue, xrButtonOf, xrStickOf } from './inputBindings.js';
 import * as gsPadXrBindings from './controllerBindings.js';
@@ -8627,7 +8628,10 @@ function setCameraFocus(objs) {
 	return cameraFocusObjects.length;
 }
 
+const touchGame = createTouchGameControls();
+
 function placeRefocusButton() {
+	touchGame.place();
 	const btn = refocusBtn;
 	if (!btn) return;
 	const chat = document.getElementById('desktop-chat');
@@ -8668,6 +8672,9 @@ function placeRefocusButton() {
 	add(document.getElementById('ui-toggle'));
 	add(document.getElementById('gs-stick-left'));
 	add(document.getElementById('gs-stick-right'));
+	add(document.getElementById('gs-touch-stick'));
+	add(document.getElementById('gs-touch-dpad'));
+	add(document.getElementById('gs-touch-actions'));
 	add(document.getElementById('mobile-xr-walk'));
 	add(document.getElementById('mobile-xr-exit'));
 	const bw = btn.offsetWidth || 96;
@@ -9203,6 +9210,7 @@ customControls = createCustomControls({
 	describeCameraKey,
 	getPad: () => gsGamepad,
 	getXr: () => gsXrInput,
+	getTouch: (binding, schemeId, name) => touchGame.value(binding, schemeId, name),
 	onAskChat: () => {
 		activateTab('chat');
 		const input = desktopChatInput;
@@ -9215,6 +9223,7 @@ customControls = createCustomControls({
 		try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
 	},
 	onSchemesChange: (ev) => {
+		touchGame.sync(customControls.touchSpecs());
 		const tab = document.querySelector('#dchat-controls-subtabs [data-controls-section="custom"]');
 		if (tab) tab.classList.toggle('has-custom', customControls.count > 0);
 		if (ev.type === 'define' && !ev.cameraModeId) { // a camera mode's settings: the mode's own status line says where
@@ -10946,7 +10955,7 @@ function buildGsSettingsNote() {
 		const r = originRotation.rotation;
 		lines.push(`Origin rotation: the user turned the scene's frame (yaw ${r.yaw}°, pitch ${r.pitch}°, roll ${r.roll}°) in Environment. Keep writing in scene coordinates with scene.add(...) as usual (floor y = 0); the app rotates it. Convert world points (camera position, raycast hits) with gsOrigin.toLocal(v) before using them as positions.`);
 	}
-	lines.push("Game controllers (Xbox, PlayStation, other USB/Bluetooth pads): `gsGamepad.connected`, `gsGamepad.axis('leftX' | 'leftY' | 'rightX' | 'rightY')` (-1..1, deadzone applied, up is negative), `gsGamepad.button('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'View' | 'Menu' | 'LS' | 'RS' | 'Up' | 'Down' | 'Left' | 'Right')` (0..1), `gsGamepad.pressed(name)`, `gsGamepad.justPressed(name)` (true for one frame), `gsGamepad.onButton(name, fn)`, `gsGamepad.rumble(ms, strength)`. The sticks move the editor camera by default; set `gsGamepad.captureCamera = true` when the scene uses the sticks itself (a game character, a vehicle). Headset (WebXR) controllers are separate: `gsXrInput.presenting`, `gsXrInput.stick('left' | 'right')` → [x, y] (deadzone applied), `gsXrInput.hand(h).buttons` (0 trigger, 1 grip, 3 stick press, 4 A/X, 5 B/Y). Simplest: give every control a Custom Controls key param (defineCustomScheme / registerCameraMode params) with `gamepad` and `xr` bindings (generated from the key when omitted) and read `h.isDown(name)` / `h.value(name)`, so it works from the keyboard, a game controller and VR controllers.");
+	lines.push("Game controllers (Xbox, PlayStation, other USB/Bluetooth pads): `gsGamepad.connected`, `gsGamepad.axis('leftX' | 'leftY' | 'rightX' | 'rightY')` (-1..1, deadzone applied, up is negative), `gsGamepad.button('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'View' | 'Menu' | 'LS' | 'RS' | 'Up' | 'Down' | 'Left' | 'Right')` (0..1), `gsGamepad.pressed(name)`, `gsGamepad.justPressed(name)` (true for one frame), `gsGamepad.onButton(name, fn)`, `gsGamepad.rumble(ms, strength)`. The sticks move the editor camera by default; set `gsGamepad.captureCamera = true` when the scene uses the sticks itself (a game character, a vehicle). Headset (WebXR) controllers are separate: `gsXrInput.presenting`, `gsXrInput.stick('left' | 'right')` → [x, y] (deadzone applied), `gsXrInput.hand(h).buttons` (0 trigger, 1 grip, 3 stick press, 4 A/X, 5 B/Y). Simplest: give every control a Custom Controls key param (defineCustomScheme / registerCameraMode params) with `gamepad` and `xr` bindings (generated from the key when omitted) and read `h.isDown(name)` / `h.value(name)`, so it works from the keyboard, a game controller, VR controllers, and on-screen touch controls (a joystick or D-pad plus action buttons, shown only on phones and tablets, clear of the chat and Refocus).");
 	return lines.join('\n');
 }
 

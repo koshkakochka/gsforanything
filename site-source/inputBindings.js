@@ -17,8 +17,9 @@
 // headset equivalents. The pad drives the stock control (cameraControls.stick);
 // in a headset the camera follows your head and the thumbsticks move you
 // (locomotion), so the XR column lists those equivalents.
-// Custom Controls key params (customControls.js) take `gamepad` / `xr`
-// fields; omitted ones are generated from the key (autoBindings()).
+// Custom Controls key params (customControls.js) take `gamepad` / `xr` /
+// `touch` fields; omitted ones are generated from the key (autoBindings()).
+// Touch is an on-screen joystick, D-pad, or action button (phones and tablets).
 
 export const PAD_INPUTS = ['LS-Up', 'LS-Down', 'LS-Left', 'LS-Right', 'RS-Up', 'RS-Down', 'RS-Left', 'RS-Right',
 	'A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'DUp', 'DDown', 'DLeft', 'DRight', 'LS-Press', 'RS-Press', 'View', 'Menu'];
@@ -117,17 +118,60 @@ const XR_FROM_KEY = {
 // that binds one takes it over from push-to-talk / the pointer rays).
 const XR_POOL = ['R-Trigger', 'L-Trigger', 'L-Squeeze', 'B', 'X', 'Y', 'A'];
 
+// On-screen touch (phones and tablets). One joystick, then a D-pad if a
+// second set of directions is left, then an action button per other key.
+export const TOUCH_INPUTS = ['Stick-Up', 'Stick-Down', 'Stick-Left', 'Stick-Right', 'DPad-Up', 'DPad-Down', 'DPad-Left', 'DPad-Right', 'Btn'];
+const TOUCH_DIR_KEYS = {
+	KeyW: 'Up', KeyS: 'Down', KeyA: 'Left', KeyD: 'Right',
+	ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
+	KeyI: 'Up', KeyK: 'Down', KeyJ: 'Left', KeyL: 'Right'
+};
+const TOUCH_ALIASES = {
+	stickup: 'Stick-Up', stickdown: 'Stick-Down', stickleft: 'Stick-Left', stickright: 'Stick-Right',
+	dpadup: 'DPad-Up', dpaddown: 'DPad-Down', dpadleft: 'DPad-Left', dpadright: 'DPad-Right',
+	button: 'Btn', btn: 'Btn', tap: 'Btn',
+	swipeup: 'Stick-Up', swipedown: 'Stick-Down', swipeleft: 'Stick-Left', swiperight: 'Stick-Right'
+};
+const TOUCH_BY_SQUASH = Object.fromEntries(TOUCH_INPUTS.map((n) => [squash(n), n]));
+/** A touch binding name → canonical name, '' for none, null if unknown. */
+export function normalizeTouchBinding(v) {
+	if (v === '' || v == null || v === false) return '';
+	const k = squash(v);
+	return TOUCH_BY_SQUASH[k] || TOUCH_ALIASES[k] || null;
+}
+export function touchShort(b) {
+	if (!b) return '—';
+	let m = b.match(/^(Stick|DPad)-(Up|Down|Left|Right)$/);
+	if (m) return `${m[1] === 'Stick' ? 'Stick' : 'D-pad'} ${ARROW[m[2]]}`;
+	if (b === 'Btn') return 'Button';
+	return b;
+}
+export function touchLabel(b) {
+	if (!b) return 'None';
+	let m = b.match(/^(Stick|DPad)-(Up|Down|Left|Right)$/);
+	if (m) return `${m[1] === 'Stick' ? 'Joystick' : 'D-pad'} ${ARROW[m[2]]}`;
+	if (b === 'Btn') return 'Action button';
+	return b;
+}
+function claimTouchDir(dir, usedStick, usedDpad) {
+	if (!usedStick.has(dir)) { usedStick.add(dir); return `Stick-${dir}`; }
+	if (!usedDpad.has(dir)) { usedDpad.add(dir); return `DPad-${dir}`; }
+	return 'Btn';
+}
+
 /**
- * Fill in missing `gamepad` / `xr` bindings of key params from their default
- * key, skipping inputs another param of the same scheme already has.
- * params: normalized params ({ type, default, gamepad?, xr? } with undefined = auto).
+ * Fill in missing `gamepad` / `xr` / `touch` bindings of key params from their
+ * default key, skipping inputs another param of the same scheme already has.
+ * params: normalized params ({ type, default, gamepad?, xr?, touch? } with undefined = auto).
  */
 export function autoBindings(params) {
-	const usedPad = new Set(), usedXr = new Set();
+	const usedPad = new Set(), usedXr = new Set(), usedStick = new Set(), usedDpad = new Set();
 	for (const p of params) {
 		if (p.type !== 'key') continue;
 		if (p.gamepad) usedPad.add(p.gamepad);
 		if (p.xr) usedXr.add(p.xr);
+		const td = p.touch && p.touch.match(/^(Stick|DPad)-(Up|Down|Left|Right)$/);
+		if (td) (td[1] === 'Stick' ? usedStick : usedDpad).add(td[2]);
 	}
 	for (const p of params) {
 		if (p.type !== 'key') continue;
@@ -145,6 +189,11 @@ export function autoBindings(params) {
 			if (!x && !xrStickOf(XR_FROM_KEY[p.default] || '')) x = XR_POOL.find((y) => !usedXr.has(y)) || '';
 			p.xr = x; p.xrAuto = true;
 			if (x) usedXr.add(x);
+		}
+		if (p.touch === undefined) {
+			const dir = TOUCH_DIR_KEYS[p.default];
+			p.touch = dir ? claimTouchDir(dir, usedStick, usedDpad) : 'Btn';
+			p.touchAuto = true;
 		}
 	}
 	return params;
