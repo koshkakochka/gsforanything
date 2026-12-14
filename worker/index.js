@@ -1,10 +1,12 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
+import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { sanitizeSceneName } from "../site-source/sceneName.js";
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-source/sceneGenre.js";
+import { commentsKey, effectiveSceneMode, handleCommunityExtras, listIdentityFields, pageCommunityList, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from "../site-source/communityComments.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
 import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { createAgentHub } from "../site-source/agentHub.js";
@@ -12,7 +14,10 @@ import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
-import { chatbotClientIp, handleChatbotTurn } from "./chatbots.js";
+import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
+import { isCreditError, publicBudget, recordProviderUse, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
+import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
+import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -21,6 +26,7 @@ export { AgentHub };
 // experiments, or a deploy that has not picked up the migration yet).
 const memoryAgentHub = createAgentHub({ storeLabel: "memory" });
 const memoryMcpSessions = memoryMcpStore();
+const memoryMcpStreams = new Map();
 const memoryMcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 
 const descriptionPatchLimit = createRateLimiter();
@@ -80,12 +86,41 @@ const BACKENDS = {
   // (retired grok-*-fast slugs redirect there). grok-4.7 Fast is not on the public API.
   grok: { provider: "xai", model: "grok-4.7", label: "Grok 4.7" },
   "grok-43": { provider: "xai", model: "grok-4.3", label: "Grok 4.3" },
-  ollama: { provider: "ollama", label: "Ollama (runs in your browser, local)", local: true },
-  // Always available. After Ollama so a missing key on localhost still
-  // falls through to Ollama. On a hosted page with no keys, this is the
+  // Always available. On a hosted page with no cloud keys, this is the
   // first usable entry.
   agent: { provider: "agent", label: "External agent (Claude Code, Grok, …)" },
 };
+
+// A saved "ollama" choice is no longer in the menu. Use the configured
+// default cloud model so that request still gets an answer.
+function cloudBackend(requested, fallback) {
+  const fb = String(fallback || LLM_BACKEND_DEFAULT).toLowerCase();
+  const safe = fb === "ollama" || fb === "agent" ? LLM_BACKEND_DEFAULT : fb;
+  const chosen = String(requested || safe).toLowerCase();
+  return chosen === "ollama" ? safe : chosen;
+}
+
+function budgetProvider(backend, env) {
+  const chosen = cloudBackend(backend, env?.LLM_BACKEND);
+  if (chosen === "agent") return null;
+  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  if (entry.provider === "claude") return "anthropic";
+  if (entry.provider === "openai" || entry.provider === "xai") return entry.provider;
+  return null;
+}
+
+async function accountChatResult(env, backend, result) {
+  const provider = budgetProvider(backend, env);
+  if (!provider || !result) return;
+  try {
+    if (result.error) {
+      const message = result.data?.error?.message || result.data?.error || "";
+      if (isCreditError(message)) await recordProviderUse(env, provider, { creditError: message });
+      return;
+    }
+    await recordProviderUse(env, provider, { usage: result.data?.usage });
+  } catch { /* ledger is best-effort */ }
+}
 
 function providerHasKey(provider, env) {
   if (provider === "agent" || provider === "ollama") return true;
@@ -103,8 +138,9 @@ function getAvailableBackends(env) {
   return out;
 }
 
-async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
+async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   const isFable = model === "claude-fable-5-1";
+  const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -119,7 +155,8 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
       // Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
       ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
       system: systemPrompt,
-      messages,
+      messages: messagesForProvider(messages, "claude"),
+      ...(claudeTools.length ? { tools: claudeTools } : {}),
     }),
   });
   const text = await res.text();
@@ -130,17 +167,22 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model) {
     throw new Error(`Invalid JSON response: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) return { error: true, status: res.status, data: parsed };
+  const usage = usageFromProviderBody(parsed);
+  const toolCalls = toolCallsFromAnthropic(parsed);
+  if (toolCalls.length) parsed.toolCalls = toolCalls;
   if (Array.isArray(parsed.content)) {
     const textBlock = parsed.content.find((b) => b.type === "text");
     if (textBlock && parsed.content[0] !== textBlock) {
       parsed.content = [textBlock, ...parsed.content.filter((b) => b !== textBlock)];
     }
   }
+  if (usage) parsed.usage = usage;
   return { error: false, data: parsed };
 }
 
-async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname) {
+async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools) {
   const label = hostname === "api.x.ai" ? "xAI" : "OpenAI";
+  const openaiTools = toolsForProvider(tools, "openai");
   const res = await fetch(`https://${hostname}/v1/chat/completions`, {
     method: "POST",
     headers: {
@@ -152,8 +194,9 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
       max_completion_tokens: maxTokens,
       messages: [
         { role: "system", content: systemPrompt },
-        ...messages.map((m) => ({ role: m.role, content: m.content })),
+        ...messagesForProvider(messages, "openai"),
       ],
+      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto" } : {}),
     }),
   });
   const text = await res.text();
@@ -166,32 +209,64 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
   if (res.status >= 400) {
     return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
   }
+  const toolCalls = toolCallsFromChatCompletion(parsed);
   const answer = parsed.choices?.[0]?.message?.content || "";
-  return { error: false, data: { content: [{ text: answer }] } };
+  const usage = usageFromProviderBody(parsed);
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
-function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model) {
+async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+  const res = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_output_tokens: maxTokens,
+      reasoning: { effort: "low" },
+      input,
+      tools: flatTools,
+    }),
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`);
+  }
+  if (res.status >= 400) {
+    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+  }
+  const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
+  const usage = usageFromProviderBody(parsed);
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+}
+
+function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  // GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
+  if (Array.isArray(tools) && tools.length) return callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools);
   return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.openai.com");
 }
 
-function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model) {
-  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.x.ai");
+function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.x.ai", tools);
 }
 
-function callLLM(env, systemPrompt, messages, maxTokens, backend) {
-  const chosen = (backend || env.LLM_BACKEND || LLM_BACKEND_DEFAULT).toLowerCase();
+function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
+  const toolDefs = Array.isArray(tools) ? tools : [];
+  if (toolDefs.length) {
+    systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
+  }
+  const chosen = cloudBackend(backend, env.LLM_BACKEND);
   if (chosen === "agent") {
     return Promise.resolve({
       error: true,
       status: 400,
       data: { error: { message: "External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session." } },
-    });
-  }
-  if (chosen === "ollama") {
-    return Promise.resolve({
-      error: true,
-      status: 400,
-      data: { error: { message: "Ollama requests should go directly from the browser to localhost:11434, not through this server." } },
     });
   }
   // Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
@@ -201,19 +276,250 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend) {
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } });
     }
     const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
-    return callOpenAIAPI(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model);
+    return callOpenAIAPI(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
   }
   if (entry.provider === "xai") {
     if (!env.XAI_API_KEY) {
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } });
     }
-    return callXaiAPI(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model);
+    return callXaiAPI(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs);
   }
   if (!env.CLAUDE_API_KEY) {
     return Promise.resolve({ error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } });
   }
   const model = entry.model;
-  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model);
+  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
+}
+
+function withUsage(body, parsed) {
+  const usage = usageFromProviderBody(parsed);
+  return usage ? { ...body, usage } : body;
+}
+
+function normalizedAnthropic(parsed) {
+  const toolCalls = toolCallsFromAnthropic(parsed);
+  const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === "text" && block.text).map((block) => block.text).join("") : "";
+  return withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
+}
+
+function normalizedOpenAI(parsed) {
+  const toolCalls = toolCallsFromChatCompletion(parsed);
+  const answer = parsed?.choices?.[0]?.message?.content || "";
+  return withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
+}
+
+async function classifyStreamResponse(res, kind) {
+  if (!res.ok) {
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
+    return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+  }
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
+    const parsed = await res.json();
+    const normalized = kind === "anthropic" ? normalizedAnthropic(parsed) : kind === "responses" ? normalizedResponses(parsed) : normalizedOpenAI(parsed);
+    return { legacy: eventsFromLegacyChat(normalized) };
+  }
+  return { kind, response: res };
+}
+
+function normalizedResponses(parsed) {
+  const { text, toolCalls } = toolCallsFromResponses(parsed);
+  return withUsage({ content: [{ text: text || "" }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
+}
+
+async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
+  const openaiTools = toolsForProvider(tools, "openai");
+  const res = await fetch(`https://${hostname}/v1/chat/completions`, {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_completion_tokens: maxTokens,
+      stream: true,
+      ...(hostname === "api.openai.com" ? { stream_options: { include_usage: true } } : {}),
+      messages: [
+        { role: "system", content: systemPrompt },
+        ...messagesForProvider(messages, "openai"),
+      ],
+      ...(openaiTools.length ? { tools: openaiTools, tool_choice: "auto" } : {}),
+    }),
+  });
+  return classifyStreamResponse(res, "openai");
+}
+
+async function fetchOpenAIResponsesStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
+  const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+  const res = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      max_output_tokens: maxTokens,
+      reasoning: { effort: "low" },
+      stream: true,
+      input,
+      tools: flatTools,
+    }),
+  });
+  return classifyStreamResponse(res, "responses");
+}
+
+async function fetchAnthropicStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
+  const isFable = model === "claude-fable-5-1";
+  const claudeTools = toolsForProvider(tools, "claude");
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+      stream: true,
+      ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
+      ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
+      system: systemPrompt,
+      messages: messagesForProvider(messages, "claude"),
+      ...(claudeTools.length ? { tools: claudeTools } : {}),
+    }),
+  });
+  return classifyStreamResponse(res, "anthropic");
+}
+
+// Opens a provider stream. JSON from a provider that ignored stream:true is
+// converted into the same events so the client still finishes the turn.
+async function openChatStream(env, systemPrompt, messages, maxTokens, backend, tools, signal) {
+  const toolDefs = Array.isArray(tools) ? tools : [];
+  if (toolDefs.length) {
+    systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
+  }
+  const chosen = cloudBackend(backend, env.LLM_BACKEND);
+  if (chosen === "agent") return callLLM(env, systemPrompt, messages, maxTokens, chosen, []);
+  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  if (entry.provider === "openai") {
+    if (!env.OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } };
+    const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
+    if (toolDefs.length) return fetchOpenAIResponsesStream(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs, signal);
+    return fetchOpenAIStream(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, "api.openai.com", [], signal);
+  }
+  if (entry.provider === "xai") {
+    if (!env.XAI_API_KEY) return { error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } };
+    return fetchOpenAIStream(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, "api.x.ai", toolDefs, signal);
+  }
+  if (!env.CLAUDE_API_KEY) return { error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } };
+  return fetchAnthropicStream(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+}
+
+function sseResponse(source, abort, request, env, provider) {
+  const encoder = new TextEncoder();
+  const onAbort = () => abort.abort();
+  request.signal.addEventListener("abort", onAbort);
+  const body = new ReadableStream({
+    async start(controller) {
+      let usage = null;
+      let creditError = "";
+      try {
+        const events = source.legacy
+          ? source.legacy
+          : source.kind === "anthropic"
+            ? normalizeAnthropicStream(source.response.body, abort.signal)
+            : source.kind === "responses"
+              ? normalizeResponsesStream(source.response.body, abort.signal)
+            : source.kind === "workers"
+              ? normalizeWorkersAiStream(source.response.body, abort.signal)
+              : normalizeOpenAIStream(source.response.body, abort.signal);
+        for await (const event of events) {
+          if (event?.type === "done" && event.usage) usage = event.usage;
+          if (event?.type === "error" && isCreditError(event.message)) creditError = event.message;
+          controller.enqueue(encoder.encode(encodeSseEvent(event)));
+        }
+      } catch (err) {
+        if (err?.name !== "AbortError") {
+          const message = String(err.message || err).slice(0, 300);
+          if (isCreditError(message)) creditError = message;
+          try { controller.enqueue(encoder.encode(encodeSseEvent({ type: "error", message }))); } catch { /* closed */ }
+        }
+      } finally {
+        try {
+          if (provider) await recordProviderUse(env, provider, { usage, creditError });
+        } catch { /* ledger is best-effort */ }
+        request.signal.removeEventListener("abort", onAbort);
+        try { controller.close(); } catch { /* closed */ }
+      }
+    },
+    cancel() { abort.abort(); },
+  });
+  return new Response(body, { headers: { ...sseHeaders(), "access-control-allow-origin": "*" } });
+}
+
+async function streamChat(env, { prompt, messages, maxTokens, backend, tools }, request) {
+  const abort = new AbortController();
+  const onAbort = () => abort.abort();
+  request.signal.addEventListener("abort", onAbort);
+  try {
+    const opened = await openChatStream(env, prompt, messages, maxTokens, backend, tools, abort.signal);
+    const provider = budgetProvider(backend, env);
+    if (opened.error) {
+      await accountChatResult(env, backend, opened);
+      return json({ error: opened.data?.error?.message || `API error: ${opened.status}` }, opened.status || 500);
+    }
+    return sseResponse(opened, abort, request, env, provider);
+  } catch (err) {
+    if (err?.name === "AbortError") return new Response(null, { status: 499 });
+    return json({ error: err.message || "The model stream failed." }, 500);
+  } finally {
+    request.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function streamPreparedChatbot(env, prepared, request) {
+  const abort = new AbortController();
+  const onAbort = () => abort.abort();
+  request.signal.addEventListener("abort", onAbort);
+  try {
+    if (prepared.workersModel && env?.AI && typeof env.AI.run === "function") {
+      try {
+        const out = await env.AI.run(prepared.workersModel, {
+          messages: [{ role: "system", content: prepared.systemPrompt }, ...prepared.messages],
+          max_tokens: 400,
+          stream: true,
+        });
+        const readable = out && typeof out.getReader === "function" ? out : (out?.body && typeof out.body.getReader === "function" ? out.body : null);
+        if (readable) return sseResponse({ kind: "workers", response: { body: readable } }, abort, request);
+        const text = chatbotModelText(out).trim();
+        if (!text) return json({ error: "The chatbot model returned nothing." }, 502);
+        return sseResponse({ legacy: eventsFromLegacyChat({ text: text.slice(0, 4000) }) }, abort, request);
+      } catch (err) {
+        if (err?.name === "AbortError") return new Response(null, { status: 499 });
+        return null;
+      }
+    }
+    const opened = await openChatStream(env, prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
+    if (opened.error) {
+      await accountChatResult(env, prepared.backend, opened);
+      return json({ error: String(opened.data?.error?.message || "The chatbot model failed.").slice(0, 300) }, opened.status || 502);
+    }
+    return sseResponse(opened, abort, request, env, budgetProvider(prepared.backend, env));
+  } catch (err) {
+    if (err?.name === "AbortError") return new Response(null, { status: 499 });
+    return null;
+  } finally {
+    request.signal.removeEventListener("abort", onAbort);
+  }
 }
 
 function newSceneId() {
@@ -263,6 +569,23 @@ async function kvGetJson(env, key) {
 
 async function readIndex(env, key) {
   return (await kvGetJson(env, key)) || [];
+}
+
+async function saveCommunityThumbnail(env, id, record, parsed, mode) {
+  const had = !!(record.thumbnail && record.thumbnail.stored === "separate");
+  const rev = had ? (Number(record.thumbnail && record.thumbnail.rev) || 0) + 1 : 0;
+  await env.SCENES.put(thumbKey(id), parsed.bytes, { metadata: { contentType: parsed.contentType, size: parsed.bytes.byteLength, mode } });
+  const extra = { contentType: parsed.contentType, size: parsed.bytes.byteLength, mode };
+  if (rev > 0) extra.rev = rev;
+  record.thumbnail = thumbStub(id, extra);
+  if (!storedSceneMode(record)) record.sceneMode = mode;
+  stampSceneIdentity(record);
+  await env.SCENES.put(`cs:${id}`, JSON.stringify(record));
+  const index = await readIndex(env, "cs-index");
+  const next = index.map((s) => s.id === id ? { ...s, hasThumbnail: true, thumbRev: rev, sceneMode: storedSceneMode(record) || mode } : s);
+  await env.SCENES.put("cs-index", JSON.stringify(next));
+  const fields = versionedThumbFields(id, true, record.version, rev);
+  return { thumbUrl: fields.thumbUrl, thumbRev: rev };
 }
 
 // Keep the last few replaced copies beside the record (not inside it, so a
@@ -363,13 +686,19 @@ async function handleApi(request, env) {
   if (path === "/api/model-gen" || path.startsWith("/api/model-gen/")) {
     const body = method === "POST" ? await readJsonBody(request) : {};
     if (method === "POST" && body == null) return json({ error: "Invalid JSON" }, 400);
-    const result = await handleModelGenRequest({
-      method,
-      path,
-      body,
-      origin: requestOrigin(request),
-      env,
-    });
+    let result;
+    try {
+      result = await handleModelGenRequest({
+        method,
+        path,
+        body,
+        origin: requestOrigin(request),
+        env,
+        clientIp: uploadClientIp(request),
+      });
+    } catch {
+      return json({ error: "Model generator failed." }, 500);
+    }
     if (result.bytes) return new Response(result.bytes, { status: result.status, headers: result.headers });
     return json(result.json, result.status);
   }
@@ -377,8 +706,45 @@ async function handleApi(request, env) {
   if (method === "GET" && path === "/api/backends") {
     return json({
       backends: getAvailableBackends(env),
-      default: (env.LLM_BACKEND || LLM_BACKEND_DEFAULT).toLowerCase(),
+      default: cloudBackend(env.LLM_BACKEND, LLM_BACKEND_DEFAULT),
     });
+  }
+
+  if (path === "/api/token-budget" && method === "GET") {
+    const report = await publicBudget(env, request, getAvailableBackends(env));
+    return json(report, 200, { "cache-control": "no-store" });
+  }
+
+  if (path === "/api/token-budget" && method === "POST") {
+    const admin = env.TOKEN_BUDGET_ADMIN;
+    if (!admin) return json({ error: "Budget admin is not configured. Set TOKEN_BUDGET_* env vars instead." }, 404);
+    const got = request.headers.get("x-gs-budget-admin") || "";
+    if (got.length !== String(admin).length) return json({ error: "Unauthorized" }, 401);
+    let diff = 0;
+    for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ String(admin).charCodeAt(i);
+    if (diff !== 0) return json({ error: "Unauthorized" }, 401);
+    const body = await readJsonBody(request);
+    if (!body || !BUDGET_PROVIDERS.includes(body.provider)) return json({ error: "provider must be anthropic, openai, or xai" }, 400);
+    let budgetOverride;
+    if (body.budget != null) {
+      const n = Number(body.budget);
+      if (!Number.isFinite(n) || n < 0 || n > 1e12) return json({ error: "budget must be a token count" }, 400);
+      budgetOverride = Math.floor(n);
+    }
+    await recordProviderUse(env, body.provider, {
+      budgetOverride,
+      resetUsed: !!body.resetUsed,
+      clearOutOfCredits: body.clearOutOfCredits !== false && (budgetOverride != null || !!body.resetUsed),
+    });
+    const report = await publicBudget(env, request, getAvailableBackends(env));
+    return json(report);
+  }
+
+  if (method === "POST" && path === "/api/mcp/proxy") {
+    const body = await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleMcpProxy(body, { production: true, resolveAddresses: resolveHostDoh });
+    return json(result.json, result.status);
   }
 
   if (method === "GET" && path === "/api/prompts") {
@@ -420,7 +786,18 @@ async function handleApi(request, env) {
   if (method === "POST" && path === "/api/chatbots") {
     const body = await readJsonBody(request);
     if (body == null) return json({ error: "Invalid JSON" }, 400);
-    const result = await handleChatbotTurn(env, body, chatbotClientIp(request), callLLM);
+    const prepared = prepareChatbotTurn(env, body, chatbotClientIp(request));
+    if (prepared.error) return json(prepared.error.body, prepared.error.status);
+    if (body.stream) {
+      const streamed = await streamPreparedChatbot(env, prepared, request);
+      if (streamed) return streamed;
+    }
+    const result = await completePreparedChatbot(env, prepared, callLLM);
+    try {
+      const provider = budgetProvider(prepared.backend, env);
+      if (result?.body?.usage) await recordProviderUse(env, provider, { usage: result.body.usage });
+      if (result?.body?.error && isCreditError(result.body.error)) await recordProviderUse(env, provider, { creditError: result.body.error });
+    } catch { /* ledger is best-effort */ }
     return json(result.body, result.status);
   }
 
@@ -439,7 +816,9 @@ async function handleApi(request, env) {
           prompt = resolved.prompt;
         }
         const maxTokens = path === "/api/chat" ? 16384 : 4096;
-        data = await callLLM(env, prompt, body.messages, maxTokens, body.backend);
+        const tools = path === "/api/chat" && Array.isArray(body.tools) ? body.tools : [];
+        if (body.stream) return streamChat(env, { prompt, messages: body.messages, maxTokens, backend: body.backend, tools }, request);
+        data = await callLLM(env, prompt, body.messages, maxTokens, body.backend, tools);
       } else {
         const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = body;
         if (!failingCode || !errorMessage) return json({ error: "failingCode and errorMessage are required" }, 400);
@@ -464,8 +843,10 @@ async function handleApi(request, env) {
         data = await callLLM(env, FIX_CODE_PROMPT, [{ role: "user", content: userContent }], 8192, backend);
       }
       if (data.error) {
+        await accountChatResult(env, body.backend, data);
         return json({ error: data.data.error?.message || `API error: ${data.status}` }, data.status || 500);
       }
+      await accountChatResult(env, body.backend, data);
       return json(data.data);
     } catch (error) {
       return json({ error: error.message }, 500);
@@ -627,6 +1008,33 @@ async function handleApi(request, env) {
     return json({ ok: true, id: incident.id, reviewStatus: "reported" });
   }
 
+  if (path.startsWith("/api/community/") && !path.startsWith("/api/community-scenes") && !path.startsWith("/api/community-themes")) {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const body = method === "GET" || method === "DELETE" ? {} : await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    const result = await handleCommunityExtras({
+      method,
+      path,
+      body,
+      ip: clientIpFromHeaders(request.headers),
+      ownerKey: request.headers.get(OWNER_KEY_HEADER) || "",
+      getScene: (id) => kvGetJson(env, `cs:${id}`),
+      isOwner: (record, key) => isSceneOwner(record, key),
+      loadComments: async (id) => {
+        const raw = await kvGetJson(env, commentsKey(id));
+        return Array.isArray(raw) ? raw : [];
+      },
+      saveComments: (id, list) => env.SCENES.put(commentsKey(id), JSON.stringify(list)),
+      thumbState: async (_id, record) => {
+        const t = record && record.thumbnail;
+        return { hasThumbnail: !!(t && t.stored === "separate"), mode: (t && t.mode) || "" };
+      },
+      saveThumbnail: (id, record, parsed, mode) => saveCommunityThumbnail(env, id, record, parsed, mode),
+    });
+    if (result) return json(result.body, result.status);
+  }
+
   if (path === "/api/community-scenes" && method === "POST") {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -650,17 +1058,23 @@ async function handleApi(request, env) {
     delete record.thumbnail;
     const hdri = environmentHdriForRecord(sceneData.environmentHdri, id);
     if (hdri) record.environmentHdri = hdri;
+    // Atmosphere (colour, fog, lights). Null / invalid is omitted. See sceneEnvironment.js.
+    delete record.environment;
+    const environment = normalizeSceneEnvironment(sceneData.environment);
+    if (environment) record.environment = environment;
     const description = sanitizeDescription(descRaw);
     if (description) record.description = description;
     else delete record.description;
     const tagged = sanitizeGenre({ genre: genreRaw, subGenre: subGenreRaw });
     if (tagged.error) return json({ error: tagged.error }, 400);
     applyGenreToRecord(record, tagged);
+    stampSceneIdentity(record);
     const parsedThumb = parseThumbnailPayload(thumbRaw);
     let hasThumbnail = false;
+    const previewMode = storedSceneMode(record);
     if (parsedThumb && parsedThumb.bytes) {
-      await env.SCENES.put(thumbKey(id), parsedThumb.bytes, { metadata: { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength } });
-      record.thumbnail = thumbStub(id, { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength });
+      await env.SCENES.put(thumbKey(id), parsedThumb.bytes, { metadata: { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength, mode: previewMode || "" } });
+      record.thumbnail = thumbStub(id, { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength, ...(previewMode ? { mode: previewMode } : {}) });
       hasThumbnail = true;
     }
     if (creationContext != null) {
@@ -673,7 +1087,7 @@ async function handleApi(request, env) {
     record.version = 1;
     const encoded = JSON.stringify(record);
     await env.SCENES.put(`cs:${id}`, encoded);
-    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, version: 1, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record) };
+    const meta = { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: now, version: 1, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(record), ...listIdentityFields(record) };
     const index = await readIndex(env, "cs-index");
     index.unshift(meta);
     await env.SCENES.put("cs-index", JSON.stringify(index));
@@ -704,12 +1118,15 @@ async function handleApi(request, env) {
       allowExport: exportAllowed(s),
       description: descriptionForList(s.description),
       ...genreListFields(s),
-      ...versionedThumbFields(s.id, s.hasThumbnail, s.version),
+      ...versionedThumbFields(s.id, s.hasThumbnail, s.version, s.thumbRev),
+      ...listIdentityFields(s),
       ...listItemTimestamps(s),
       version: uploadVersionOf(s),
       ...sceneUrls(request, s.id),
     }));
-    return json({ scenes });
+    const query = {};
+    url.searchParams.forEach((value, key) => { query[key] = value; });
+    return json(pageCommunityList(scenes, query));
   }
 
   if (sceneIdMatch && method === "GET") {
@@ -727,8 +1144,10 @@ async function handleApi(request, env) {
     else delete pub.thumbnail;
     if (pub.description == null) pub.description = descriptionForList(record.description);
     Object.assign(pub, genreListFields(record));
+    pub.sceneMode = effectiveSceneMode(record);
+    pub.authorName = sanitizeDisplayName(record.authorName) || "";
     const hasThumb = !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb;
-    return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version), ...sceneUrls(request, id) });
+    return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version, record.thumbnail && record.thumbnail.rev), ...sceneUrls(request, id) });
   }
 
   // Replace the scene content of an existing upload. Same id and share link.
@@ -789,6 +1208,14 @@ async function handleApi(request, env) {
     delete next.thumbnail;
     delete next.environmentHdri;
     delete next.creationContext;
+    delete next.environment;
+    if (Object.prototype.hasOwnProperty.call(body, "environment")) {
+      const environment = normalizeSceneEnvironment(body.environment);
+      if (environment) next.environment = environment;
+    } else if (record.environment) {
+      const kept = normalizeSceneEnvironment(record.environment);
+      if (kept) next.environment = kept;
+    }
     const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === "string" ? record.description : "");
     if (description) next.description = description;
     if (tagged) applyGenreToRecord(next, tagged);
@@ -796,13 +1223,20 @@ async function handleApi(request, env) {
     const hdriPlan = nextEnvironmentHdri(record, split, id);
     if (hdriPlan.bytes === "clear") await env.SCENES.delete(hdriKey(id));
     if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+    stampSceneIdentity(next);
     let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === "separate");
+    const previewMode = storedSceneMode(next) || (record.thumbnail && record.thumbnail.mode) || "";
     if (newThumb) {
-      await env.SCENES.put(thumbKey(id), newThumb.bytes, { metadata: { contentType: newThumb.contentType, size: newThumb.bytes.byteLength } });
-      next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+      await env.SCENES.put(thumbKey(id), newThumb.bytes, { metadata: { contentType: newThumb.contentType, size: newThumb.bytes.byteLength, mode: previewMode } });
+      next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength, ...(previewMode ? { mode: previewMode } : {}) });
       hasThumbnail = true;
     } else if (hasThumbnail) {
-      next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+      next.thumbnail = versionedThumbStub(id, version, {
+        contentType: record.thumbnail.contentType,
+        size: record.thumbnail.size,
+        ...(record.thumbnail.mode ? { mode: record.thumbnail.mode } : {}),
+        ...(record.thumbnail.rev ? { rev: record.thumbnail.rev } : {}),
+      });
     }
     if (ctxEncoded != null) {
       await env.SCENES.put(contextKey(id), ctxEncoded);
@@ -810,7 +1244,7 @@ async function handleApi(request, env) {
     } else if (record.creationContext) next.creationContext = record.creationContext;
     const encoded = JSON.stringify(next);
     await env.SCENES.put(`cs:${id}`, encoded);
-    const meta = { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", ...genreListFields(next) };
+    const meta = { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: new TextEncoder().encode(encoded).length, pathname: `community-scenes/${id}--${encodeURIComponent(name)}.json`, allowExport, hasThumbnail, description: description || "", thumbRev: Number(next.thumbnail && next.thumbnail.rev) || 0, ...genreListFields(next), ...listIdentityFields(next) };
     const index = await readIndex(env, "cs-index");
     const replaced = index.some((s) => s.id === id);
     const nextIndex = replaced ? index.map((s) => s.id === id ? { ...s, ...meta } : s) : [meta, ...index];
@@ -819,7 +1253,7 @@ async function handleApi(request, env) {
       ok: true,
       url: `${requestOrigin(request)}/api/community-scenes/${id}`,
       pathname: meta.pathname,
-      scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: meta.size, allowExport, description: description || "", ...genreListFields(next), ...versionedThumbFields(id, hasThumbnail, version) },
+      scene: { id, name, uploadedAt: now, createdAt: next.createdAt, updatedAt: now, version, size: meta.size, allowExport, description: description || "", ...genreListFields(next), ...listIdentityFields(next), ...versionedThumbFields(id, hasThumbnail, version, next.thumbnail && next.thumbnail.rev) },
       allowExport,
       version,
       description: description || "",
@@ -883,7 +1317,7 @@ async function handleApi(request, env) {
       ok: true,
       url: `${requestOrigin(request)}/api/community-scenes/${id}`,
       pathname: meta.pathname,
-      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...versionedThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate"), record.version) },
+      scene: { id, name, uploadedAt: record.updatedAt, createdAt: record.createdAt || null, updatedAt: record.updatedAt, version: uploadVersionOf(record), size: meta.size, allowExport, description: descriptionForList(record.description), ...genreListFields(record), ...listIdentityFields(record), ...versionedThumbFields(id, !!(record.thumbnail && record.thumbnail.stored === "separate"), record.version, record.thumbnail && record.thumbnail.rev) },
       allowExport,
       description: descriptionForList(record.description),
       ...genreListFields(record),
@@ -1009,7 +1443,7 @@ async function routePrimaryMcp(request, env) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const method = request.method.toUpperCase();
   const accept = request.headers.get("accept") || "";
-  const sse = method === "GET" && path === "/primaryMCP" && /text\/event-stream/i.test(accept) && !/text\/html/i.test(accept);
+  const sse = method === "GET" && (path === "/primaryMCP" || path === "/primaryMCP/sse") && /text\/event-stream/i.test(accept) && !/text\/html/i.test(accept);
   const needsHub = method === "POST" || method === "DELETE" || sse;
   if (needsHub && env.AGENT_HUB) {
     const id = env.AGENT_HUB.idFromName("gs-agent-hub");
@@ -1027,12 +1461,14 @@ async function routePrimaryMcp(request, env) {
   return mcpToWorkerResponse(await handlePrimaryMcp({
     method: request.method,
     path: url.pathname,
+    search: url.search,
     headers,
     body,
     rawLength,
     origin: url.origin,
     hub: memoryAgentHub,
     store: memoryMcpSessions,
+    streams: memoryMcpStreams,
     allow: memoryMcpLimit,
     env,
     prompts: async () => ({

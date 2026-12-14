@@ -9,17 +9,21 @@ import fs from 'fs';
 import selfsigned from 'selfsigned';
 import { randomBytes } from 'crypto';
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from './sceneHdri.js';
+import { normalizeSceneEnvironment } from './sceneEnvironment.js';
 import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
 import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PREFIX, thumbPathname, thumbStub } from './sceneThumbnail.js';
 import { historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
 import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
+import { effectiveSceneMode, handleCommunityExtras, listIdentityFields, pageCommunityList, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from './communityComments.js';
 import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
+import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
+import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -86,11 +90,16 @@ const BACKENDS = {
 	// (retired grok-*-fast slugs redirect there). grok-4.7 Fast is not on the public API.
 	grok: { provider: 'xai', model: 'grok-4.7', label: 'Grok 4.7' },
 	'grok-43': { provider: 'xai', model: 'grok-4.3', label: 'Grok 4.3' },
-	ollama: { provider: 'ollama', label: 'Ollama (runs in your browser, local)', local: true },
-	// Always available. Listed after the cloud models and Ollama so a missing
-	// API key still falls through to Ollama on localhost, as before.
+	// Always available. On a page with no cloud keys, this is the first usable entry.
 	agent: { provider: 'agent', label: 'External agent (Claude Code, Grok, …)' },
 };
+
+// A saved "ollama" choice is no longer in the menu. Use the configured default.
+function cloudBackend(requested) {
+	const fb = (LLM_BACKEND === 'ollama' || LLM_BACKEND === 'agent') ? 'openai' : LLM_BACKEND;
+	const chosen = String(requested || fb).toLowerCase();
+	return chosen === 'ollama' ? fb : chosen;
+}
 
 function providerHasKey(provider) {
 	if (provider === 'agent' || provider === 'ollama') return true;
@@ -146,7 +155,8 @@ The scene is a Three.js WebXR application. You have access to these globals when
 - \`renderer\` — the THREE.WebGLRenderer (XR-enabled)
 - \`document\` — the page DOM. Screen UI uses \`core.ui\` (see "Desktop viewport UI"), not hand-built overlays.
 - \`hud\` — a group attached to the camera (head-locked). Add objects here ONLY when the user explicitly asks for a HUD / an element that follows them. Never use it by default.
-- \`gs\` — hot-reload helpers for this block (see "Hot reload" below).
+- \`gs\` — hot-reload helpers for this block (see "Hot reload" below). \`gs.environment\` is the same API as \`GS.environment\`.
+- \`GS\` — \`GS.environment\` sets the Environment tab colour, HDRI, fog and default lights (see "Time of day, weather and mood"). \`GS.chatbots\` creates in-scene chatbots. \`GS.tts\` speaks. \`GS.tripo\` generates a mesh when the Tripo AI dependency is on.
 
 ## Hot reload (keep state when code is edited)
 
@@ -159,13 +169,16 @@ The user can edit any block in the Code tab; on Apply / Live updates only the ch
 ## Libraries, editor settings and page helpers
 
 The page also provides these window globals:
-- \`gsRequire(name)\` — async; resolves to a library from the Dependencies tab: \`'ammo'\` (ammo.js / Bullet physics, already initialised — use \`const Ammo = await gsRequire('ammo');\`, never call \`Ammo()\` yourself), \`'p5'\` (the p5.js constructor, instance mode only) or \`'three'\`.
+- \`gsRequire(name)\` — async; resolves to a library from the Dependencies tab: \`'ammo'\` (ammo.js / Bullet physics, already initialised — use \`const Ammo = await gsRequire('ammo');\`, never call \`Ammo()\` yourself), \`'p5'\` (the p5.js constructor, instance mode only), \`'three'\`, \`'tts'\` (\`GS.tts\`) or \`'tripo'\` (\`GS.tripo\`, only when that dependency is on).
+- \`GS.tts.speak(text, { voice, rate })\` speaks aloud and resolves when playback ends. \`GS.tts.stop()\` cuts it off. \`gs.tts\` is the same object. It uses \`speechSynthesis\` when the browser has it, and meSpeak (eSpeak, in the page, offline, about 1.6 MB, loaded on the first spoken line) when it does not. Turning the TTS dependency on forces meSpeak, which is what browsers without a TTS web API need. \`rate\` is a speed multiplier (\`1\` is normal, \`0.5\` to \`2\`). \`voice\` is a speechSynthesis voice name or language such as \`'en-US'\`, or a meSpeak variant \`'f2'\` / \`'m3'\` (the offline voice is English). Voice input pauses until speech ends. Use this instead of \`speechSynthesis\`.
+- \`GS.tripo\` works only when the Tripo AI dependency is on. \`const model = await GS.tripo.textTo3D(prompt, { model, onProgress, name, rig, animation })\` and \`await GS.tripo.imageTo3D(imageUrl, opts)\` return a loaded \`THREE.Group\` (\`model.userData.glbUrl\` is the GLB on this site). \`opts.urlOnly\` returns that URL string instead. \`onProgress({ progress, status, cached })\` is optional. \`model\` is a Tripo id (\`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). \`scene.add(model)\` places it. The call is proxied through GS, so never put an API key in the scene. The same prompt is cached. About 4 new generations every 10 minutes; a cached prompt does not count. If Tripo AI is off, do not call \`GS.tripo\`.
+- \`GS.tripo.rig(modelOrTaskId, { rigType, spec, rigModel })\` runs Tripo's rig-check (\`animate_prerigcheck\`) and then auto-rig (\`animate_rig\`). \`rigType\` is \`biped\` (humanoid, rig model \`v3.0-20260909\`), \`quadruped\`, \`hexapod\`, \`octopod\`, \`avian\`, \`serpentine\`, \`aquatic\`, or \`others\` (creatures use \`v2.5-20260210\`). \`spec\` for bipeds is \`tripo\` (default), \`mixamo\`, \`actorcore\`, \`unity\`, \`unreal\`, or \`vrm\`. \`GS.tripo.animate(rigged, 'walk')\` retargets one preset onto that rig (\`animate_retarget\`). Biped names: \`idle\`, \`walk\`, \`run\`, \`dive\`, \`climb\`, \`jump\`, \`slash\`, \`shoot\`, \`hurt\`, \`fall\`, \`turn\` (sent as \`preset:walk\` and the rest). A quadruped walk is \`walk\`. Pass \`inPlace: false\` to keep root motion; the default stays in place. \`textTo3D\` / \`imageTo3D\` accept \`rig: true\` and \`animation: 'walk'\` to generate, rig, and animate in one call. The group has a skeleton and \`group.animations\` (AnimationClips). Play them with \`const mixer = new THREE.AnimationMixer(group); mixer.clipAction(group.animations[0]).play();\` and call \`mixer.update(dt)\` from \`gs.onUpdate\`. Rig and animate share the model cache and the same rate limit. The key stays on the server.
 - \`gsCreateCanvasSurface({ context: '2d' | 'webgl2', width, height, widthMeters, position })\` — a canvas shown on a panel in the scene (works in a headset), re-uploaded every frame. Returns \`{ canvas, ctx, gl, mesh, texture, dispose() }\`.
 - \`gsPassthroughTexture()\` — the device's camera feed as a \`THREE.VideoTexture\` (sRGB): on Meta Quest 3 / 3S the passthrough camera (the real room, the one picked in the chat 📷 camera list), elsewhere the back / default camera. Use it only when the user asks for their camera / real room / passthrough on something. It returns right away (black until the camera starts, first use asks for camera permission); every call shares one stream and texture, never call getUserMedia yourself for this. \`await tex.userData.ready\` is true or false; call \`tex.userData.release()\` in \`gs.onDispose\` (scene clear releases it too); never dispose the texture. Example: \`const tex = gsPassthroughTexture(); const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.2), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })); screen.name = 'cameraScreen'; screen.position.set(0, 1.5, -2); scene.add(screen); gs.onDispose(() => tex.userData.release());\` The texture is never saved in exports.
 - \`await gsCreateP5Surface((p) => { p.setup = ...; p.draw = ...; }, opts)\` — a p5.js sketch shown on such a panel; the app drives \`p.draw\` every frame.
 - Pointer input on these panels works everywhere, including in a headset: pointing a VR controller (or hand) at the panel and pulling the trigger / pinching, or clicking / tapping it in the 3D view, sends pointer and mouse events to the canvas at the matching pixel. p5's \`mouseX\`, \`mouseY\`, \`mouseIsPressed\`, \`mousePressed()\`, \`mouseReleased()\`, \`mouseDragged()\` and \`mouseClicked()\` work, as do \`canvas.addEventListener('pointerdown' | 'mousedown' | 'click', ...)\` with \`e.offsetX/e.offsetY\` in canvas pixels.
 - \`gsGamepad\` — game controllers (Xbox / PlayStation / other USB or Bluetooth pads via the Gamepad API): \`connected\`, \`axis('leftX' | 'leftY' | 'rightX' | 'rightY')\`, \`button(name)\`, \`pressed(name)\`, \`justPressed(name)\`, \`onButton(name, fn)\`, \`rumble(ms, strength)\`, and \`captureCamera = true\` to stop the sticks moving the editor camera. Headset (WebXR) controllers are separate.
-- Desktop camera controls are the stock three.js addons, owned by the app — never create your own OrbitControls / PointerLockControls / FlyControls or add WASD / mouse-look camera code. The user picks the mode in the Controls tab: Map (MapControls, default, target at the scene origin 0,0,0), Orbit (OrbitControls), Fly (FlyControls), First person (PointerLockControls + WASD) or Off. From code: \`window.gsControls.mode\`, \`gsControls.controls\` (the active control instance, also \`window.controls\`; \`null\` when Off), \`gsControls.setMode('orbit' | 'map' | 'fly' | 'firstperson' | 'off')\` only when the user asks for a mode, \`gsControls.reset()\` to restore the default view, and \`gsOrbit.pivot()\` / \`gsOrbit.recenter()\`. Keyboard keys reach the controls except while a text field is focused; in VR the headset drives the camera.
+- Desktop camera controls are the stock three.js addons, owned by the app — never create your own OrbitControls / PointerLockControls / FlyControls or add WASD / mouse-look camera code. The user picks the mode in the Controls tab: Map (MapControls, default, target at the scene origin 0,0,0), Orbit (OrbitControls), Fly (FlyControls), First person (PointerLockControls + WASD) or Off. From code: \`window.gsControls.mode\`, \`gsControls.controls\` (the active control instance, also \`window.controls\`; \`null\` when Off), \`gsControls.setMode('orbit' | 'map' | 'fly' | 'firstperson' | 'off')\` only when the user asks for a mode, \`gsControls.reset()\` to restore the default view, \`gsControls.refocus()\` / \`GS.camera.refocus()\` to frame the scene's main objects (the Refocus button and the F key do this too; Fly already uses F to move down), and \`gsOrbit.pivot()\` / \`gsOrbit.recenter()\`. Mark what Refocus should frame with \`mesh.userData.gsFocus = true\` or \`GS.camera.setFocus(mesh)\` (an array is fine); otherwise it frames the visible meshes and skips lights, helpers, the grid, the sky or HDRI dome, and a huge ground. Do not aim the camera yourself to frame the scene. Keyboard keys reach the controls except while a text field is focused; in VR the headset drives the camera.
 - Custom control schemes: when the user asks for a new control scheme (drive a car, steer a ship, play a character, custom keys for a game), declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode, params })\` at the top level of a vr-exec block, then read its live values in your update code. The app shows every param in Controls → Custom Controls (key fields, sliders, switches, lists) where the user can change them while it runs, and saves their changes. \`params\` is an array of \`{ name, label, type, default, ... }\`: type \`'key'\` (default a key name like \`'W'\`, \`'ArrowUp'\`, \`'Space'\`, \`'Shift'\`), \`'number'\` (with \`min\`, \`max\`, \`step\`, optional \`unit\`), \`'boolean'\`, or \`'select'\` (with \`options: ['A', 'B']\`). \`name\` is an identifier. Set \`cameraMode: 'off'\` only when the scheme moves the camera itself (the app turns its camera controls off while the scheme exists and restores them after). It returns a handle: \`h.isDown(name)\` (key param held; false while the user types in a text field), \`h.values.name\` / \`h.get(name)\` (current values; key params hold KeyboardEvent.code like \`'KeyW'\`), \`h.keyName(name)\` ('W'), \`h.onChange((name, value, values) => ...)\`, \`h.onPress(name, fn)\`, \`h.remove()\`. Use these key params instead of hard-coded keys or your own keydown listeners, so the user can remap them; mention the default keys and Controls → Custom Controls in your reply. Re-running the block with the same \`id\` replaces the scheme and keeps the user's values; clearing the scene removes it. Example:
   \`const car = gsControls.defineCustomScheme({ id: 'car', name: 'Car', params: [{ name: 'accelerate', label: 'Accelerate', type: 'key', default: 'W' }, { name: 'brake', label: 'Brake', type: 'key', default: 'S' }, { name: 'steerLeft', label: 'Steer left', type: 'key', default: 'A' }, { name: 'steerRight', label: 'Steer right', type: 'key', default: 'D' }, { name: 'topSpeed', label: 'Top speed', type: 'number', default: 12, min: 2, max: 40, step: 1, unit: 'm/s' }] }); gs.onUpdate((dt) => { const v = car.values; if (car.isDown('accelerate')) speed = Math.min(v.topSpeed, speed + 6 * dt); });\`
 - The camera keys of each built-in mode can be remapped by the user (Controls → Camera); \`gsControls.keyBindings(mode)\` returns them (\`{ action: [code, altCode] }\`). Don't hard-code that WASD moves the camera.
@@ -244,7 +257,7 @@ VR performance (Quest): at most one or two shadow-casting lights, shadow maps of
 ## Sky domes, HDRI backgrounds and render distance (IMPORTANT)
 
 The whole scene must always be visible at once: inside the sky, inside the render distance and not hidden by fog.
-- For an HDRI / 360 background with no geometry, prefer \`scene.background = texture\` (\`texture.mapping = THREE.EquirectangularReflectionMapping\`): it is infinitely far away and never cuts anything off. Don't replace an HDRI the user set in the Environment tab.
+- For an HDRI / 360 background with no geometry, prefer \`GS.environment.setHDRI\` (it updates the Environment tab and is saved with the scene). \`scene.background = texture\` (\`texture.mapping = THREE.EquirectangularReflectionMapping\`) is only for a one-off texture and is infinitely far away. Don't replace an HDRI the user set in the Environment tab unless they asked for a different time of day, weather, or mood.
 - When you build a dome (an inside-out \`SphereGeometry\` with \`side: THREE.BackSide\`, or \`GroundedSkybox\`): give it a \`name\`, set \`dome.userData.gsHdriDome = true\`, give its material \`fog: false\`, and never leave it at a fixed size. Size it from the full scene bounds after every object has been added: Box3 over everything except the dome, bounding-sphere radius × 1.5 (never smaller than the dome's starting size), centred on the bounds centre. A GroundedSkybox keeps its floor at y = 0: scale it and set \`position.y = height × scale\`. Refit whenever objects are added, moved or removed, or the scene grows.
 - Render distance: \`camera.far\` must reach the far side of everything, the dome included (distance from the camera to the bounds centre + radius, × 1.05), followed by \`camera.updateProjectionMatrix()\`. Never lower \`camera.far\` to a fixed small number. Keep \`camera.near\` at 0.1 (raise it a little only for scenes many km across). In VR three.js copies near/far into the XR session's depthNear/depthFar, so setting the camera is enough; don't call \`session.updateRenderState\` yourself.
 - Fog must not hide objects: with \`THREE.Fog\`, \`fog.far\` ≥ the scene's extent; with \`FogExp2\`, keep \`density\` ≤ about 1.5 / the scene's extent. Don't hide, cull or drop objects by distance (no LOD level that is empty, no \`visible = false\` beyond a range, no small \`frustumCulled\` tricks).
@@ -271,6 +284,24 @@ else {
   camera.updateProjectionMatrix();
 }
 \`\`\`
+
+## Time of day, weather and mood
+
+When the user asks for a time of day, weather, or mood (night, sunset, dawn, overcast, a dark alley, a bright noon), set the atmosphere with \`GS.environment\` in the same \`vr-exec\` block as the scene. That updates the Environment tab (Select Color, the HDRI preset, the URL, intensity, rotation, and Use as background) and is saved with the scene. Do not assign \`scene.background\`, \`scene.environment\`, or the default lights yourself for this.
+
+- \`GS.environment.setColor('#0b1530')\` — background colour. It is the 3D clear colour, the VR sky when no HDRI is showing, and the flat 2D page background. Night: a dark navy such as \`#0b1530\` or \`#070b14\`. Sunset: a deep warm colour such as \`#3a1d12\`. Day: a light sky such as \`#8ec5ff\`.
+- \`await GS.environment.setHDRI(presetIdOrUrl, { intensity, rotation, background })\` — a preset id or an https equirectangular URL (.hdr, .exr, .jpg, .png). \`intensity\` scales the HDRI (night about 0.25–0.45, sunset about 0.7, day about 1). \`rotation\` is degrees around the vertical axis. \`background: true\` (the default) shows it as the sky; \`false\` is lighting only. Presets are CC0 1k HDRIs from Poly Haven:
+  - \`day\` — bright midday sky (Kloofendal clear)
+  - \`sunset\` — warm Venice sunset
+  - \`night\` — starry outdoor night (Dikhololo)
+  - \`night-park\` — night park with street lamps (Blaubeuren)
+- \`GS.environment.clearHDRI()\` — remove the HDRI and show the solid colour.
+- \`GS.environment.setLights({ ambient, sun, exposure })\` — \`ambient\` is \`gsDefaultAmbient\` (default 0.6), \`sun\` is \`gsDefaultKey\` (default 0.8), \`exposure\` is tone-mapping exposure (default 1; ACES is turned on if it was off so the value is visible). Night: ambient about 0.05–0.12, sun about 0.05–0.2, exposure about 0.4–0.6. Day: leave them near the defaults.
+- \`GS.environment.setFog({ color, near, far })\` or \`{ color, density }\` (exponential), or \`null\` to clear. Match the fog colour to the background and keep \`far\` beyond the scene.
+- \`GS.environment.get()\` — \`{ color, hdri, fog, ambient, sun, exposure, presets }\`.
+- \`GS.environment.reset()\` — app defaults (the default colour, no HDRI, default lights).
+
+A night scene calls \`setColor('#0b1530')\`, \`await setHDRI('night', { intensity: 0.35, background: true })\`, and \`setLights({ ambient: 0.08, sun: 0.12, exposure: 0.5 })\`. A sunset calls \`setColor('#3a1d12')\` and \`await setHDRI('sunset', { intensity: 0.75 })\`. A bright day calls \`setColor('#8ec5ff')\`, \`await setHDRI('day')\`, and lights back near the defaults. In 2D / flat mode, \`setColor\` paints the page; the HDRI applies when the view is 3D or VR.
 
 ## How to modify the scene
 
@@ -344,9 +375,9 @@ If the toggle is off or the provider has no API key, the call still returns a me
 
 ## 2D, 2.5D or 3D
 
-The editor tells you the playing mode in a settings note (Auto, 2D, 2.5D, or 3D). An explicit "2D", "2.5D" or "3D" in the user's words wins. If they leave it on Auto and do not say, a platformer, puzzle, card game, tic tac toe, or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. If the mode is missing, build 3D.
+The editor tells you the playing mode in a settings note (Auto, 2D, 2.5D, or 3D). An explicit "2D", "2.5D" or "3D" in the user's words wins. If they leave it on Auto and do not say, a platformer, puzzle, card game, tic tac toe, or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. If the mode is missing, build a p5.js sketch on the flat page.
 
-For 2D, use \`gs['2d']\` (canvas, ctx, onUpdate(fn), input.isDown / justPressed / pointer / gamepad). It is a full-page canvas. Do not require WebXR or a THREE camera. For 3D, keep using THREE and \`scene.add\`.
+The default environment is 2D, flat page, p5.js. Follow the settings note. When it says p5.js on the flat page, write one instance-mode sketch with \`await gsCreateP5Surface((p) => { ... })\` sized to \`p.windowWidth\` / \`p.windowHeight\`, and do not use \`gs['2d']\` or THREE. When it says a blank canvas, use \`gs['2d']\` (canvas, ctx, onUpdate(fn), input.isDown / justPressed / pointer / gamepad) on the full page. Do not require WebXR or a THREE camera for 2D. For 3D, keep using THREE and \`scene.add\`.
 
 For 2.5D, keep 2D layout and rules, and build every visible thing with \`gs['2.5d']\` (not a flat canvas, not raw meshes, and not your own camera). The helper draws an oblique cabinet view: orthographic, depth sheared about 45° at about 0.6 scale, so every object shows a darker side wall the same way. Thickness follows the object, not a fixed pixel size: a long low piece becomes a thick slab (about as deep as it is tall, with a lighter top edge), a compact block is about a quarter of its short side, a tall character is a shaded capsule, and a \`token\` is a disc with a visible rim. Scenery is two or three \`layer\` calls inside the play area (never larger than \`setSize\`, and not past its edges) with different \`distance\` values (0 close, 1 far) so the view has parallax. The helper keeps those layers inside the frame after the shear. Shadows are soft contact shadows tucked under each object. Each piece is lit and casts a contact shadow. A piece that rests on a slab or panel passes \`elevate\` from that piece's returned \`depth\` so it sits in front and receives the tap. A tap presses it down and hits that piece. Pass x, y, w, h in top-left pixels, y down. \`setSize(width, height)\` is the play area; call it again on resize so the whole area, including the shear, fits portrait and landscape. Do not set \`camera.position\`, pass a tiny \`depth\`, or add OrbitControls. Nothing is cropped and a side wall must not cover a neighbor. The helper insets every piece inside its cell by the oblique wall offset (depth times the shear, plus a margin) so a wall never covers the face or the label of the piece beside or behind it. Leave cells tiled edge to edge; do not overlap their rectangles. Labels are drawn on that piece's own top face, padded so the words fit, and they stay above neighboring walls. A piece inside a panel sits on that panel. The camera frames the whole sheared play area.
 
@@ -375,7 +406,7 @@ When the user asks to spin up, create, or add a chatbot (for example "spin up a 
 await GS.chatbots.create({ name: "Pirate Pete", systemPrompt: "You are Pirate Pete. Stay in character." });
 \`\`\`
 
-\`model\` is optional and is a Model-menu backend key such as \`"openai-sol"\`. The bot appears on the Chatbots tab. \`gs.chatbots\` is the same API. \`GS.chatbots.get(name)\` returns the same handle. \`bot.send(text)\` and \`bot.say(text)\` return a promise of the reply. \`bot.on('thinking', fn)\` fires when a turn starts and \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply arrives. \`emotion\` is \`happy\`, \`sad\`, \`surprised\`, \`thinking\`, \`angry\`, or \`neutral\` when the reply starts with that tag in square brackets; the tag is removed from the shown text. \`bot.attach(object)\` remembers a Three.js object on the handle (\`bot.entity\`). Replies follow the Chatbots tab: the external-agent checkbox when it is on, otherwise the chatbot Model menu.
+\`model\` is optional and is a Model-menu backend key such as \`"openai-sol"\`. The bot appears on the Chatbots tab. \`gs.chatbots\` is the same API. \`GS.chatbots.get(name)\` returns the same handle. \`bot.send(text)\` and \`bot.say(text)\` return a promise of the reply. \`bot.on('thinking', fn)\` fires when a turn starts. \`bot.on('token', ({ text, delta, emotion }) => ...)\` and \`bot.on('stream', ...)\` fire as each token arrives, so a speech bubble can update live. \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply is complete. \`emotion\` is \`happy\`, \`sad\`, \`surprised\`, \`thinking\`, \`angry\`, or \`neutral\` when the reply starts with that tag in square brackets; the tag is removed from the shown text. \`bot.attach(object)\` remembers a Three.js object on the handle (\`bot.entity\`). Replies follow the Chatbots tab: the external-agent checkbox when it is on, otherwise the chatbot Model menu. Pass \`speak: true\` (optional \`voice\`, \`rate\`) to speak each reply with \`GS.tts\`. The talking-robot example calls \`GS.tts.speak\` on each reply and \`GS.tts.stop\` when the next turn starts.
 
 ## Community security review
 
@@ -403,17 +434,20 @@ const MAX_CUSTOM_PROMPT_CHARS = 40000;
 const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; not editable)
 
 - Code that should change the scene must be in fenced code blocks tagged \`vr-exec\` (\`\`\`vr-exec ... \`\`\`). Other code blocks are shown, not run. Several vr-exec blocks run in order.
-- Scene mode is Auto, 2D, 2.5D, or 3D. An explicit "2D", "2.5D" or "3D" wins; otherwise follow the settings note. Auto: a platformer, puzzle, card game, tic tac toe, or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D. 2D draws with \`gs['2d']\` on the full page. 2.5D uses \`gs['2.5d']\` (\`setSize\`, \`layer\`, \`raisedBox\`, \`raisedButton\`, \`raisedPanel\`, \`raisedText\`, \`token\`). Thickness follows each object (slabs, capsules, disc rims), scenery is parallax \`layer\`s, and the shared oblique camera shows side walls on every piece. The helper insets each piece by the shear (depth times shear, plus a margin) so a wall never covers a neighbor's face or label; labels sit on the top face, padded to fit. Tile cells edge to edge and do not overlap them. Same 2D layout and taps, whole sheared play area fitted, including portrait. Do not aim the camera or set a tiny depth. 3D uses THREE as usual.
+- Scene mode is Auto, 2D, 2.5D, or 3D. An explicit "2D", "2.5D" or "3D" wins; otherwise follow the settings note. Auto: a platformer, puzzle, card game, tic tac toe, or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 2D, flat page, p5.js (\`await gsCreateP5Surface\`). A blank-canvas 2D note means \`gs['2d']\` on the full page. 2.5D uses \`gs['2.5d']\` (\`setSize\`, \`layer\`, \`raisedBox\`, \`raisedButton\`, \`raisedPanel\`, \`raisedText\`, \`token\`). Thickness follows each object (slabs, capsules, disc rims), scenery is parallax \`layer\`s, and the shared oblique camera shows side walls on every piece. The helper insets each piece by the shear (depth times shear, plus a margin) so a wall never covers a neighbor's face or label; labels sit on the top face, padded to fit. Tile cells edge to edge and do not overlap them. Same 2D layout and taps, whole sheared play area fitted, including portrait. Do not aim the camera or set a tiny depth. 3D uses THREE as usual.
 - Never stretch to fill a screen. 2D: lay out from \`gs['2d'].width\` / \`height\` (CSS pixels); never hard-code 1280×720; recompute in \`onResize\`. Portrait (height > width): stack UI vertically. Keep squares square with \`Math.min(width, height)\`. Fonts are a fraction of the shorter side (at least ~14px). Tap targets are at least 44 CSS px. Pointer coordinates are CSS pixels. \`setResolution(w, h)\` letterboxes a locked size uniformly. HTML overlays: \`flex\`, \`max-width\`, \`vw\`/\`dvh\`, \`aspect-ratio\`, \`env(safe-area-inset-*)\`. 3D: on resize set \`camera.aspect\` and \`renderer.setSize(w, h, false)\`.
 - vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\`, \`core.ui\` and \`core.assets\`.
 - Custom 3D props use \`await core.assets.generate3D({ prompt, name, position, targetSize, axis, scale, provider?, model?, image? })\` (also \`gs.assets\`). \`targetSize\` is meters and \`axis\` is \`'height'\`, \`'width'\`, \`'depth'\`, or \`'max'\` (a person ~1.7 m tall, a chair ~0.9 m tall, a car ~4.5 m on its longest side). 1 unit = 1 m in 3D, 2.5D, and VR. The call scales the model uniformly, sits its base on \`position\` (y 0 is the floor, the bounding-box min.y), and returns \`dimensions\` \`{ width, height, depth }\` plus \`scale\` (also \`mesh.userData.dimensions\`). Space the next object with width and depth. Omit \`targetSize\` to guess from the name, or 1 m. \`scale\` is an extra multiplier. \`model\` is optional and must be one published by the provider (Tripo: \`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). If the Meta Settings toggle is off or the provider is not configured, the call returns a primitive of that size and \`fallback: true\` — build from primitives in that case instead of calling it again.
 - Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`.
-- y = 0 is the floor, eye level is about 1.6 m, and the user faces -z. Don't create your own camera controls (no OrbitControls etc.).
+- y = 0 is the floor, eye level is about 1.6 m, and the user faces -z. Don't create your own camera controls (no OrbitControls etc.). The Refocus button frames the main objects. Mark them with \`userData.gsFocus = true\` or \`GS.camera.setFocus(object)\`. \`GS.camera.refocus()\` does it from code. Don't aim the camera yourself.
 - A new control scheme the user asks for: declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode?, params: [{ name, label, type: 'key' | 'number' | 'boolean' | 'select', default, min, max, step, unit, options }] })\` and read the returned handle (\`h.isDown(keyParam)\`, \`h.values\`, \`h.onChange(fn)\`, \`h.onPress(keyParam, fn)\`). Its params appear as live settings in Controls → Custom Controls. Use key params instead of hard-coded keys; \`cameraMode: 'off'\` only if the scheme moves the camera itself. Every key param also works from a game controller and VR controllers: add \`gamepad\` ('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'DUp'… | 'LS-Up' | 'LS-Down' | 'LS-Left' | 'LS-Right' | 'RS-…' | 'LS-Press') and \`xr\` ('R-Trigger' | 'L-Trigger' | 'L-Squeeze' | 'R-Squeeze' | 'L-Stick-Up'… | 'R-Stick-…' | 'A' | 'B' | 'X' | 'Y') when the generated defaults (W/A/S/D → left stick, arrows → d-pad / right stick, Space → A (gamepad and VR), F → right trigger) don't fit, and use \`h.value(name)\` (0..1) for analog movement. The user can remap those gamepad / VR bindings in the panel, so read scheme actions only through \`h.isDown\` / \`h.value\` / \`h.onPress\` (not \`gsGamepad\` buttons) and show hints from \`h.bindings(name)\` ({ gamepad, xr }). Move players in \`gs.onUpdate\` so they also move in VR.
 - When the scene's own code drives the camera (third-person / follow / chase / top-down game camera), register a camera mode instead of moving the camera unconditionally: \`const cam = gsControls.registerCameraMode({ id: 'tps', label: 'Custom 3rd Person Controls', description, params?, sticks?, activate(m), update(dt, m), deactivate(m) })\`. It adds a button next to Orbit / Map / Fly / First person / Off and activates right away; the user can switch to a built-in mode and back at any time. Move the camera only in \`update\` (runs every frame after \`gs.onUpdate\`, only while the mode is active), check \`cam.active\` in your own mouse / pointer-lock listeners, release pointer lock in \`deactivate\`. \`params\` work like defineCustomScheme's (read \`cam.isDown(name)\`, \`cam.values\`); \`cam.sticks()\` → { lx, ly, rx, ry } combines on-screen joysticks (\`sticks: true\`, also takes the VR thumbsticks from locomotion), game controller sticks and VR thumbsticks: use it for move / look (the pad and headset equivalent of mouse drag). Label it "Custom 3rd Person Controls" for a third-person camera, otherwise "Custom <kind> Controls".
 - The whole scene must be visible at once. A sky / HDRI dome (inside-out sphere or GroundedSkybox) gets \`userData.gsHdriDome = true\` and must enclose every object: size it from the full scene bounds (radius × 1.5) and refit when the scene changes. \`camera.far\` must reach past everything, dome included (never a fixed small value), and fog must not hide objects. Call \`gsFitScene()\` after building or changing a scene: it fits domes, camera.far and fog to the scene bounds.
+- Time of day, weather, or mood (night, sunset, dawn, overcast, a dark or bright scene) uses \`GS.environment\` (also \`gs.environment\`): \`setColor('#0b1530')\`, \`await setHDRI(presetOrUrl, { intensity, rotation, background })\`, \`clearHDRI()\`, \`setLights({ ambient, sun, exposure })\`, \`setFog({ color, near, far })\` or \`{ color, density }\` or \`null\`, \`get()\`, \`reset()\`. Presets (CC0 Poly Haven 1k): \`day\` (midday sky), \`sunset\` (warm Venice sunset), \`night\` (starry outdoor night), \`night-park\` (street lamps). Night is a dark navy such as \`#0b1530\` plus \`night\` or \`night-park\` at intensity about 0.35 and dimmer lights (ambient about 0.08, sun about 0.12, exposure about 0.5). Sunset uses \`sunset\` and a warm colour. Day uses \`day\` and a light sky colour. This updates the Environment tab and is saved with the scene. \`setColor\` also paints the flat 2D page. Do not set \`scene.background\` yourself for this.
 - Never use native \`alert\` / \`confirm\` / \`prompt\` (not clickable in VR): use \`await gsAlert(msg)\`, \`await gsConfirm(msg, { okLabel, cancelLabel, danger })\` (true/false) and \`await gsPrompt(msg, defaultText)\` (text or null).
-- In-scene chatbots: a request to spin up or create a bot (for example "spin up a bot named Pirate Pete") needs one vr-exec call, \`await GS.chatbots.create({ name, systemPrompt, model? })\`. Do not invent the bot's replies. It shows on the Chatbots tab. \`model\` is an optional dropdown backend key such as \`"openai-sol"\`. \`GS.chatbots.get(name)\` is that bot. \`bot.send(text)\` resolves to the reply. \`bot.on('thinking', fn)\` and \`bot.on('reply', ({ text, emotion }) => ...)\` listen. A leading \`[happy]\`, \`[sad]\`, \`[surprised]\`, \`[thinking]\`, \`[angry]\`, or \`[neutral]\` tag sets \`emotion\` and is not shown. \`bot.attach(object)\` stores a mesh on \`bot.entity\`. Replies use the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. A user message on channel chatbot that starts with \`GS_CHATBOT_TURN\` is that bot waiting for its next line: reply with only that line, no vr-exec.
+- In-scene chatbots: a request to spin up or create a bot (for example "spin up a bot named Pirate Pete") needs one vr-exec call, \`await GS.chatbots.create({ name, systemPrompt, model? })\`. Do not invent the bot's replies. It shows on the Chatbots tab. \`model\` is an optional dropdown backend key such as \`"openai-sol"\`. \`GS.chatbots.get(name)\` is that bot. \`bot.send(text)\` resolves to the reply. \`bot.on('thinking', fn)\` fires when a turn starts, \`bot.on('token', ({ text, delta, emotion }) => ...)\` and \`bot.on('stream', ...)\` fire for each token, and \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply is complete. A leading \`[happy]\`, \`[sad]\`, \`[surprised]\`, \`[thinking]\`, \`[angry]\`, or \`[neutral]\` tag sets \`emotion\` and is not shown. \`bot.attach(object)\` stores a mesh on \`bot.entity\`. Replies use the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. Pass \`speak: true\` to speak each reply with \`GS.tts\`. A user message on channel chatbot that starts with \`GS_CHATBOT_TURN\` is that bot waiting for its next line: reply with only that line, no vr-exec.
+- Speech: \`await GS.tts.speak(text, { voice, rate })\` and \`GS.tts.stop()\`. Uses speechSynthesis when the browser has it, otherwise in-browser meSpeak (or meSpeak whenever the TTS dependency is on). Voice input pauses while it speaks. Do not call \`speechSynthesis\` yourself.
+- Tripo AI, only when the Dependencies note says it is on: \`const model = await GS.tripo.textTo3D(prompt, { onProgress, model, rig, animation })\` and \`GS.tripo.imageTo3D(url, opts)\` return a THREE.Group with \`userData.glbUrl\`. \`GS.tripo.rig(model)\` adds a skeleton after a rig-check. \`GS.tripo.animate(rigged, 'walk')\` retargets a preset (\`idle\`, \`walk\`, \`run\`, \`jump\`, and the other biped names). \`rig: true\` and \`animation: 'walk'\` do both from textTo3D. \`group.animations\` are AnimationClips for \`new THREE.AnimationMixer(group)\`; call \`mixer.update(dt)\` in \`gs.onUpdate\`. Proxied and cached; no API key in the scene. \`scene.add(model)\`. About 4 new models, rigs, or animations every 10 minutes. If Tripo AI is off, do not call \`GS.tripo\`.
 - A user message that starts with \`GS_SECURITY_REVIEW\` is a community-scene security check. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Escape quotes in snippets. Do not include vr-exec. Flag only clear abuse (exfiltration, eval of fetched strings, unknown-host network calls including an Image or a URL joined from pieces, miners, phishing redirects, a form that collects a password or account key, obfuscated payloads, infinite loops, parent frames, pairing tokens). Ordinary Three.js and gs helpers are safe.
 - A user message may start with a "[GS editor settings: ...]" note. Follow it and don't mention it.`;
 
@@ -443,8 +477,9 @@ The code runs inside an \`AsyncFunction('THREE', 'scene', 'camera', 'renderer', 
 - \`window\` — the global window object (use window.* to access/store persistent references)
 - \`window._vrAnimations\` — array of per-frame animation callbacks
 - \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`, \`gs.assets\`; also \`window.gsState\`, \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount) and \`window.core.assets.generate3D\`. Valid — keep using them, keep \`targetSize\` / \`axis\` and the returned \`dimensions\`, and keep stable \`name\`s on objects.
-- \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`
+- \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor, \`'tts'\` → \`GS.tts\`, \`'tripo'\` → \`GS.tripo\`), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`. \`GS.tts.speak(text, { voice, rate })\`, \`GS.tts.stop()\`, \`GS.tripo.textTo3D(prompt, opts)\`, \`GS.tripo.imageTo3D(url, opts)\`, \`GS.tripo.rig(model, opts)\` and \`GS.tripo.animate(rigged, animationName)\` are valid; keep \`group.animations\` and \`mixer.update\`, and never insert an API key.
 - \`window.gsFitScene()\` — valid page helper: fits sky / HDRI domes (\`userData.gsHdriDome = true\`), camera.far and fog to the whole scene's bounds. Keep calls to it.
+- \`GS.environment\` / \`gs.environment\` (\`setColor\`, \`setHDRI\`, \`clearHDRI\`, \`setLights\`, \`setFog\`, \`setExposure\`, \`get\`, \`reset\`) — valid. Keep them. Preset ids: \`day\`, \`sunset\`, \`night\`, \`night-park\`.
 - \`window.gsOrigin\` (origin rotation: \`root\`, \`rotation\`, \`toLocal(v)\`, \`toWorld(v)\`, \`set()\`, \`reset()\`) — valid page helper; objects added with \`scene.add\` may end up under \`gsOrigin.root\`, so find them with \`scene.getObjectByName\`.
 - \`window.gsAlert(msg)\`, \`window.gsConfirm(msg, opts)\` (Promise<boolean>) and \`window.gsPrompt(msg, defaultText)\` (Promise<string|null>) — the app's in-app pop-ups (they work in VR); valid, keep using them.
 
@@ -473,9 +508,10 @@ Top-level \`await\` IS allowed because the function is async.
 const FABLE_THINKING_BUDGET = 4096;
 
 // Shared function: call Claude API and return parsed response
-function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claude-sonnet-5') {
+function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claude-sonnet-5', tools) {
 	return new Promise((resolve, reject) => {
 		const isFable = model === 'claude-fable-5-1';
+		const claudeTools = toolsForProvider(tools, 'claude');
 		const postBody = JSON.stringify({
 			model,
 			// Fable 5.1: max_tokens is a shared cap over thinking + the actual
@@ -492,7 +528,8 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 			// Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
 			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
 			system: systemPrompt,
-			messages: messages
+			messages: messagesForProvider(messages, 'claude'),
+			...(claudeTools.length ? { tools: claudeTools } : {})
 		});
 
 		const apiReq = https.request({
@@ -531,6 +568,8 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 						// Adaptive-thinking models (Fable 5.1) can put a "thinking"
 						// block before the "text" block - reorder so content[0] is
 						// always the text block, since the client reads it directly.
+						const toolCalls = toolCallsFromAnthropic(parsed);
+						if (toolCalls.length) parsed.toolCalls = toolCalls;
 						if (Array.isArray(parsed.content)) {
 							const textBlock = parsed.content.find(b => b.type === 'text');
 							if (textBlock && parsed.content[0] !== textBlock) {
@@ -554,16 +593,18 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 // Shared function: call an OpenAI-compatible Chat Completions API (OpenAI or
 // xAI at api.x.ai) and normalize the response into the same
 // { content: [{ text }] } shape the client expects from Claude.
-function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname) {
+function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools) {
 	return new Promise((resolve, reject) => {
 		const label = hostname === 'api.x.ai' ? 'xAI' : 'OpenAI';
+		const openaiTools = toolsForProvider(tools, 'openai');
 		const postBody = JSON.stringify({
 			model,
 			max_completion_tokens: maxTokens,
 			messages: [
 				{ role: 'system', content: systemPrompt },
-				...messages.map(m => ({ role: m.role, content: m.content }))
-			]
+				...messagesForProvider(messages, 'openai')
+			],
+			...(openaiTools.length ? { tools: openaiTools, tool_choice: 'auto' } : {})
 		});
 
 		const apiReq = https.request({
@@ -584,8 +625,9 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 					if (apiRes.statusCode >= 400) {
 						resolve({ error: true, status: apiRes.statusCode, data: { error: { message: parsed.error?.message || body } } });
 					} else {
+						const toolCalls = toolCallsFromChatCompletion(parsed);
 						const text = parsed.choices?.[0]?.message?.content || '';
-						resolve({ error: false, data: { content: [{ text }] } });
+						resolve({ error: false, data: { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) } });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response from ${label}: ${body.slice(0, 200)}`));
@@ -599,51 +641,231 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 	});
 }
 
-function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL) {
-	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.openai.com');
+async function callOpenAIResponses(systemPrompt, messages, maxTokens, model, tools) {
+	const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+	const res = await fetch('https://api.openai.com/v1/responses', {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/json',
+			authorization: `Bearer ${OPENAI_API_KEY}`,
+		},
+		body: JSON.stringify({
+			model,
+			max_output_tokens: maxTokens,
+			reasoning: { effort: 'low' },
+			input,
+			tools: flatTools,
+		}),
+	});
+	const text = await res.text();
+	let parsed;
+	try { parsed = JSON.parse(text); } catch { throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`); }
+	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+	const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
+	return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
-function callXaiAPI(systemPrompt, messages, maxTokens = 16384, model = 'grok-4.7') {
-	return callOpenAICompatibleAPI(XAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.x.ai');
+function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL, tools) {
+	// GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
+	if (Array.isArray(tools) && tools.length) return callOpenAIResponses(systemPrompt, messages, maxTokens, model, tools);
+	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.openai.com', tools);
+}
+
+function callXaiAPI(systemPrompt, messages, maxTokens = 16384, model = 'grok-4.7', tools) {
+	return callOpenAICompatibleAPI(XAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.x.ai', tools);
 }
 
 // Dispatches to whichever backend was requested (falls back to LLM_BACKEND
 // if the client didn't specify one), keeping a uniform response shape.
-function callLLM(systemPrompt, messages, maxTokens = 16384, backend) {
-	const chosen = (backend || LLM_BACKEND).toLowerCase();
+function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
+	const toolDefs = Array.isArray(tools) ? tools : [];
+	if (toolDefs.length) {
+		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
+	}
+	const chosen = cloudBackend(backend);
 
 	if (chosen === 'agent') {
 		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session.' } } });
-	}
-
-	if (chosen === 'ollama') {
-		// The client should never actually send this - Ollama requests go
-		// straight from the browser to the user's local Ollama and never
-		// touch this endpoint. This only fires if that client-side branch
-		// was somehow bypassed.
-		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'Ollama requests should go directly from the browser to localhost:11434, not through this server.' } } });
 	}
 
 	// Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
 	const entry = BACKENDS[chosen] || BACKENDS.claude;
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } });
-		return callOpenAIAPI(systemPrompt, messages, maxTokens, entry.model);
+		return callOpenAIAPI(systemPrompt, messages, maxTokens, entry.model, toolDefs);
 	}
 
 	if (entry.provider === 'xai') {
 		if (!XAI_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'XAI_API_KEY is not configured on the server.' } } });
-		return callXaiAPI(systemPrompt, messages, maxTokens, entry.model);
+		return callXaiAPI(systemPrompt, messages, maxTokens, entry.model, toolDefs);
 	}
 
 	if (!CLAUDE_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'CLAUDE_API_KEY is not configured on the server.' } } });
 	const model = entry.model;
-	return callClaudeAPI(systemPrompt, messages, maxTokens, model);
+	return callClaudeAPI(systemPrompt, messages, maxTokens, model, toolDefs);
+}
+
+function normalizedAnthropic(parsed) {
+	const toolCalls = toolCallsFromAnthropic(parsed);
+	const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === 'text' && block.text).map((block) => block.text).join('') : '';
+	return { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+function normalizedOpenAI(parsed) {
+	const toolCalls = toolCallsFromChatCompletion(parsed);
+	const answer = parsed?.choices?.[0]?.message?.content || '';
+	return { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+async function classifyStreamResponse(res, kind) {
+	if (!res.ok) {
+		const text = await res.text();
+		let parsed = null;
+		try { parsed = JSON.parse(text); } catch { parsed = null; }
+		const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
+		return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+	}
+	const ct = (res.headers.get('content-type') || '').toLowerCase();
+	if (ct.includes('application/json') && !ct.includes('text/event-stream')) {
+		const parsed = await res.json();
+		const normalized = kind === 'anthropic' ? normalizedAnthropic(parsed) : kind === 'responses' ? normalizedResponses(parsed) : normalizedOpenAI(parsed);
+		return { legacy: eventsFromLegacyChat(normalized) };
+	}
+	return { kind, response: res };
+}
+
+async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
+	const openaiTools = toolsForProvider(tools, 'openai');
+	const res = await fetch(`https://${hostname}/v1/chat/completions`, {
+		method: 'POST',
+		signal,
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+		body: JSON.stringify({
+			model,
+			max_completion_tokens: maxTokens,
+			stream: true,
+			...(hostname === 'api.openai.com' ? { stream_options: { include_usage: true } } : {}),
+			messages: [{ role: 'system', content: systemPrompt }, ...messagesForProvider(messages, 'openai')],
+			...(openaiTools.length ? { tools: openaiTools, tool_choice: 'auto' } : {})
+		})
+	});
+	return classifyStreamResponse(res, 'openai');
+}
+
+function normalizedResponses(parsed) {
+	const { text, toolCalls } = toolCallsFromResponses(parsed);
+	return { content: [{ text: text || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, model, tools, signal) {
+	const { input, tools: flatTools } = responsesRequest(systemPrompt, messages, tools);
+	const res = await fetch('https://api.openai.com/v1/responses', {
+		method: 'POST',
+		signal,
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_API_KEY}` },
+		body: JSON.stringify({
+			model,
+			max_output_tokens: maxTokens,
+			reasoning: { effort: 'low' },
+			stream: true,
+			input,
+			tools: flatTools
+		})
+	});
+	return classifyStreamResponse(res, 'responses');
+}
+
+async function fetchAnthropicStream(systemPrompt, messages, maxTokens, model, tools, signal) {
+	const isFable = model === 'claude-fable-5-1';
+	const claudeTools = toolsForProvider(tools, 'claude');
+	const res = await fetch('https://api.anthropic.com/v1/messages', {
+		method: 'POST',
+		signal,
+		headers: { 'Content-Type': 'application/json', 'x-api-key': CLAUDE_API_KEY, 'anthropic-version': '2023-06-01' },
+		body: JSON.stringify({
+			model,
+			max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+			stream: true,
+			...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
+			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
+			system: systemPrompt,
+			messages: messagesForProvider(messages, 'claude'),
+			...(claudeTools.length ? { tools: claudeTools } : {})
+		})
+	});
+	return classifyStreamResponse(res, 'anthropic');
+}
+
+async function openChatStream(systemPrompt, messages, maxTokens, backend, tools, signal) {
+	const toolDefs = Array.isArray(tools) ? tools : [];
+	if (toolDefs.length) {
+		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
+	}
+	const chosen = cloudBackend(backend);
+	if (chosen === 'agent') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
+	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	if (entry.provider === 'openai') {
+		if (!OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } };
+		if (toolDefs.length) return fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+		return fetchOpenAIStream(OPENAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, 'api.openai.com', [], signal);
+	}
+	if (entry.provider === 'xai') {
+		if (!XAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'XAI_API_KEY is not configured on the server.' } } };
+		return fetchOpenAIStream(XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, 'api.x.ai', toolDefs, signal);
+	}
+	if (!CLAUDE_API_KEY) return { error: true, status: 400, data: { error: { message: 'CLAUDE_API_KEY is not configured on the server.' } } };
+	return fetchAnthropicStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+}
+
+function pipeSse(req, res, source, abort) {
+	res.status(200);
+	const headers = sseHeaders();
+	for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+	res.flushHeaders?.();
+	const onClose = () => { if (!res.writableEnded) abort.abort(); };
+	req.on('close', onClose);
+	const generator = source.legacy
+		? (async function* () { yield* source.legacy; })()
+		: source.kind === 'anthropic'
+			? normalizeAnthropicStream(source.response.body, abort.signal)
+			: source.kind === 'responses'
+				? normalizeResponsesStream(source.response.body, abort.signal)
+				: normalizeOpenAIStream(source.response.body, abort.signal);
+	(async () => {
+		try {
+			for await (const event of generator) {
+				if (!res.write(encodeSseEvent(event))) await new Promise((resolve) => res.once('drain', resolve));
+			}
+		} catch (err) {
+			if (err?.name !== 'AbortError' && !res.writableEnded) res.write(encodeSseEvent({ type: 'error', message: String(err.message || err).slice(0, 300) }));
+		} finally {
+			req.off?.('close', onClose);
+			if (!res.writableEnded) res.end();
+		}
+	})();
+}
+
+async function streamChat(req, res, { prompt, messages, maxTokens, backend, tools }) {
+	const abort = new AbortController();
+	try {
+		const opened = await openChatStream(prompt, messages, maxTokens, backend, tools, abort.signal);
+		if (opened.error) {
+			res.status(opened.status || 500).json({ error: opened.data?.error?.message || `API error: ${opened.status}` });
+			return;
+		}
+		pipeSse(req, res, opened, abort);
+	} catch (err) {
+		if (err?.name === 'AbortError') {
+			if (!res.headersSent) res.status(499).end();
+			return;
+		}
+		if (!res.headersSent) res.status(500).json({ error: err.message || 'The model stream failed.' });
+	}
 }
 
 // Tells the client which backends are actually usable, to populate the model dropdown.
 app.get('/api/backends', (req, res) => {
-	res.json({ backends: getAvailableBackends(), default: LLM_BACKEND });
+	res.json({ backends: getAvailableBackends(), default: cloudBackend(LLM_BACKEND) });
 });
 
 // The system prompts, for the client to use when calling Ollama directly
@@ -651,6 +873,20 @@ app.get('/api/backends', (req, res) => {
 // them instead of a duplicated copy baked into main.js.
 app.get('/api/prompts', (req, res) => {
 	res.json({ systemPrompt: SYSTEM_PROMPT, fixCodePrompt: FIX_CODE_PROMPT, themePrompt: THEME_SYSTEM_PROMPT, chatPromptRequired: CHAT_PROMPT_REQUIRED, maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS });
+});
+
+// Browser MCP calls that fail CORS. Headers are forwarded and never logged.
+const mcpProxyProduction = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
+app.post('/api/mcp/proxy', async (req, res) => {
+	try {
+		const result = await handleMcpProxy(req.body, {
+			production: mcpProxyProduction,
+			resolveAddresses: async (hostname) => (await dns.promises.lookup(hostname, { all: true })).map((row) => row.address),
+		});
+		res.status(result.status).json(result.json);
+	} catch {
+		res.status(500).json({ error: 'The MCP proxy failed.' });
+	}
 });
 
 // Hosted MCP (Streamable HTTP). Same tools as gs-agent.mjs mcp. The pairing
@@ -676,6 +912,7 @@ app.use('/api/model-gen', async (req, res) => {
 			body: req.body,
 			origin: `${req.protocol}://${req.get('host')}`,
 			env: process.env,
+			clientIp: requestClientIp(req),
 		});
 		if (result.bytes) {
 			res.status(result.status);
@@ -685,7 +922,11 @@ app.use('/api/model-gen', async (req, res) => {
 		}
 		res.status(result.status || 200).json(result.json);
 	} catch (err) {
-		res.status(500).json({ error: err.message || 'Model generator failed.' });
+		let message = err?.message || 'Model generator failed.';
+		for (const value of Object.values(process.env)) {
+			if (typeof value === 'string' && value.length >= 8) message = message.split(value).join('***');
+		}
+		res.status(500).json({ error: message.replace(/Bearer\s+\S+/gi, 'Bearer ***').slice(0, 300) });
 	}
 });
 
@@ -728,7 +969,12 @@ app.post('/api/chat', async (req, res) => {
 		const resolved = resolveChatPrompt(systemPrompt);
 		if (resolved.error) return res.status(400).json({ error: resolved.error });
 
-		const data = await callLLM(resolved.prompt, messages, 16384, backend);
+		if (req.body?.stream) {
+			await streamChat(req, res, { prompt: resolved.prompt, messages, maxTokens: 16384, backend, tools: req.body.tools });
+			return;
+		}
+
+		const data = await callLLM(resolved.prompt, messages, 16384, backend, req.body.tools);
 
 		if (data.error) {
 			return res.status(data.status).json({
@@ -841,6 +1087,10 @@ app.post('/api/theme-chat', async (req, res) => {
 		const { messages, backend } = req.body;
 		if (!messages || !Array.isArray(messages)) {
 			return res.status(400).json({ error: 'Messages array is required' });
+		}
+		if (req.body?.stream) {
+			await streamChat(req, res, { prompt: THEME_SYSTEM_PROMPT, messages, maxTokens: 4096, backend, tools: [] });
+			return;
 		}
 		const data = await callLLM(THEME_SYSTEM_PROMPT, messages, 4096, backend);
 		if (data.error) {
@@ -1128,7 +1378,8 @@ async function updateSceneMeta(id, patch) {
 	const index = await readSceneMetaIndex();
 	const prev = index[id] && typeof index[id] === 'object' ? index[id] : {};
 	const next = { ...prev, ...patch };
-	if (!next.description && !next.hasThumbnail && !next.genre && !(Number(next.version) > 1)) delete index[id];
+	const keep = next.description || next.hasThumbnail || next.genre || Number(next.version) > 1 || next.sceneMode || next.authorName || next.thumbMode || Number(next.thumbRev) > 0;
+	if (!keep) delete index[id];
 	else index[id] = next;
 	await blobPut(SCENE_META_PATH, JSON.stringify(index), 'application/json');
 	return index;
@@ -1186,20 +1437,27 @@ app.post('/api/community-scenes', async (req, res) => {
 		delete record.thumbnail;
 		const hdri = environmentHdriForRecord(sceneData.environmentHdri, id);
 		if (hdri) record.environmentHdri = hdri;
+		// Atmosphere (colour, fog, lights). Null / invalid is omitted so a
+		// load resets to the app defaults. See sceneEnvironment.js.
+		delete record.environment;
+		const environment = normalizeSceneEnvironment(sceneData.environment);
+		if (environment) record.environment = environment;
 		const description = sanitizeDescription(descRaw);
 		if (description) record.description = description;
 		else delete record.description;
 		const tagged = sanitizeGenre({ genre: genreRaw, subGenre: subGenreRaw });
 		if (tagged.error) return res.status(400).json({ error: tagged.error });
 		applyGenreToRecord(record, tagged);
+		stampSceneIdentity(record);
 		const parsedThumb = parseThumbnailPayload(thumbRaw);
 		let hasThumbnail = false;
+		const previewMode = storedSceneMode(record);
 		if (parsedThumb && parsedThumb.bytes) {
 			await blobPut(thumbPathname(id), Buffer.from(parsedThumb.bytes), parsedThumb.contentType);
-			record.thumbnail = thumbStub(id, { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength });
+			record.thumbnail = thumbStub(id, { contentType: parsedThumb.contentType, size: parsedThumb.bytes.byteLength, ...(previewMode ? { mode: previewMode } : {}) });
 			hasThumbnail = true;
 		}
-		await updateSceneMeta(id, { description: description || '', hasThumbnail, ...genreListFields(record) });
+		await updateSceneMeta(id, { description: description || '', hasThumbnail, ...(previewMode && hasThumbnail ? { thumbMode: previewMode } : {}), ...genreListFields(record), ...listIdentityFields(record) });
 		if (creationContext != null) {
 			if (!validCreationContext(creationContext)) {
 				return res.status(400).json({ error: 'Invalid creationContext' });
@@ -1218,7 +1476,7 @@ app.post('/api/community-scenes', async (req, res) => {
 			ok: true,
 			url: blob.url,
 			pathname: blob.pathname || pathname,
-			scene: { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: record.updatedAt, version: 1, size: blob.size, allowExport, description: description || '', ...genreListFields(record), ...listThumbFields(id, hasThumbnail) },
+			scene: { id, name, uploadedAt: now, createdAt: record.createdAt, updatedAt: record.updatedAt, version: 1, size: blob.size, allowExport, description: description || '', ...genreListFields(record), ...listIdentityFields(record), ...listThumbFields(id, hasThumbnail) },
 			allowExport,
 			// Returned once; the uploader's browser keeps it to prove ownership.
 			ownerKey,
@@ -1247,6 +1505,79 @@ app.post('/api/community-scenes/:id/report', async (req, res) => {
 	res.json({ ok: true, id: incident.id, reviewStatus: 'reported' });
 });
 
+const COMMENT_BLOB_PREFIX = 'community-scene-comments/';
+
+async function readCommentList(id) {
+	try {
+		const b = await findBlobByPathname(`${COMMENT_BLOB_PREFIX}${id}.json`);
+		if (!b) return [];
+		const r = await fetch(b.url);
+		if (!r.ok) return [];
+		const data = await r.json();
+		return Array.isArray(data) ? data : [];
+	} catch {
+		return [];
+	}
+}
+
+async function communityExtras(req, res) {
+	if (!requireBlob(res)) return;
+	try {
+		const path = (req.path || '').replace(/\/+$/, '') || '/';
+		const result = await handleCommunityExtras({
+			method: req.method,
+			path,
+			body: req.body && typeof req.body === 'object' ? req.body : {},
+			ip: requestClientIp(req),
+			ownerKey: req.get(OWNER_KEY_HEADER) || '',
+			getScene: async (id) => {
+				const meta = await findCommunityBlob(id);
+				if (!meta) return null;
+				const record = await readCommunitySceneRecord(meta);
+				if (meta.allowExport === false) record.allowExport = false;
+				return record;
+			},
+			isOwner: (record, key) => isSceneOwner(record, key),
+			loadComments: readCommentList,
+			saveComments: async (id, list) => {
+				await blobPut(`${COMMENT_BLOB_PREFIX}${id}.json`, JSON.stringify(list), 'application/json');
+			},
+			thumbState: async (id, record) => {
+				const row = (await readSceneMetaIndex())[id] || {};
+				const t = record && record.thumbnail;
+				return {
+					hasThumbnail: !!(row.hasThumbnail || (t && t.stored === 'separate')),
+					mode: row.thumbMode || (t && t.mode) || '',
+				};
+			},
+			saveThumbnail: async (id, record, parsed, mode) => {
+				const row = (await readSceneMetaIndex())[id] || {};
+				const had = !!(row.hasThumbnail || (record.thumbnail && record.thumbnail.stored === 'separate'));
+				const rev = had ? (Number(row.thumbRev) || 0) + 1 : 0;
+				await blobPut(thumbPathname(id), Buffer.from(parsed.bytes), parsed.contentType);
+				await updateSceneMeta(id, {
+					hasThumbnail: true,
+					thumbRev: rev,
+					thumbMode: mode,
+					sceneMode: storedSceneMode(record) || mode,
+				});
+				const fields = versionedThumbFields(id, true, record.version, rev);
+				return { thumbUrl: fields.thumbUrl, thumbRev: rev };
+			},
+		});
+		if (!result) return res.status(404).json({ error: 'Not found' });
+		res.status(result.status).json(result.body);
+	} catch (error) {
+		console.error('Community comments error:', error);
+		res.status(500).json({ error: error.message });
+	}
+}
+
+app.get('/api/community/:id/comments', communityExtras);
+app.post('/api/community/:id/comments', communityExtras);
+app.delete('/api/community/:id/comments/:commentId', communityExtras);
+app.put('/api/community/:id/thumbnail', communityExtras);
+
 app.get('/api/community-scenes', async (req, res) => {
 	if (!requireBlob(res)) return;
 	try {
@@ -1271,13 +1602,14 @@ app.get('/api/community-scenes', async (req, res) => {
 				allowExport: s.allowExport !== false,
 				description: descriptionForList(meta.description),
 				...genreListFields(meta),
-				...versionedThumbFields(s.id, hasThumb, meta.version),
+				...listIdentityFields(meta),
+				...versionedThumbFields(s.id, hasThumb, meta.version, meta.thumbRev),
 				...listItemTimestamps(s),
 				version: uploadVersionOf(meta),
 				...urls(s.id)
 			};
 		});
-		res.json({ scenes });
+		res.json(pageCommunityList(scenes, req.query));
 	} catch (error) {
 		console.error('Community list error:', error);
 		res.status(500).json({ error: error.message });
@@ -1299,8 +1631,12 @@ app.get('/api/community-scenes/:id', async (req, res) => {
 		else delete pub.thumbnail;
 		if (pub.description == null) pub.description = descriptionForList(record.description);
 		Object.assign(pub, genreListFields(record));
-		const hasThumb = !!(record.thumbnail && record.thumbnail.stored === 'separate') || !!thumb;
-		res.json({ ...pub, ...versionedThumbFields(meta.id, hasThumb, pub.version), ...sceneUrls(req, meta.id) });
+		const metaRow = (await readSceneMetaIndex())[meta.id] || {};
+		pub.sceneMode = effectiveSceneMode(record.sceneMode ? record : { ...record, sceneMode: metaRow.sceneMode });
+		pub.authorName = sanitizeDisplayName(record.authorName || metaRow.authorName) || '';
+		const hasThumb = !!(record.thumbnail && record.thumbnail.stored === 'separate') || !!thumb || !!metaRow.hasThumbnail;
+		if (!pub.thumbnail && metaRow.hasThumbnail) pub.thumbnail = thumbStub(meta.id, metaRow.thumbMode ? { mode: metaRow.thumbMode } : {});
+		res.json({ ...pub, ...versionedThumbFields(meta.id, hasThumb, pub.version, metaRow.thumbRev || (record.thumbnail && record.thumbnail.rev)), ...sceneUrls(req, meta.id) });
 	} catch (error) {
 		console.error('Community get error:', error);
 		res.status(500).json({ error: error.message });
@@ -1527,6 +1863,14 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		delete next.thumbnail;
 		delete next.environmentHdri;
 		delete next.creationContext;
+		delete next.environment;
+		if (Object.prototype.hasOwnProperty.call(body, 'environment')) {
+			const environment = normalizeSceneEnvironment(body.environment);
+			if (environment) next.environment = environment;
+		} else if (record.environment) {
+			const kept = normalizeSceneEnvironment(record.environment);
+			if (kept) next.environment = kept;
+		}
 		const description = split.hasDescription ? sanitizeDescription(split.descRaw) : (typeof record.description === 'string' ? record.description : '');
 		if (description) next.description = description;
 		if (tagged) applyGenreToRecord(next, tagged);
@@ -1537,13 +1881,20 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 			if (existing) await blobDelete(existing.url);
 		}
 		if (hdriPlan.hdri) next.environmentHdri = hdriPlan.hdri;
+		stampSceneIdentity(next);
 		let hasThumbnail = !!(record.thumbnail && record.thumbnail.stored === 'separate');
+		const previewMode = storedSceneMode(next) || (record.thumbnail && record.thumbnail.mode) || '';
 		if (newThumb) {
 			await blobPut(thumbPathname(id), Buffer.from(newThumb.bytes), newThumb.contentType);
-			next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength });
+			next.thumbnail = versionedThumbStub(id, version, { contentType: newThumb.contentType, size: newThumb.bytes.byteLength, ...(previewMode ? { mode: previewMode } : {}) });
 			hasThumbnail = true;
 		} else if (hasThumbnail) {
-			next.thumbnail = versionedThumbStub(id, version, { contentType: record.thumbnail.contentType, size: record.thumbnail.size });
+			next.thumbnail = versionedThumbStub(id, version, {
+				contentType: record.thumbnail.contentType,
+				size: record.thumbnail.size,
+				...(record.thumbnail.mode ? { mode: record.thumbnail.mode } : {}),
+				...(record.thumbnail.rev ? { rev: record.thumbnail.rev } : {}),
+			});
 		}
 		if (ctxEncoded != null) {
 			const ctxBlob = await blobPut(`${CONTEXT_PREFIX}${id}.json`, ctxEncoded, 'application/json');
@@ -1552,7 +1903,7 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		const newPathname = communityPathname(id, name, allowExport);
 		const blob = await blobPut(newPathname, JSON.stringify(next), 'application/json');
 		if (!sameBlobPathname(meta.pathname, newPathname) && meta.url) await blobDelete(meta.url);
-		await updateSceneMeta(id, { description: description || '', hasThumbnail, version, ...genreListFields(next) });
+		await updateSceneMeta(id, { description: description || '', hasThumbnail, version, ...(previewMode && hasThumbnail ? { thumbMode: previewMode } : {}), ...genreListFields(next), ...listIdentityFields(next) });
 		res.json({
 			ok: true,
 			url: blob.url,

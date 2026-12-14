@@ -15,25 +15,36 @@ import {
 } from './version.js';
 import * as GSContext from './creationContext.js';
 import * as GSMerge from './communityMerge.js';
+import { renderCommunityPager, communityDisplayName } from './communityBrowse.js';
 import { normalizeEnvironmentHdri, environmentHdriLoadUrl, environmentHdriSignature, hdriFormatFromName, HDRI_FILE_MAX_BYTES } from './sceneHdri.js';
+import {
+	HDRI_PRESETS, DEFAULT_BG_HSL, DEFAULT_AMBIENT, DEFAULT_SUN, DEFAULT_EXPOSURE,
+	normalizeHex, normalizeSceneEnvironment, normalizeFog, sceneEnvironmentSignature,
+	resolveHdriSource, presetIdFromUrl
+} from './sceneEnvironment.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
 import { SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
+import { installTts } from './tts.js';
+import { installTripo } from './tripoScene.js';
+import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
 import { createRendererOrExplain, watchContextLoss } from './webglGuard.js';
 import { EXPORTS_OFF_MESSAGE, OWNER_KEY_HEADER } from './sceneExportPolicy.js';
 import { uploadVersionOf } from './sceneRevision.js';
-import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d } from './sceneMode.js';
+import { decideSceneMode, normalizeScene2dView, normalizeSceneModePreference, playbackSceneMode, codeRequestsScene2d, rememberedSceneView, sceneViewSignature } from './sceneMode.js';
 import { createScene2dRuntime } from './scene2d.js';
 import { createScene25d } from './scene25d.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
 import { createTwinSticks } from './twinSticks.js';
 import { createCameraControls, CAMERA_MODES, CAMERA_MODE_LABELS, STICK_MODES, normalizeCameraMode, isCustomCameraMode, ORBIT_TARGET, DEFAULT_CAMERA_POSITION, isTextEntry, clampPlayerHeight, PLAYER_HEIGHT_DEFAULT, PLAYER_HEIGHT_STEP, PLAYER_HEIGHT_MIN, PLAYER_HEIGHT_MAX } from './cameraControls.js';
+import { selectFocusEntries, fitPose, unionBoxes, DEFAULT_POSE } from './cameraRefocus.js';
 import * as gsKeyBindings from './controlBindings.js';
 import { createCustomControls } from './customControls.js';
 import { createCustomCameraModes } from './customCameraModes.js';
@@ -57,9 +68,17 @@ import './p5Import.js';
 import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
+import { closedThemeBlocks, createVrExecQueue, eventsFromLegacyChat, isAbortError, iterateNormalizedSse, liveSceneDisplay, normalizeOllamaStream, openVrExecPreview } from './llmStream.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 import { createDesktopUi } from './desktopUi.js';
 import { createModelAssets, initModelGenPanel, readModelGenSettings } from './modelGen.js';
+
+// Paste a YouTube link here to show it in the startup support modal.
+// A normal watch URL (https://www.youtube.com/watch?v=...), a youtu.be link,
+// or an embed URL all work. Leave it empty to hide the video.
+const STARTUP_YOUTUBE_URL = '';
+const STARTUP_KOFI_URL = 'https://ko-fi.com/koshkakochka';
+let startupSupportHandle = null;
 
 // Screen UI for the desktop 3D view. Above the WebGL canvas, below the chat
 // window, and cleared with the scene (see clearUserObjects / teardownBlock).
@@ -397,8 +416,6 @@ const themeAttachButton = document.getElementById('theme-attach-button');
 const themeAttachInput = document.getElementById('theme-attach-input');
 const dchatThemeAttachmentsRow = document.getElementById('dchat-theme-attachments');
 const desktopModelSelect = document.getElementById('desktop-model-select');
-const desktopOllamaModelRow = document.getElementById('desktop-ollama-model-row');
-const desktopOllamaModelSelect = document.getElementById('desktop-ollama-model-select');
 const desktopChatMinimizeBtn = document.getElementById('desktop-chat-minimize');
 const desktopChatExpandBtn = document.getElementById('desktop-chat-expand');
 const desktopChatReopenBtn = null; // Show Chat removed — restore via the Show UI button after minimize
@@ -434,6 +451,9 @@ const dchatHdriUrl = document.getElementById('dchat-hdri-url');
 const dchatHdriUrlLoad = document.getElementById('dchat-hdri-url-load');
 const dchatHdriBg = document.getElementById('dchat-hdri-bg');
 const dchatHdriStatus = document.getElementById('dchat-hdri-status');
+const dchatHdriPresets = document.getElementById('dchat-hdri-presets');
+const dchatHdriIntensity = document.getElementById('dchat-hdri-intensity');
+const dchatHdriRotation = document.getElementById('dchat-hdri-rotation');
 
 
 // ============================================================================
@@ -449,8 +469,7 @@ const dchatHdriStatus = document.getElementById('dchat-hdri-status');
 const SCENES_BUTTONS = [
 	{ id: 'exampleRobot', label: 'Example: Talking robot', action: 'scenes:exampleRobot', variant: 'accent' },
 	{ id: 'importFile', label: 'Import .vrscene.json', action: 'scenes:importFile' },
-	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' },
-	{ id: 'clearScene', label: 'Clear All From Scene', action: 'scenes:clear', variant: 'secondary' }
+	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' }
 ];
 // Share & Export lives on its own menu tab (data-tab="share"). "Export" (save
 // to the server slot) and "Load Saved" stay as handleMenuAction cases for tests
@@ -578,7 +597,7 @@ function handleMenuAction(action) {
 			renderDomSceneList();
 			break;
 		case 'communitySection:genres':
-			setCommunitySection('genres');
+			setCommunitySection('scenes');
 			renderDomSceneList();
 			break;
 		case 'chatSection:scene':
@@ -589,6 +608,9 @@ function handleMenuAction(action) {
 			break;
 		case 'chatSection:prompt':
 			setChatSection('prompt');
+			break;
+		case 'chatSection:mcp':
+			setChatSection('mcp');
 			break;
 	}
 }
@@ -618,8 +640,33 @@ let messages = [];       // Full messages for API context (includes raw code blo
 let displayMessages = []; // Cleaned messages for canvas display
 const WELCOME_MSG = 'VR Code Assistant ready. Ask me to add objects, modify the scene, or inject HTML — I\'ll write and execute the code live.';
 let isLoading = false;
+let sceneAbort = null;
+let sceneStreamLive = false;
+let streamCodePreview = null;
+// Scene messages sent while a reply is in flight. The input is cleared by the
+// caller, so each one is drawn immediately and sent, in order, when the
+// current request finishes.
+let sceneSendQueue = [];
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
 installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
+installTts({ onStart: () => pauseVoiceForTts(), onEnd: () => resumeVoiceAfterTts() });
+installTripo({
+	async loadGltf(url) {
+		const gltf = await new GLTFLoader().loadAsync(url);
+		const loaded = gltf.scene || gltf.scenes?.[0];
+		if (!loaded) throw new Error('The GLB did not contain a scene.');
+		loaded.traverse((obj) => {
+			if (obj.isMesh) {
+				obj.castShadow = true;
+				obj.receiveShadow = true;
+			}
+		});
+		loaded.animations = gltf.animations || [];
+		return loaded;
+	},
+});
+mountMcpSettings(document.getElementById('gs-mcp-panel'));
+mountMcpSettings(document.getElementById('gs-chatbots-mcp'));
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
 let backendLabels = {}; // id -> display label from /api/backends
 let backendProviders = {}; // id -> 'claude' | 'openai' | 'xai' | 'ollama' from /api/backends
@@ -637,11 +684,6 @@ function backendProvider(id) {
 /** Human-readable name for the currently selected model/provider. */
 function getActiveModelDisplayName() {
 	if (selectedBackend === 'agent') return agentLink?.connectedName() || 'External agent';
-	if (selectedBackend === 'ollama') {
-		const name = selectedOllamaModel || desktopOllamaModelSelect?.value;
-		if (name && !/^Checking|^No local|^Could not/.test(name)) return name;
-		return 'Ollama';
-	}
 	const fromMap = backendLabels[selectedBackend];
 	if (fromMap) return fromMap;
 	const opt = desktopModelSelect?.selectedOptions?.[0];
@@ -766,9 +808,10 @@ async function listOllamaModels() {
 // Calls Ollama directly from the browser and normalizes the response into
 // the same { content: [{ text }] } shape the rest of the chat code expects
 // from the server-proxied backends.
-async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 16384) {
+async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 16384, tools) {
 	if (!IS_LOCAL_PAGE) throw new Error(OLLAMA_UNAVAILABLE_HOSTED_MSG);
 	if (!model) throw new Error('No Ollama model selected.');
+	const ollamaTools = toolsForProvider(tools, 'ollama');
 	let res;
 	try {
 		res = await fetchWithTimeout(`${OLLAMA_BASE_URL}/api/chat`, {
@@ -778,7 +821,8 @@ async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 1
 				model,
 				stream: false,
 				options: { num_predict: maxTokens },
-				messages: [{ role: 'system', content: systemPrompt }, ...chatMessages]
+				messages: messagesForProvider([{ role: 'system', content: systemPrompt }, ...chatMessages], 'ollama'),
+				...(ollamaTools.length ? { tools: ollamaTools } : {})
 			})
 		}, 120000); // generous - local inference can be slow, especially cold-loading a model
 	} catch (networkErr) {
@@ -792,7 +836,74 @@ async function callOllamaDirect(systemPrompt, chatMessages, model, maxTokens = 1
 		throw new Error(`Ollama returned non-JSON (${res.status}): ${text.slice(0, 150)}`);
 	}
 	if (!res.ok) throw new Error(data.error || `Ollama error: ${res.status}`);
-	return { content: [{ text: data.message?.content || '' }] };
+	const toolCalls = toolCallsFromChatCompletion({ choices: [{ message: data.message }] });
+	return { content: [{ text: data.message?.content || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+// Token stream from the local Ollama daemon. A JSON body (stream ignored, or an
+// error object) is still delivered as one delta so the caller can fall back.
+async function* iterateOllamaChat(systemPrompt, chatMessages, model, maxTokens, tools, signal) {
+	if (!IS_LOCAL_PAGE) throw new Error(OLLAMA_UNAVAILABLE_HOSTED_MSG);
+	if (!model) throw new Error('No Ollama model selected.');
+	const ollamaTools = toolsForProvider(tools, 'ollama');
+	let res;
+	try {
+		res = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+			method: 'POST',
+			signal,
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				model,
+				stream: true,
+				options: { num_predict: maxTokens },
+				messages: messagesForProvider([{ role: 'system', content: systemPrompt }, ...chatMessages], 'ollama'),
+				...(ollamaTools.length ? { tools: ollamaTools } : {})
+			})
+		});
+	} catch (err) {
+		if (isAbortError(err)) throw err;
+		throw new Error(`Could not reach Ollama at ${OLLAMA_BASE_URL}. Make sure Ollama is running.`);
+	}
+	if (!res.ok) {
+		const text = await res.text();
+		let data;
+		try { data = JSON.parse(text); } catch { data = { error: text.slice(0, 150) }; }
+		throw new Error(data.error || `Ollama error: ${res.status}`);
+	}
+	const ct = (res.headers.get('content-type') || '').toLowerCase();
+	if (ct.includes('application/json') && !ct.includes('ndjson') && !ct.includes('stream')) {
+		const data = await res.json();
+		if (data.error) throw new Error(typeof data.error === 'string' ? data.error : 'Ollama error');
+		const calls = toolCallsFromChatCompletion({ choices: [{ message: data.message }] });
+		yield* eventsFromLegacyChat({ content: [{ text: data.message?.content || '' }], ...(calls.length ? { toolCalls: calls } : {}) });
+		return;
+	}
+	yield* normalizeOllamaStream(res.body, signal);
+}
+
+function sceneStoppable() {
+	return !!(isLoading && sceneAbort && selectedBackend !== 'agent');
+}
+
+function syncSceneSendButtons() {
+	const stop = sceneStoppable();
+	for (const btn of [sendButton, desktopSendButton]) {
+		if (!btn) continue;
+		btn.textContent = stop ? 'Stop' : 'Send';
+		btn.disabled = !!(isLoading && !stop);
+		btn.setAttribute('aria-label', stop ? 'Stop' : 'Send');
+	}
+}
+
+function themeStoppable() {
+	return !!(themeChatLoading && themeAbort);
+}
+
+function syncThemeSendButton() {
+	if (!dchatThemeChatSend) return;
+	const stop = themeStoppable();
+	dchatThemeChatSend.textContent = stop ? 'Stop' : 'Send';
+	dchatThemeChatSend.setAttribute('aria-label', stop ? 'Stop' : 'Send');
 }
 let keyboardShift = false;    // uppercase next character key
 let keyboardSymbols = false;  // symbol layer toggled on
@@ -837,25 +948,19 @@ let viewOffset = null;        // child of player holding camera + controllers (i
 let locomotionMode = 'free';  // 'off' (thumbsticks scroll) | 'planar' (First Person) | 'free' (WASD) - see dchat-nav-type
 let _locoPrevTime = 0;        // previous frame timestamp for dt
 
-// Speech-to-text (in-browser Whisper via transformers.js — cross-platform)
-let speechSupported = false;   // getUserMedia + MediaRecorder available
-let micMode = 'off';           // 'off' | 'always' | 'ptt' (see micListening for live capture)
-let pttHand = null;            // handedness that started push-to-talk
-let sttPipelinePromise = null; // lazy-loaded Whisper ASR pipeline (Promise)
-let sttModelReady = false;     // model finished loading at least once
-let micStream = null;          // active getUserMedia MediaStream
-let mediaRecorder = null;      // MediaRecorder for the current utterance
-let sttBusy = false;           // a transcription is in flight
-let vadContext = null;         // AudioContext used for voice-activity detection
-let vadAnalyser = null;        // AnalyserNode sampled each frame from the XR loop
-let vadData = null;            // reusable Float32Array for analyser samples
-let vadSpeaking = false;       // VAD currently hears speech
-let vadSilenceMs = 0;          // ms of trailing silence after speech
-let vadLastTime = 0;           // timestamp of last VAD tick
+// Speech-to-text: Web Speech API (SpeechRecognition). No recorder, no Whisper.
+let speechSupported = false;
+let micMode = 'off';           // 'off' | 'always' | 'ptt'
+let pttHand = null;
+let micListening = false;
+let micStatusTimer = null;
+let micTransient = null;
+const micStatusEl = document.getElementById('gs-mic-status');
+const vrHudMicEl = document.getElementById('gs-vr-hud-mic');
 let isVRMode = true;
-let vrBgHue = 220;       // 0-360
-let vrBgSat = 0.15;      // 0-1
-let vrBgLight = 0.12;    // 0-1
+let vrBgHue = DEFAULT_BG_HSL.h;       // 0-360
+let vrBgSat = DEFAULT_BG_HSL.s;      // 0-1
+let vrBgLight = DEFAULT_BG_HSL.l;    // 0-1
 let vrSkybox = null;     // inverted sphere to block passthrough in VR mode
 let executedCodeBlocks = [];  // vr-exec code blocks from current chat session
 // The one scene in the world. null = a blank scene (chat-built code only).
@@ -869,6 +974,9 @@ let sceneEpoch = 0;
 let sceneFileExtension = 'vrscene';
 let scenePanelSubTab = 'scenes'; // 'scenes' | 'code' | 'community' - see SCENE_PANEL_SUB_TABS
 let communityScenesCache = []; // last-fetched list
+let communityListTotal = 0;
+let communityListLoading = null;
+const COMMUNITY_PAGE_SIZE = 24;
 let communityThemesCache = [];
 let communitySection = 'scenes'; // Community tab: 'scenes' | 'genres' | 'themes'
 let communityGenreFilter = { mode: 'all' };
@@ -879,7 +987,7 @@ const communityLoadInflight = new Map();
 let communityLoadTicket = 0;
 // Applies run one at a time so two loads can't scene.add while the other is still executing.
 let communityApplyChain = Promise.resolve();
-let chatSection = 'scene'; // Chat tab: 'scene' | 'theme' | 'prompt'
+let chatSection = 'scene'; // Chat tab: 'scene' | 'theme' | 'prompt' | 'mcp'
 let displayOnlyMode = false; // share URL opened with editor chrome stripped
 let pendingShare = null; // share modal payload { id, name, editorUrl, viewUrl }
 // Community upload: "Allow others to export this scene" (Publish to Community
@@ -899,6 +1007,10 @@ let hdriFormat = null; // 'hdr' | 'exr' | 'image' of the active HDRI
 let hdriLocalFile = null; // File picked from this computer (uploaded with Community scenes)
 let hdriSceneDesc = null; // environmentHdri of the scene that set the active HDRI, else null
 let hdriApplySeq = 0; // newest applyHdriFromUrl call wins
+let hdriIntensity = 1; // scene.environmentIntensity and backgroundIntensity
+let hdriRotationDeg = 0; // degrees around Y
+let hdriPresetId = null; // HDRI_PRESETS id when the URL is one of them
+let exposureOwnsToneMapping = false; // setExposure turned ACES on; reset may turn it off
 let pmremGenerator = null;
 const HDRI_URL_STORAGE_KEY = 'gs-hdri-url';
 let codeEditorApplying = false;
@@ -911,8 +1023,25 @@ let pendingRenameKind = 'scene'; // 'scene' | 'theme'
 let currentTheme = null; // last applied theme object { name, cssVars, customCSS }
 let themeChatMessages = []; // API context for /api/theme-chat
 let themeChatLoading = false;
+let themeAbort = null;
+let themeSendQueue = [];
 let systemObjectIds = new Set();
 let systemOverlayIds = new Set();
+// A mesh added after the render loop has gone idle (a model that finishes
+// downloading, a block that didn't await) still has to show up. The flat
+// page parks WebGL on purpose; gsRequestFrames leaves it parked then.
+{
+	const sceneAdd = scene.add.bind(scene);
+	scene.add = function (...objs) {
+		const result = sceneAdd(...objs);
+		for (const obj of objs) {
+			if (!obj || systemObjectIds.has(obj.uuid)) continue;
+			try { gsRequestFrames(1500); } catch { /* view mode is not ready during startup */ }
+			break;
+		}
+		return result;
+	};
+}
 
 // ============================================================================
 // Expose globals for vr-exec code injection
@@ -1061,7 +1190,21 @@ rerunBtn.addEventListener('click', (e) => {
 	e.stopPropagation();
 	rerunCurrentScene();
 });
+const refocusBtn = document.createElement('button');
+refocusBtn.type = 'button';
+refocusBtn.id = 'gs-refocus';
+refocusBtn.className = 'gs-dock-btn';
+refocusBtn.title = 'Refocus the camera on the scene (F)';
+refocusBtn.setAttribute('aria-label', 'Refocus camera');
+refocusBtn.setAttribute('aria-keyshortcuts', 'F');
+refocusBtn.textContent = 'Refocus';
+refocusBtn.addEventListener('click', (e) => {
+	e.stopPropagation();
+	refocusCamera();
+});
 xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
+document.body.appendChild(refocusBtn);
+refocusBtn.classList.add('gs-refocus-float');
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -1621,11 +1764,11 @@ mobileXrGizmoScale?.addEventListener('click', () => setArGizmoMode('scale'));
 // ============================================================================
 // Named so AI scene code can find and dim them (see the photorealistic
 // lighting section of SYSTEM_PROMPT in server.js).
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+const ambientLight = new THREE.AmbientLight(0xffffff, DEFAULT_AMBIENT);
 ambientLight.name = 'gsDefaultAmbient';
 scene.add(ambientLight);
 
-const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+const directionalLight = new THREE.DirectionalLight(0xffffff, DEFAULT_SUN);
 directionalLight.name = 'gsDefaultKey';
 directionalLight.position.set(0, 2, 1);
 scene.add(directionalLight);
@@ -1643,6 +1786,12 @@ function renderDomChat() {
 
 	desktopChatMessages.innerHTML = '';
 	for (const msg of displayMessages) {
+		if (msg.mcpCall) {
+			const details = document.createElement('details');
+			fillMcpCall(details, msg.mcpCall);
+			desktopChatMessages.appendChild(details);
+			continue;
+		}
 		const bubble = document.createElement('div');
 		bubble.className = 'dchat-msg ' + (msg.role === 'user' ? 'user' : 'assistant');
 		const text = document.createElement('div');
@@ -1657,10 +1806,11 @@ function renderDomChat() {
 			for (const att of msg.attachments) strip.appendChild(renderAttachmentThumb(att, { removable: false }));
 			bubble.appendChild(strip);
 		}
+		if (msg.streaming) bubble.classList.add('streaming');
 		if (msg.history) GSContext.decorateBubble(bubble, msg); // restored creation history
 		desktopChatMessages.appendChild(bubble);
 	}
-	if (isLoading) {
+	if (isLoading && !sceneStreamLive) {
 		const thinking = document.createElement('div');
 		thinking.className = 'dchat-msg thinking';
 		thinking.textContent = thinkingStatusText();
@@ -1743,85 +1893,54 @@ function toggleRayVisibility() {
 }
 
 // ============================================================================
-// Speech-to-Text (cross-platform: MediaRecorder + in-browser Whisper)
+// Speech-to-text (Web Speech API only)
 // ============================================================================
-// The Web Speech API (SpeechRecognition) only exists in Chrome/Edge desktop, so
-// it was dead on the Quest Browser, Firefox, and Safari. Instead we capture audio
-// with getUserMedia + MediaRecorder (supported everywhere) and transcribe it
-// locally in the browser with Whisper via transformers.js — no API key, no server
-// round-trip, works on any platform with a mic and a secure context.
-//   • Always-on: toggle the MIC button; a voice-activity detector segments speech
-//     and each finished utterance is transcribed and auto-sent.
-//   • Push-to-talk: hold the A/X controller button; the utterance is transcribed
-//     and sent on release.
-// Whisper runs in a Web Worker when it can (falls back to the main thread), so
-// transcribing doesn't stall the VR frame loop.
-// Every state (permission, model download %, listening, transcribing, blocked,
-// errors) is shown in #gs-mic-status under the chat tools (desktop, phones and
-// the VR menu, which mirrors #desktop-chat) and, short, in the VR HUD.
-// #status stays hidden (the old top-right badge is gone for good).
-// Requires a secure context (HTTPS or localhost) for mic access — the same
-// requirement WebXR itself has — plus internet on first run to fetch the model.
-const STT_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm';
-const STT_MODEL = 'Xenova/whisper-tiny.en';
-// Adaptive voice-activity detection: speech is energy well above a running
-// noise floor, so a fan / headset hiss neither counts as speech nor keeps a
-// segment open forever.
-const VAD_MIN_THRESHOLD = 0.008;   // never treat less than this RMS as speech
-const VAD_FLOOR_FACTOR = 2.0;      // speech threshold = floor * factor + margin
-const VAD_FLOOR_MARGIN = 0.004;
-const VAD_HOLD_RATIO = 0.7;        // once speaking, stay "speaking" down to 70% of the threshold
-const VAD_SILENCE_MS = 800;        // trailing silence that ends an utterance
-const VAD_MIN_SPEECH_MS = 200;     // shorter bursts (clicks, bumps) are dropped
-const VAD_MAX_SEGMENT_MS = 15000;  // a segment is cut and sent after this long
-const VAD_IDLE_ROTATE_MS = 5000;   // silent recording is restarted so segments stay short
-const MIC_USED_KEY = 'gs.micUsed'; // set once the mic has worked; gates the Enter VR permission ask
-const MIC_RELEASE_MS = 30000;      // keep the stream this long after push-to-talk for quick re-press
-const MIC_PROMPT_HINT_MS = 7000;   // no answer to the permission ask by then: explain where to look
-const IS_QUEST_BROWSER = /OculusBrowser|Quest/i.test(navigator.userAgent || '');
+// Always-on (the mic button) and controller push-to-talk both use
+// SpeechRecognition / webkitSpeechRecognition. There is no recorder and no
+// Whisper model. Browsers without the API (Firefox, and most headset
+// browsers) get the mic controls disabled and a short note.
+//   • Always-on: continuous recognition, interim text in the status line,
+//     each final phrase is sent to the active chat. Restarts after onend
+//     and soft errors, with backoff. no-speech is ignored. not-allowed stops.
+//   • iOS: start() runs inside the mic-button click. The session ends when
+//     the page is hidden; coming back resumes it.
+//   • Push-to-talk (A/X): the same recognizer, started on press and stopped
+//     on release. A controller press is not a click, so the first start can
+//     fail until the mic button has been used.
+//   • If the page speaks (speechSynthesis or GS.tts), recognition pauses until
+//     the utterance ends so the mic does not hear itself.
+const VOICE_UNSUPPORTED = "Voice input isn't supported in this browser";
 
-let micListening = false;     // recording is live (always-on VAD running, or PTT capturing)
-let micReleaseTimer = null;
-let sttRun = null;            // (Float32Array) => Promise<string>
-let sttWorker = null;
-let sttWorkerBroken = false;
-let sttFiles = {};            // model download progress by file
-let sttPct = 0;
-let sttWaiting = 0;           // transcriptions waiting on the model (status stays visible)
-let sttQueue = Promise.resolve();
-let vadNoise = null;          // running noise-floor RMS
-let vadSpeechMs = 0;
-let vadSegStart = 0;
-let micStatusTimer = null;
-let micTransient = null;      // { state, text, hud } shown over the steady status
-const micStats = { segments: 0, rotations: 0, lastSegmentMs: 0, dropped: 0 }; // read by test-harness/mic
-const micStatusEl = document.getElementById('gs-mic-status');
-const vrHudMicEl = document.getElementById('gs-vr-hud-mic');
-
-function initSpeech() {
-	speechSupported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
-}
-
-// ---- status ---------------------------------------------------------------
 function micInXr() {
 	return !!(renderer && renderer.xr && renderer.xr.isPresenting);
 }
 
-// What to show when nothing transient is up: derived from the mic state.
 function micSteadyStatus() {
-	const loading = !sttModelReady && (micMode !== 'off' || sttWaiting > 0);
-	const loadText = `Loading speech model… ${sttPct}%` + (sttTotalMb() ? ` of ${sttTotalMb()} MB` : '') + ' (first time only)';
+	if (voiceEngine === 'unsupported') return { state: 'unsupported', text: VOICE_UNSUPPORTED, hud: 'No voice' };
+	if (voiceEngine === 'whisper') {
+		const loading = !sttModelReady && (micMode !== 'off' || sttWaiting > 0);
+		const loadText = `Loading speech model… ${sttPct}%` + (sttTotalMb() ? ` of ${sttTotalMb()} MB` : '') + ' (first time only)';
+		if (micMode === 'always') {
+			if (micListening) return { state: 'listening', text: 'Listening — speak, then pause to send', hud: 'Listening' };
+			if (loading) return { state: 'loading', text: loadText, hud: `Loading ${sttPct}%` };
+			return { state: 'starting', text: 'Starting microphone…', hud: 'Starting…' };
+		}
+		if (micMode === 'ptt') {
+			if (micListening && sttModelReady) return { state: 'listening', text: 'Listening — release to send', hud: 'Listening' };
+			if (micListening) return { state: 'loading', text: loadText + ' — keep holding, then release', hud: `Loading ${sttPct}%` };
+			return { state: 'starting', text: 'Starting microphone…', hud: 'Starting…' };
+		}
+		if (loading) return { state: 'loading', text: loadText, hud: `Loading ${sttPct}%` };
+		return { state: 'idle', text: '', hud: '' };
+	}
 	if (micMode === 'always') {
 		if (micListening) return { state: 'listening', text: 'Listening — speak, then pause to send', hud: 'Listening' };
-		if (loading) return { state: 'loading', text: loadText, hud: `Loading ${sttPct}%` };
-		return { state: 'starting', text: 'Starting microphone…', hud: 'Starting…' };
+		return { state: 'starting', text: 'Starting voice input…', hud: 'Starting…' };
 	}
 	if (micMode === 'ptt') {
-		if (micListening && sttModelReady) return { state: 'listening', text: 'Listening — release to send', hud: 'Listening' };
-		if (micListening) return { state: 'loading', text: loadText + ' — keep holding, then release', hud: `Loading ${sttPct}%` };
-		return { state: 'starting', text: 'Starting microphone…', hud: 'Starting…' };
+		if (micListening) return { state: 'listening', text: 'Listening — release to send', hud: 'Listening' };
+		return { state: 'starting', text: 'Starting voice input…', hud: 'Starting…' };
 	}
-	if (loading) return { state: 'loading', text: loadText, hud: `Loading ${sttPct}%` };
 	return { state: 'idle', text: '', hud: '' };
 }
 
@@ -1839,8 +1958,6 @@ function renderMicStatus() {
 	}
 }
 
-// Show a transient message (transcribing, info, errors) over the steady status.
-// autoHideMs: back to the steady status after that long (0 = until replaced).
 function setMicStatus(state, text, { hud = null, autoHideMs = 0 } = {}) {
 	clearTimeout(micStatusTimer);
 	micTransient = text ? { state, text, hud: hud == null ? text : hud } : null;
@@ -1857,6 +1974,435 @@ function clearMicTransient() {
 	micTransient = null;
 	renderMicStatus();
 }
+
+let voiceEngine = 'unsupported'; // 'web-speech' | 'unsupported'
+let recognition = null;
+let voiceSuppressRestart = false;
+let voiceRestartTimer = 0;
+let voiceBackoff = 300;
+let voiceHidden = false;
+let voicePausedForTts = false;
+let voiceInGesture = false;
+let voiceInterim = '';
+let voicePttText = '';
+let voicePttSend = false;
+let voiceLastSent = '';
+let voiceLastSentAt = 0;
+// Whisper fallback state. Nothing here is loaded until the fallback is chosen.
+let sttPipelinePromise = null;
+let sttModelReady = false;
+let sttRun = null;
+let sttWorker = null;
+let sttWorkerBroken = false;
+let sttFiles = {};
+let sttPct = 0;
+let sttWaiting = 0;
+let sttQueue = Promise.resolve();
+let sttBusy = false;
+let micStream = null;
+let mediaRecorder = null;
+let micReleaseTimer = null;
+let vadContext = null;
+let vadAnalyser = null;
+let vadData = null;
+let vadSpeaking = false;
+let vadSilenceMs = 0;
+let vadLastTime = 0;
+let vadNoise = null;
+let vadSpeechMs = 0;
+let vadSegStart = 0;
+let vadRaf = 0;
+const micStats = { segments: 0, rotations: 0, lastSegmentMs: 0, dropped: 0 };
+
+function speechRecognitionCtor() {
+	if (typeof window === 'undefined') return null;
+	return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function voiceLang() {
+	const lang = (navigator.language || '').trim();
+	return lang || 'en-US';
+}
+
+function ttsSpeaking() {
+	try {
+		if (window.GS?.tts?.speaking) return true;
+		return !!(window.speechSynthesis && window.speechSynthesis.speaking);
+	} catch { return false; }
+}
+
+let voiceMicMutedForTts = false;
+
+function muteMicForTts(muted) {
+	if (!micStream) return;
+	for (const track of micStream.getAudioTracks()) track.enabled = !muted;
+}
+
+// Pauses Web Speech and the Whisper fallback while anything is speaking,
+// including meSpeak. Idempotent: speechSynthesis.speak and GS.tts both call it.
+function pauseVoiceForTts() {
+	voicePausedForTts = true;
+	if (micMode !== 'off' && !voiceMicMutedForTts) {
+		muteMicForTts(true);
+		voiceMicMutedForTts = true;
+	}
+	if (micMode !== 'always') return;
+	voiceSuppressRestart = true;
+	if (recognition) { try { recognition.stop(); } catch { /* already stopped */ } }
+	if (voiceEngine === 'whisper') {
+		resetVadSegment();
+		const old = mediaRecorder;
+		mediaRecorder = null;
+		if (old) stopRecorder(old);
+	}
+}
+
+function resumeVoiceAfterTts() {
+	if (!voicePausedForTts) return;
+	const restart = micMode === 'always';
+	voicePausedForTts = false;
+	if (voiceMicMutedForTts) {
+		muteMicForTts(false);
+		voiceMicMutedForTts = false;
+	}
+	if (!restart) return;
+	voiceSuppressRestart = false;
+	resetVadSegment();
+	if (voiceEngine === 'whisper' && micListening && micStreamLive() && !mediaRecorder) startUtterance();
+	if (voiceEngine === 'web-speech' && document.visibilityState !== 'hidden') startRecognition();
+}
+
+function hookSpeechSynthesis() {
+	const synth = window.speechSynthesis;
+	if (!synth || synth.__gsHooked || typeof synth.speak !== 'function') return;
+	const orig = synth.speak.bind(synth);
+	synth.speak = (utterance) => {
+		pauseVoiceForTts();
+		const resume = () => resumeVoiceAfterTts();
+		try {
+			utterance.addEventListener('end', resume);
+			utterance.addEventListener('error', resume);
+		} catch { /* not an EventTarget */ }
+		return orig(utterance);
+	};
+	synth.__gsHooked = true;
+}
+
+function whisperCaptureOk() {
+	return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+}
+
+function initSpeech() {
+	const web = !!speechRecognitionCtor();
+	const whisper = whisperCaptureOk();
+	speechSupported = web || whisper;
+	voiceEngine = web ? 'web-speech' : (whisper ? 'whisper' : 'unsupported');
+	console.info('[GS] voice engine: ' + voiceEngine);
+	if (web) hookSpeechSynthesis();
+	document.addEventListener('visibilitychange', onVoiceVisibility);
+	applyVoiceAvailability();
+}
+
+function voiceEngineLabel() {
+	if (voiceEngine === 'web-speech') return 'Voice input: Web Speech API (' + voiceLang() + ').';
+	if (voiceEngine === 'whisper') return 'Voice input: Whisper (in-browser fallback).';
+	return VOICE_UNSUPPORTED + '.';
+}
+
+function applyVoiceAvailability() {
+	const ok = voiceEngine !== 'unsupported';
+	for (const btn of [document.getElementById('mic-button'), document.getElementById('desktop-mic-button')]) {
+		if (!btn) continue;
+		btn.disabled = !ok;
+		btn.title = ok ? 'Toggle always-on voice input' : VOICE_UNSUPPORTED;
+	}
+	const note = document.getElementById('gs-voice-engine');
+	if (note) note.textContent = voiceEngineLabel();
+	if (!ok) setMicStatus('unsupported', VOICE_UNSUPPORTED, { hud: 'No voice' });
+}
+
+function cleanTranscript(text) {
+	const t = String(text || '')
+		.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|<[^>]*>|[♪♫♩♬]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return /[\p{L}\p{N}]/u.test(t) ? t : '';
+}
+
+function clipQuote(text) {
+	return text.length > 60 ? text.slice(0, 57) + '…' : text;
+}
+
+function deliverTranscript(text) {
+	const clean = cleanTranscript(text);
+	if (!clean) return;
+	const now = Date.now();
+	if (clean === voiceLastSent && now - voiceLastSentAt < 1500) return;
+	voiceLastSent = clean;
+	voiceLastSentAt = now;
+	voiceBackoff = 300;
+	setInputText(clean);
+	// A phrase spoken while a reply is in flight is queued by sendMessage, same as a typed one.
+	sendActiveChatField();
+	setMicStatus('sent', `Sent: “${clipQuote(clean)}”`, { hud: 'Sent', autoHideMs: 2500 });
+}
+
+function ensureRecognition() {
+	if (recognition) return recognition;
+	const Ctor = speechRecognitionCtor();
+	if (!Ctor) return null;
+	const rec = new Ctor();
+	rec.continuous = true;
+	rec.interimResults = true;
+	rec.lang = voiceLang();
+	rec.onstart = () => {
+		micListening = true;
+		voiceBackoff = 300;
+		clearMicTransient();
+		updateMicButtonDOM();
+	};
+	rec.onresult = (ev) => {
+		if (ttsSpeaking() || voicePausedForTts) return;
+		let finalText = '';
+		let interimText = '';
+		const list = ev.results || [];
+		const from = ev.resultIndex || 0;
+		for (let i = from; i < list.length; i++) {
+			const row = list[i];
+			const said = row && row[0] && row[0].transcript ? row[0].transcript : '';
+			if (row && row.isFinal) finalText += said;
+			else interimText += said;
+		}
+		voiceInterim = cleanTranscript(interimText);
+		if (voiceInterim && !finalText) {
+			setMicStatus('listening', `Hearing: “${clipQuote(voiceInterim)}”`, { hud: '…' });
+		}
+		const finals = cleanTranscript(finalText);
+		if (!finals) return;
+		if (micMode === 'ptt') {
+			voicePttText = cleanTranscript(`${voicePttText} ${finals}`);
+			return;
+		}
+		voiceInterim = '';
+		deliverTranscript(finals);
+	};
+	rec.onerror = (ev) => {
+		const err = (ev && ev.error) || '';
+		if (err === 'no-speech' || err === 'aborted') return;
+		if (err === 'not-allowed') {
+			voiceSuppressRestart = true;
+			micMode = 'off';
+			micListening = false;
+			pttHand = null;
+			updateMicButtonDOM();
+			setMicStatus('blocked', 'Microphone blocked. Allow it for this site, then press the mic button again.', { hud: 'Mic blocked' });
+			return;
+		}
+		if (err === 'service-not-allowed' || err === 'network') {
+			voiceSuppressRestart = true;
+			fallBackToWhisper(err);
+			return;
+		}
+		console.warn('[GS] speech recognition:', err || 'error');
+	};
+	rec.onend = () => {
+		micListening = false;
+		updateMicButtonDOM();
+		if (voicePttSend) {
+			finishPushToTalk();
+			return;
+		}
+		if (voiceSuppressRestart || voicePausedForTts || voiceHidden) return;
+		if (micMode !== 'always') return;
+		if (document.visibilityState === 'hidden') {
+			voiceHidden = true;
+			return;
+		}
+		scheduleVoiceRestart();
+	};
+	recognition = rec;
+	return rec;
+}
+
+function scheduleVoiceRestart() {
+	clearTimeout(voiceRestartTimer);
+	const wait = voiceBackoff;
+	voiceBackoff = Math.min(4000, Math.round(voiceBackoff * 1.8));
+	voiceRestartTimer = setTimeout(() => {
+		if (micMode === 'always' && !voiceSuppressRestart && !voicePausedForTts && document.visibilityState !== 'hidden') {
+			startRecognition();
+		}
+	}, wait);
+}
+
+function startRecognition() {
+	const rec = ensureRecognition();
+	if (!rec) return false;
+	rec.continuous = true;
+	rec.interimResults = true;
+	rec.lang = voiceLang();
+	try {
+		rec.start();
+		micListening = true;
+		return true;
+	} catch (err) {
+		if (err && err.name === 'InvalidStateError') return true;
+		if (!voiceInGesture) {
+			setMicStatus('info', 'Tap the mic button to keep listening.', { hud: 'Tap mic', autoHideMs: 4000 });
+			return false;
+		}
+		setMicStatus('error', 'Could not start voice input.', { hud: 'Voice failed', autoHideMs: 4000 });
+		return false;
+	}
+}
+
+function stopRecognition() {
+	voiceSuppressRestart = true;
+	clearTimeout(voiceRestartTimer);
+	if (!recognition) return;
+	try { recognition.stop(); } catch { /* already stopped */ }
+}
+
+function onVoiceVisibility() {
+	if (!speechSupported || micMode !== 'always') return;
+	if (document.visibilityState === 'hidden') {
+		voiceHidden = true;
+		voiceSuppressRestart = true;
+		if (recognition) { try { recognition.stop(); } catch { /* ignore */ } }
+		return;
+	}
+	if (!voiceHidden) return;
+	voiceHidden = false;
+	voiceSuppressRestart = false;
+	voiceBackoff = 300;
+	startRecognition();
+}
+
+async function toggleMicAlwaysOn() {
+	if (voiceEngine === 'unsupported') {
+		setMicStatus('unsupported', VOICE_UNSUPPORTED, { hud: 'No voice' });
+		return;
+	}
+	if (micMode === 'always') { stopAlwaysOn(); return; }
+	if (micMode === 'ptt') return;
+	if (voiceEngine === 'whisper') { await beginWhisperAlways(); return; }
+	voiceSuppressRestart = false;
+	voiceHidden = false;
+	voicePausedForTts = false;
+	voiceBackoff = 300;
+	voiceInterim = '';
+	micMode = 'always';
+	micListening = false;
+	clearMicTransient();
+	updateMicButtonDOM();
+	voiceInGesture = true;
+	try { startRecognition(); }
+	finally { voiceInGesture = false; }
+	updateMicButtonDOM();
+}
+
+function stopMicCapture() {
+	voiceSuppressRestart = true;
+	voicePttSend = false;
+	clearTimeout(voiceRestartTimer);
+	whisperVadStop();
+	micMode = 'off';
+	micListening = false;
+	pttHand = null;
+	voiceInterim = '';
+	voicePttText = '';
+	if (recognition) { try { recognition.stop(); } catch { /* ignore */ } }
+	if (typeof stopVad === 'function') stopVad();
+	const rec = mediaRecorder;
+	mediaRecorder = null;
+	if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch { /* ignore */ } }
+	if (typeof releaseMicStream === 'function') releaseMicStream();
+	updateMicButtonDOM();
+}
+
+function stopAlwaysOn() {
+	stopMicCapture();
+	setMicStatus('off', 'Mic off', { hud: '', autoHideMs: 2000 });
+}
+
+async function startPTT(hand) {
+	if (voiceEngine === 'unsupported') {
+		setMicStatus('unsupported', VOICE_UNSUPPORTED, { hud: 'No voice' });
+		return;
+	}
+	if (voiceEngine === 'whisper') { await startWhisperPTT(hand); return; }
+	if (micMode !== 'off') return;
+	micMode = 'ptt';
+	pttHand = hand;
+	voicePttText = '';
+	voiceInterim = '';
+	voicePttSend = false;
+	voiceSuppressRestart = true;
+	micListening = false;
+	clearMicTransient();
+	updateMicButtonDOM();
+	const started = startRecognition();
+	if (!started) {
+		micMode = 'off';
+		pttHand = null;
+		updateMicButtonDOM();
+	}
+}
+
+function finishPushToTalk() {
+	const text = cleanTranscript(`${voicePttText} ${voiceInterim}`);
+	voicePttSend = false;
+	voicePttText = '';
+	voiceInterim = '';
+	micMode = 'off';
+	micListening = false;
+	pttHand = null;
+	voiceSuppressRestart = true;
+	updateMicButtonDOM();
+	if (text) deliverTranscript(text);
+	else renderMicStatus();
+}
+
+async function stopPTT(hand) {
+	if (micMode !== 'ptt' || hand !== pttHand) return;
+	if (voiceEngine === 'whisper') { await stopWhisperPTT(hand); return; }
+	voicePttSend = true;
+	voiceSuppressRestart = true;
+	if (recognition) {
+		try { recognition.stop(); return; } catch { /* fall through */ }
+	}
+	finishPushToTalk();
+}
+
+function updateMicButtonDOM() {
+	const on = micMode !== 'off';
+	const listening = on && micListening;
+	for (const btn of [document.getElementById('mic-button'), desktopMicButton]) {
+		if (!btn || btn.disabled && !speechSupported) continue;
+		btn.classList.toggle('listening', listening);
+		btn.classList.toggle('mic-pending', on && !listening);
+		btn.setAttribute('aria-pressed', String(on));
+	}
+	renderMicStatus();
+}
+
+const STT_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm';
+const STT_MODEL = 'Xenova/whisper-tiny.en';
+// Adaptive voice-activity detection: speech is energy well above a running
+// noise floor, so a fan / headset hiss neither counts as speech nor keeps a
+// segment open forever.
+const VAD_MIN_THRESHOLD = 0.008;   // never treat less than this RMS as speech
+const VAD_FLOOR_FACTOR = 2.0;      // speech threshold = floor * factor + margin
+const VAD_FLOOR_MARGIN = 0.004;
+const VAD_HOLD_RATIO = 0.7;        // once speaking, stay "speaking" down to 70% of the threshold
+const VAD_SILENCE_MS = 800;        // trailing silence that ends an utterance
+const VAD_MIN_SPEECH_MS = 200;     // shorter bursts (clicks, bumps) are dropped
+const VAD_MAX_SEGMENT_MS = 15000;  // a segment is cut and sent after this long
+const VAD_IDLE_ROTATE_MS = 5000;   // silent recording is restarted so segments stay short
+const MIC_USED_KEY = 'gs.micUsed'; // set once the mic has worked; gates the Enter VR permission ask
+const MIC_RELEASE_MS = 30000;      // keep the stream this long after push-to-talk for quick re-press
+const MIC_PROMPT_HINT_MS = 7000;   // no answer to the permission ask by then: explain where to look
+const IS_QUEST_BROWSER = /OculusBrowser|Quest/i.test(navigator.userAgent || '');
 
 function sttTotalMb() {
 	let t = 0;
@@ -2068,16 +2614,6 @@ async function decodeTo16kMono(blob) {
 	return rendered.getChannelData(0);
 }
 
-// Whisper marks non-speech with bracketed tags ([Music], [BLANK_AUDIO], (beep),
-// *coughs*, ♪). Strip them; if no words are left there is nothing to send.
-function cleanTranscript(text) {
-	const t = String(text || '')
-		.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|<[^>]*>|[♪♫♩♬]+/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim();
-	return /[\p{L}\p{N}]/u.test(t) ? t : '';
-}
-
 async function transcribeBlob(blob) {
 	if (!blob || blob.size < 1200) return ''; // effectively empty
 	const run = await loadSttPipeline();
@@ -2139,7 +2675,7 @@ async function deliverOne(blob, autoSend) {
 			return;
 		}
 		setInputText(text);
-		if (autoSend && !isLoading) {
+		if (autoSend) {
 			sendActiveChatField();
 			setMicStatus('sent', `Sent: “${text.length > 60 ? text.slice(0, 57) + '…' : text}”`, { hud: 'Sent', autoHideMs: 2500 });
 		} else {
@@ -2200,6 +2736,7 @@ function vadThreshold() {
 // One VAD step. Called every frame from renderer.setAnimationLoop so it runs in
 // both the windowed view and immersive MR.
 function pumpVad() {
+	if (voicePausedForTts || ttsSpeaking()) return;
 	if (micMode !== 'always' || !micListening || !vadAnalyser) return;
 	vadAnalyser.getFloatTimeDomainData(vadData);
 	let sum = 0;
@@ -2266,27 +2803,43 @@ function rotateIdleUtterance() {
 	stopRecorder(old);
 }
 
-// Always-on listening toggle (MIC button + DOM button).
-async function toggleMicAlwaysOn() {
-	if (!speechSupported) {
-		setMicStatus('error', 'Microphone capture isn’t available here (needs HTTPS and a browser with microphone access).', { hud: 'No mic support' });
-		return;
-	}
-	if (micMode === 'always') { stopAlwaysOn(); return; }
-	if (micMode === 'ptt') return; // let a push-to-talk finish first
+
+// Windowed Whisper listening uses its own animation frame. The WebGL loop
+// only pumps the meter during an immersive session (rAF is paused there).
+function whisperVadActive() {
+	return voiceEngine === 'whisper' && micMode === 'always' && micListening && vadAnalyser;
+}
+function whisperVadKick() {
+	if (vadRaf || (renderer && renderer.xr && renderer.xr.isPresenting)) return;
+	if (!whisperVadActive()) return;
+	vadRaf = requestAnimationFrame(function whisperVadStep() {
+		vadRaf = 0;
+		if (!whisperVadActive() || (renderer && renderer.xr && renderer.xr.isPresenting)) return;
+		pumpVad();
+		whisperVadKick();
+	});
+}
+function whisperVadStop() {
+	if (!vadRaf) return;
+	cancelAnimationFrame(vadRaf);
+	vadRaf = 0;
+}
+
+async function beginWhisperAlways() {
 	micMode = 'always';
 	micListening = false;
 	clearMicTransient();
 	updateMicButtonDOM();
 	try {
 		await ensureMicStream();
-		if (micMode !== 'always') return; // toggled off during setup
+		if (micMode !== 'always' || voiceEngine !== 'whisper') return;
 		clearMicTransient();
-		await loadSttPipeline();          // listening starts only once Whisper is ready
-		if (micMode !== 'always') return;
+		await loadSttPipeline();
+		if (micMode !== 'always' || voiceEngine !== 'whisper') return;
 		startVad();
 		startUtterance();
 		micListening = true;
+		whisperVadKick();
 		clearMicTransient();
 		updateMicButtonDOM();
 	} catch (e) {
@@ -2295,63 +2848,59 @@ async function toggleMicAlwaysOn() {
 	}
 }
 
-// Stop recording (any mode) without transcribing; release the microphone.
-function stopMicCapture() {
-	micMode = 'off';
-	micListening = false;
-	pttHand = null;
-	stopVad();
-	const rec = mediaRecorder;
-	mediaRecorder = null;
-	if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch (e) { /* ignore */ } }
-	releaseMicStream();
-	updateMicButtonDOM();
-}
-
-function stopAlwaysOn() {
-	stopMicCapture();
-	setMicStatus('off', 'Mic off', { autoHideMs: 2000 });
-}
-
-// Push-to-talk (controller A/X button). Only engages when always-on is off.
-// It starts from gamepad polling (no user activation), so a permission that
-// was never granted can't be asked for reliably here: say so instead.
-async function startPTT(hand) {
-	if (!speechSupported) {
-		setMicStatus('error', 'Microphone capture isn’t available here (needs HTTPS and a browser with microphone access).', { hud: 'No mic support' });
+async function fallBackToWhisper(reason) {
+	if (voiceEngine === 'whisper') return;
+	if (!whisperCaptureOk()) {
+		voiceSuppressRestart = true;
+		stopMicCapture();
+		setMicStatus('error', 'Voice input failed and this browser has no microphone capture for the offline model.', { hud: 'Voice failed' });
 		return;
 	}
-	if (micMode !== 'off') return; // busy: already listening (always-on or PTT)
+	console.info('[GS] voice engine: whisper (' + reason + ')');
+	voiceEngine = 'whisper';
+	voiceSuppressRestart = true;
+	clearTimeout(voiceRestartTimer);
+	if (recognition) {
+		const rec = recognition;
+		recognition = null;
+		try { rec.onend = null; rec.onerror = null; rec.onresult = null; rec.stop(); } catch { /* ignore */ }
+	}
+	applyVoiceAvailability();
+	await beginWhisperAlways();
+}
+
+async function startWhisperPTT(hand) {
+	if (micMode !== 'off') return;
 	micMode = 'ptt';
 	pttHand = hand;
 	micListening = false;
 	clearMicTransient();
 	updateMicButtonDOM();
 	const perm = await micPermissionState();
-	if (micMode !== 'ptt' || pttHand !== hand) return; // released already
+	if (micMode !== 'ptt' || pttHand !== hand) return;
 	if (perm === 'denied') {
 		stopMicCapture();
 		micError({ name: 'NotAllowedError', message: 'Permission denied' });
 		return;
 	}
 	if (perm === 'prompt' && !micStreamLive()) {
-		setMicStatus('starting', 'Push-to-talk needs microphone permission: allow it if asked, or press 🎤 in the menu once.', { hud: 'Allow mic…' });
+		setMicStatus('starting', 'Push-to-talk needs microphone permission: allow it if asked, or press the mic button once.', { hud: 'Allow mic…' });
 	}
 	try {
 		await ensureMicStream();
 		if (micMode !== 'ptt' || pttHand !== hand) { if (micMode === 'off') scheduleMicRelease(MIC_RELEASE_MS); return; }
-		startUtterance();          // capture immediately…
+		startUtterance();
 		micListening = true;
 		clearMicTransient();
 		updateMicButtonDOM();
-		loadSttPipeline().catch(() => {}); // …while the model warms in the background
+		loadSttPipeline().catch(() => {});
 	} catch (e) {
 		stopMicCapture();
 		micError(e);
 	}
 }
 
-async function stopPTT(hand) {
+async function stopWhisperPTT(hand) {
 	if (micMode !== 'ptt' || hand !== pttHand) return;
 	const wasListening = micListening;
 	micMode = 'off';
@@ -2364,34 +2913,19 @@ async function stopPTT(hand) {
 	await transcribeAndDeliver(blob, true);
 }
 
-// Enter VR (a real click): if this person has used the mic before and the
-// browser would still ask, ask now — a prompt is far more reliable outside the
-// immersive session than in it. Also warm the model. Never-mic users: nothing.
 function onEnterVrClickForMic() {
-	if (!speechSupported || micInXr()) return;
+	if (voiceEngine !== 'whisper' || micInXr()) return;
 	let used = false;
-	try { used = localStorage.getItem(MIC_USED_KEY) === '1'; } catch (e) { /* ignore */ }
+	try { used = localStorage.getItem(MIC_USED_KEY) === '1'; } catch { /* ignore */ }
 	if (!used) return;
 	micPermissionState().then((state) => {
 		if (state === 'prompt' && !micStreamLive()) {
 			navigator.mediaDevices.getUserMedia({ audio: true })
 				.then((s) => { for (const t of s.getTracks()) t.stop(); })
-				.catch(() => { /* answered "no": the mic button will explain */ });
+				.catch(() => {});
 		}
 		if (state !== 'denied') loadSttPipeline().catch(() => {});
 	});
-}
-
-function updateMicButtonDOM() {
-	const on = micMode !== 'off';
-	const listening = on && micListening;
-	for (const btn of [document.getElementById('mic-button'), desktopMicButton]) {
-		if (!btn) continue;
-		btn.classList.toggle('listening', listening);
-		btn.classList.toggle('mic-pending', on && !listening);
-		btn.setAttribute('aria-pressed', String(on));
-	}
-	renderMicStatus();
 }
 
 function hslToHex(h, s, l) {
@@ -2451,6 +2985,9 @@ function envColorControlsEnabled() {
 function applyEnvironmentMode() {
 	const color = new THREE.Color();
 	color.setHSL(vrBgHue / 360, vrBgSat, vrBgLight);
+	// Flat 2D page (and the letterbox around a locked 2D resolution) follows
+	// the same colour as the Environment tab. The 3D view uses it below.
+	document.documentElement.style.setProperty('--gs-env-color', '#' + color.getHexString());
 
 	const inMobileXR = typeof mobileXRMode !== 'undefined' && !!mobileXRMode;
 	const inWebXR = !!(renderer && renderer.xr && renderer.xr.isPresenting);
@@ -2749,10 +3286,10 @@ function hideSystemObjectsForThumb() {
 	return hidden;
 }
 
-/** Offscreen screenshot from the scene's spawn/start camera pose (not the
- *  user's current view). System UI (menus, controllers, gsNoExport) is hidden.
- *  Pass { initial: false } to use the current camera (tests). */
-function captureCommunityThumbnail({ initial = true } = {}) {
+/** Offscreen screenshot of the WebGL view. System UI (menus, controllers,
+ *  gsNoExport) is hidden. Pass { initial: false } to keep the current camera
+ *  (the framed 2.5D view, or tests). */
+function captureWebglThumbnail({ initial = true } = {}) {
 	if (!renderer || !scene || !camera) return '';
 	const w = THUMB_WIDTH;
 	const h = THUMB_HEIGHT;
@@ -2808,6 +3345,86 @@ function captureCommunityThumbnail({ initial = true } = {}) {
 		for (const o of hidden) o.visible = true;
 	}
 }
+
+function drawThumbContain(ctx, source, w, h) {
+	const sw = source.width || source.videoWidth || 0;
+	const sh = source.height || source.videoHeight || 0;
+	if (!sw || !sh) return false;
+	const scale = Math.min(w / sw, h / sh);
+	const dw = Math.max(1, Math.round(sw * scale));
+	const dh = Math.max(1, Math.round(sh * scale));
+	ctx.drawImage(source, Math.round((w - dw) / 2), Math.round((h - dh) / 2), dw, dh);
+	return true;
+}
+
+function bitmapThumb(source) {
+	if (!source) return '';
+	const cvs = document.createElement('canvas');
+	cvs.width = THUMB_WIDTH;
+	cvs.height = THUMB_HEIGHT;
+	const ctx = cvs.getContext('2d');
+	ctx.fillStyle = '#12141c';
+	ctx.fillRect(0, 0, THUMB_WIDTH, THUMB_HEIGHT);
+	if (!drawThumbContain(ctx, source, THUMB_WIDTH, THUMB_HEIGHT)) return '';
+	return encodeCommunityThumb(cvs);
+}
+
+/** The flat 2D page or its canvas. A DOM page is painted as the page; a
+ *  sketch is the canvas bitmap. p5 planes are the last resort. */
+function captureFlatPreview() {
+	const runtime = scene2dRuntime;
+	if (!runtime?.api?.hasContent) return captureSurfacePreview();
+	const root = runtime.root;
+	const canvas = runtime.canvas;
+	const hasDom = root && [...root.childNodes].some((node) => node !== canvas);
+	if (hasDom && root) {
+		const snap = document.createElement('canvas');
+		try {
+			paintElementToCanvas(root, snap, { maxSize: 1024, opaque: true, pixelScale: 1 });
+			const painted = bitmapThumb(snap);
+			if (painted) return painted;
+		} catch (err) {
+			console.warn('2D page preview failed:', err);
+		}
+	}
+	if (canvas && canvas.width > 1 && canvas.height > 1) {
+		const painted = bitmapThumb(canvas);
+		if (painted) return painted;
+	}
+	return captureSurfacePreview();
+}
+
+function captureSurfacePreview() {
+	let best = null;
+	let area = 0;
+	for (const surface of gsSurfaces) {
+		const canvas = surface?.canvas;
+		const mesh = surface?.mesh;
+		if (!canvas || !mesh || !mesh.visible) continue;
+		if (mesh.name === 'gs-2d-window' || mesh.name === 'gs-25d-board') continue;
+		const a = (canvas.width || 0) * (canvas.height || 0);
+		if (a > area) { area = a; best = canvas; }
+	}
+	return best ? bitmapThumb(best) : '';
+}
+
+/** Preview for the scene that is actually playing. 2D uses the canvas or
+ *  flat page. 2.5D uses the framed camera. 3D uses the spawn camera. */
+function captureCommunityThumbnail({ initial = true } = {}) {
+	const mode = playbackSceneMode(typeof sceneEnv !== 'undefined' && sceneEnv ? sceneEnv.dim : '3d');
+	if (mode === '2d') {
+		const flat = captureFlatPreview();
+		if (flat) return flat;
+	}
+	if (mode === '2.5d') {
+		const shot = captureWebglThumbnail({ initial: false });
+		if (shot) return shot;
+		return captureFlatPreview();
+	}
+	const shot = captureWebglThumbnail({ initial });
+	if (shot) return shot;
+	return captureSurfacePreview();
+}
 window.__gsCaptureCommunityThumbnail = (opts) => captureCommunityThumbnail(opts);
 window.__gsPaintElementToCanvas = paintElementToCanvas;
 
@@ -2855,6 +3472,7 @@ function buildCodeEditorSource() {
 	executedCodeBlocks.forEach((code, i) => {
 		chunks.push(`// --- block ${i} ---\n${String(code).trim()}`);
 	});
+	if (streamCodePreview) chunks.push(`// --- streaming ---\n${String(streamCodePreview).replace(/\s+$/, '')}`);
 	return chunks.join('\n\n');
 }
 
@@ -2877,6 +3495,7 @@ function parseCodeEditorSource(text) {
 		const label = m[1].trim();
 		const code = (m[2] || '').trim();
 		if (!code) continue;
+		if (label === 'streaming' || label.startsWith('streaming ')) continue;
 		const sceneMatch = label.match(/^scene\[([^\]]+)\]/);
 		if (sceneMatch) {
 			if (activeScene && sceneMatch[1] === activeScene.id) (sceneBlocks ||= []).push(code);
@@ -3012,6 +3631,7 @@ async function hotReloadFromEditor({ fromLive = false } = {}) {
 	} finally {
 		codeEditorApplying = false;
 		if (dchatCodeApply) dchatCodeApply.disabled = false;
+		revealSceneAfterCode();
 	}
 }
 
@@ -3080,6 +3700,10 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 		if (activeScene && sceneBlocks) activeScene.codeBlocks = sceneBlocks;
 		executedCodeBlocks = sessionBlocks;
 
+		// Rebuilt from the code: a removed setColor / setLights / setFog must
+		// not leave the previous atmosphere behind. HDRI stays (the Clear
+		// button and GS.environment.clearHDRI own that) and the blocks run next.
+		resetSceneLookDefaults();
 		clearUserObjects();
 		const sc = activeScene;
 		const codes = sc?.codeBlocks || [];
@@ -3112,6 +3736,7 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 	} finally {
 		codeEditorApplying = false;
 		if (dchatCodeApply) dchatCodeApply.disabled = false;
+		revealSceneAfterCode();
 	}
 }
 
@@ -3156,6 +3781,8 @@ function clearUserObjects() {
 	scene2dLive = false;
 	scene25dLive = false;
 	try { gs25dApi?.clear(); } catch (e) { console.error('2.5d reset failed:', e); }
+	cameraFocusObjects = [];
+	refocusAnim = null;
 	try { gsAssets.clear(); } catch (e) { console.error('model gen clear failed:', e); }
 	_blockRuntimes.clear();
 	_blockStates.clear();
@@ -3210,6 +3837,15 @@ async function clearSceneContent() {
 	)) return;
 
 	setActiveScene(null);
+	resetSceneLookDefaults();
+	hdriIntensity = 1;
+	hdriRotationDeg = 0;
+	syncHdriLookControls();
+	applyHdriIntensityRotation();
+	// A HDRI the previous scene installed goes away. The viewer's own saved
+	// URL (Environment tab → Load URL) comes back, same as loading a scene
+	// that doesn't set one.
+	restoreUserHdri();
 	recenterOrbitPivot();
 	agentLink?.publishSceneLoaded?.();
 	updateStatus('Scene cleared', 'connected');
@@ -3224,6 +3860,8 @@ function setActiveScene(sc) {
 	sceneEpoch += 1;
 	communityLoadTicket += 1; // a slower Community fetch must not replace this scene
 	sceneModeHold = false;
+	sceneViewLocked = false;
+	sceneViewRemembered = false;
 	restoreSavedPlayback();
 	clearUserObjects();
 	executedCodeBlocks = [];
@@ -3238,6 +3876,7 @@ function setActiveScene(sc) {
 /** Chat back to a fresh start: API history, bubbles (desktop + VR) and the
  *  creation-context session log. */
 function resetSceneChat() {
+	sceneSendQueue = [];
 	messages = [];
 	displayMessages = [{ role: 'assistant', content: WELCOME_MSG }];
 	GSContext.resetSession();
@@ -3328,8 +3967,12 @@ function buildSceneData(name) {
 		sceneMode: playbackSceneMode(sceneEnv.dim),
 		sceneModePreference: normalizeSceneModePreference(sceneModePreference),
 		scene2dView: normalizeScene2dView(scene2dView),
+		// Present only on saves from this version. Load uses it to restore the
+		// view for this scene and to skip auto-detect. Older files omit it.
+		sceneModeChosen: sceneModeHold === true,
 		createdAt: new Date().toISOString(),
 		thumbnail: pendingExportThumbnail || '',
+		environment: captureSceneEnvironment(), // null at the app defaults, so a load resets
 		...environmentHdriForScene(), // { environmentHdri } when an HDRI is active (URL ones; files on upload)
 		codeBlocks,
 		...originRotationForScene(), // { originRotation } only when rotated
@@ -3559,12 +4202,19 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 		}
 	}
 	setActiveScene(sc);
-	const hdriApplied = applySceneEnvironmentHdri(data);
+	const hdriApplied = applySceneEnvironment(data);
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
+	// A scene saved with view settings wins over the 3D auto-open. Older
+	// scenes have no sceneModeChosen and keep that auto-switch. Neither path
+	// writes the viewer's saved Environment default.
+	const rememberedView = applyRememberedSceneView(data);
 	await runLoadedSceneCode(sc);
-	settleLoadedScene(sc);
+	renderDomSceneList();
+	if (!rememberedView) settleLoadedScene(sc);
+	else if (sceneEnv.dim === '2.5d') update25dCamera();
+	revealSceneAfterCode();
 	customControls.setPendingSceneValues(null);
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
@@ -3878,7 +4528,8 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	let thumb = '';
 	try { thumb = captureCommunityThumbnail({ initial: true }); } catch (err) { console.warn('Community thumbnail capture failed:', err); }
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
-	const payload = { ...sceneData, allowExport: allowExport !== false };
+	const authorName = communityDisplayName();
+	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };
 	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
 	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
 	return fetch(url, {
@@ -3923,6 +4574,7 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		lastUploadedShare = { sig: shareSignature(sceneData.codeBlocks), share };
 		if (showShare) showShareModal(share);
 		lastUploadedShare.hdriSig = uploadHdriSig;
+		lastUploadedShare.envSig = environmentShareSig();
 		return share;
 	}).catch(err => {
 		updateStatus(`${updateId ? 'Update' : 'Upload'} error: ${err.message}`, 'error');
@@ -3944,16 +4596,21 @@ function existingShareForCurrentScene() {
 	let share = null;
 	if (sc && sc.communityId && executedCodeBlocks.length === 0
 		&& JSON.stringify(sc.codeBlocks) === sc.communitySig
-		&& JSON.stringify(originRotationActive() ? originRotation.rotation : null) === (sc.communityOrigin ?? 'null')) {
+		&& JSON.stringify(originRotationActive() ? originRotation.rotation : null) === (sc.communityOrigin ?? 'null')
+		&& sceneViewMatchesShare(sc.communityView)) {
 		share = sharePayloadFromMeta({ id: sc.communityId, name: sc.name, allowExport: sc.communityAllowExport }, sc);
 	} else if (lastUploadedShare && lastUploadedShare.sig === sig) {
 		share = lastUploadedShare.share;
 	}
-	// The environment HDRI is part of what was shared too.
+	// The environment HDRI and the atmosphere (colour, fog, lights) are part
+	// of what was shared too. A night scene must not reuse a day share link.
 	const hdriSig = hdriShareSig();
+	const envSig = environmentShareSig();
 	const hdriMatches = (s) => (s === lastUploadedShare?.share ? lastUploadedShare.hdriSig : (sc?.communityHdri ?? 'null')) === hdriSig;
-	if (share && !hdriMatches(share)) {
-		share = lastUploadedShare && lastUploadedShare.sig === sig && lastUploadedShare.hdriSig === hdriSig ? lastUploadedShare.share : null;
+	const envMatches = (s) => (s === lastUploadedShare?.share ? (lastUploadedShare.envSig ?? 'null') : (sc?.communityEnv ?? 'null')) === envSig;
+	if (share && (!hdriMatches(share) || !envMatches(share))) {
+		share = lastUploadedShare && lastUploadedShare.sig === sig && lastUploadedShare.hdriSig === hdriSig && (lastUploadedShare.envSig ?? 'null') === envSig
+			? lastUploadedShare.share : null;
 	}
 	return share;
 }
@@ -3995,14 +4652,33 @@ async function setCommunitySceneAllowExport(cs, allowExport) {
 	}
 }
 
+function applyCommunityPage(data, replace) {
+	const batch = Array.isArray(data.scenes) ? data.scenes : [];
+	if (replace) {
+		communityScenesCache = batch.slice();
+		if (dchatCommunityList) dchatCommunityList._gsIds = null;
+		const genres = document.getElementById('dchat-community-genres-list');
+		if (genres) genres._gsIds = null;
+	} else {
+		const seen = new Set(communityScenesCache.map((s) => s && s.id));
+		for (const scene of batch) {
+			if (scene && !seen.has(scene.id)) communityScenesCache.push(scene);
+		}
+	}
+	communityListTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : communityScenesCache.length;
+	renderCommunitySceneList(communityScenesCache);
+}
+
 function refreshCommunityScenes() {
 	if (!dchatCommunityList) return;
 	dchatCommunityList.innerHTML = '<div class="dchat-scene-empty">Loading...</div>';
-	fetch('/api/community-scenes')
+	communityListLoading = null;
+	fetch(`/api/community-scenes?offset=0&limit=${COMMUNITY_PAGE_SIZE}`)
 		.then(res => res.json().then(data => ({ ok: res.ok, data })))
 		.then(({ ok, data }) => {
 			if (!ok || data.error) throw new Error(data.error || 'Failed to list community scenes');
-			renderCommunitySceneList(data.scenes || []);
+			applyCommunityPage(data, true);
+			loadMoreCommunityScenes();
 		})
 		.catch(err => {
 			dchatCommunityList.innerHTML = '';
@@ -4011,6 +4687,29 @@ function refreshCommunityScenes() {
 			empty.textContent = err.message;
 			dchatCommunityList.appendChild(empty);
 		});
+}
+
+function loadMoreCommunityScenes() {
+	if (communityListTotal > 0 && communityScenesCache.length >= communityListTotal) return Promise.resolve(false);
+	if (communityListLoading) return communityListLoading;
+	const offset = communityScenesCache.length;
+	let job;
+	job = fetch(`/api/community-scenes?offset=${offset}&limit=${COMMUNITY_PAGE_SIZE}`)
+		.then(res => res.json().then(data => ({ ok: res.ok, data })))
+		.then(({ ok, data }) => {
+			if (!ok || data.error) return false;
+			const before = communityScenesCache.length;
+			applyCommunityPage(data, false);
+			if (communityScenesCache.length > before && communityScenesCache.length < communityListTotal) {
+				communityListLoading = null;
+				return loadMoreCommunityScenes();
+			}
+			return communityScenesCache.length > before;
+		})
+		.catch(() => false)
+		.finally(() => { if (communityListLoading === job) communityListLoading = null; });
+	communityListLoading = job;
+	return job;
 }
 
 
@@ -4086,8 +4785,12 @@ function appendCommunityDatesEl(parent, item, { versioned = false } = {}) {
 function autosizeCommunityDesc(ta) {
 	ta.style.height = 'auto';
 	const min = 44;
-	const max = 160;
-	ta.style.height = Math.min(max, Math.max(min, ta.scrollHeight)) + 'px';
+	// Inside a community card the description grows the card. The scene list
+	// scrolls; the field itself does not.
+	const inCard = !!ta.closest('.gs-comm-slide, .gs-store-detail');
+	const max = inCard ? ta.scrollHeight : 160;
+	ta.style.height = Math.max(min, Math.min(max, ta.scrollHeight)) + 'px';
+	if (inCard) ta.style.overflow = 'hidden';
 }
 
 /** Save a Community scene's description (PATCH). Same as rename: no owner key required. The key is still sent when this browser has it. */
@@ -4295,129 +4998,117 @@ function communityThumbUrl(cs) {
 	return '';
 }
 
-function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
-	if (!container) return;
-	container.innerHTML = '';
-	if (!scenes.length) {
-		const empty = document.createElement('div');
-		empty.className = 'dchat-scene-empty';
-		empty.textContent = emptyText || 'No community scenes yet. Be the first to upload one!';
-		container.appendChild(empty);
-		return;
+function fillCommunityOwnerActions(actions, cs) {
+	const owned = !!ownerKeyFor(cs.id);
+	const exportsOff = cs.allowExport === false;
+	if (exportsOff) {
+		const badge = document.createElement('span');
+		badge.className = 'dchat-noexport-badge';
+		badge.textContent = 'No exports';
+		badge.title = 'The creator turned off exports: no 3D model download or code copy';
+		actions.appendChild(badge);
 	}
-	for (const cs of scenes) {
-		const item = document.createElement('div');
-		item.className = 'dchat-scene-item dchat-community-scene';
-		item.dataset.sceneId = cs.id || '';
-
-		const thumbWrap = document.createElement('div');
-		thumbWrap.className = 'dchat-community-thumb';
-		thumbWrap.title = 'Load this scene';
-		const thumbSrc = communityThumbUrl(cs);
-		if (thumbSrc) {
-			const img = document.createElement('img');
-			img.alt = '';
-			img.src = thumbSrc;
-			img.loading = 'lazy';
-			img.decoding = 'async';
-			img.addEventListener('load', () => thumbWrap.classList.add('has-image'));
-			img.addEventListener('error', () => { img.remove(); thumbWrap.classList.remove('has-image'); });
-			thumbWrap.appendChild(img);
-		}
-		thumbWrap.addEventListener('click', (e) => {
-			e.stopPropagation();
-			loadCommunityScene(cs).catch(() => {});
-		});
-
-		const body = document.createElement('div');
-		body.className = 'dchat-community-scene-body';
-
-		const nameRow = document.createElement('div');
-		nameRow.className = 'dchat-scene-info dchat-community-scene-name-row';
-
-		const name = document.createElement('div');
-		name.className = 'dchat-scene-name';
-		name.textContent = cs.name;
-		name.title = cs.name + (cs.id ? ` (${cs.id})` : '');
-		nameRow.appendChild(name);
-		appendCommunityDatesEl(nameRow, cs, { versioned: true });
-
-		const descWrap = document.createElement('div');
-		descWrap.className = 'dchat-community-desc-wrap';
-
-		const actions = document.createElement('div');
-		actions.className = 'dchat-scene-actions dchat-community-scene-actions-row';
-
-		const loadKey = communitySceneKeyFrom(cs);
-		if (loadKey && activeScene?.communityKey === loadKey) {
-			item.classList.add('active');
-		}
-
-		const load = document.createElement('button');
-		load.className = 'dchat-btn';
-		load.textContent = 'Load';
-		load.addEventListener('click', () => { loadCommunityScene(cs).catch(() => {}); });
-
-		const share = document.createElement('button');
-		share.className = 'dchat-btn';
-		share.textContent = 'Share';
-		share.addEventListener('click', () => {
-			showShareModal(sharePayloadFromMeta(cs));
-		});
-
-		const rename = document.createElement('button');
-		rename.className = 'dchat-btn';
-		rename.textContent = 'Rename';
-		rename.addEventListener('click', () => showRenameModal(cs));
-
-		actions.append(load, share, rename);
-		// The creator gets an exports toggle.
-		const owned = !!ownerKeyFor(cs.id);
-		const exportsOff = cs.allowExport === false;
-		if (exportsOff) {
-			const badge = document.createElement('span');
-			badge.className = 'dchat-noexport-badge';
-			badge.textContent = 'No exports';
-			badge.title = 'The creator turned off exports: no 3D model download or code copy';
-			nameRow.appendChild(badge);
-		}
-		if (owned) {
-			const updateBtn = document.createElement('button');
-			updateBtn.type = 'button';
-			updateBtn.className = 'dchat-btn dchat-community-update-btn';
-			updateBtn.textContent = 'Update with current scene';
-			updateBtn.title = 'Replace this upload with the scene you have open. The share link stays the same.';
-			updateBtn.addEventListener('click', () => {
-				uploadCurrentSceneToCommunity({
-					updateTarget: {
-						id: cs.id,
-						name: cs.name,
-						version: cs.version || 1,
-						allowExport: cs.allowExport !== false,
-						genre: cs.genre || '',
-						subGenre: cs.subGenre || '',
-					},
-					updateOnly: true,
-				});
+	if (owned) {
+		const updateBtn = document.createElement('button');
+		updateBtn.type = 'button';
+		updateBtn.className = 'dchat-btn dchat-community-update-btn';
+		updateBtn.textContent = 'Update with current scene';
+		updateBtn.title = 'Replace this upload with the scene you have open. The share link stays the same.';
+		updateBtn.addEventListener('click', () => {
+			uploadCurrentSceneToCommunity({
+				updateTarget: {
+					id: cs.id,
+					name: cs.name,
+					version: cs.version || 1,
+					allowExport: cs.allowExport !== false,
+					genre: cs.genre || '',
+					subGenre: cs.subGenre || '',
+				},
+				updateOnly: true,
 			});
-			actions.appendChild(updateBtn);
-			const toggle = document.createElement('button');
-			toggle.className = 'dchat-btn secondary';
-			toggle.dataset.communityExportToggle = cs.id;
-			toggle.textContent = exportsOff ? 'Allow exports' : 'Block exports';
-			toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
-			toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
-			actions.appendChild(toggle);
-		}
-		GSMerge.decorateCommunityRow(actions, cs); // "Merge" pick button
-		bindCommunityDescription(descWrap, cs);
-		const genreWrap = document.createElement('div');
-		genreWrap.className = 'dchat-community-genre-wrap';
-		bindCommunityGenre(genreWrap, cs);
-		body.append(nameRow, descWrap, genreWrap, actions);
-		item.append(thumbWrap, body);
-		container.appendChild(item);
+		});
+		actions.appendChild(updateBtn);
+		const toggle = document.createElement('button');
+		toggle.className = 'dchat-btn secondary';
+		toggle.dataset.communityExportToggle = cs.id;
+		toggle.textContent = exportsOff ? 'Allow exports' : 'Block exports';
+		toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
+		toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
+		actions.appendChild(toggle);
 	}
+	GSMerge.decorateCommunityRow(actions, cs);
+}
+
+function liveCommunityThumb(cs) {
+	if (!cs?.id || activeScene?.communityId !== cs.id) return '';
+	const mode = playbackSceneMode(sceneEnv.dim);
+	if (mode !== '2d' && mode !== '2.5d') return '';
+	const now = Date.now();
+	if (cs._liveThumb && cs._liveThumbAt && now - cs._liveThumbAt < 2000) return cs._liveThumb;
+	let url = '';
+	try { url = captureCommunityThumbnail() || ''; } catch { url = ''; }
+	cs._liveThumb = url;
+	cs._liveThumbAt = now;
+	return url;
+}
+
+// Existing 2D uploads often have no preview. Opening one captures the page
+// that is actually playing and stores it when the scene has none (or only a
+// 3D shot). The uploader's owner key can replace a preview too.
+function scheduleCommunityPreviewBackfill(sceneId) {
+	if (!sceneId) return;
+	const mode = playbackSceneMode(sceneEnv.dim);
+	if (mode !== '2d' && mode !== '2.5d') return;
+	let tries = 0;
+	const run = () => {
+		tries += 1;
+		if (activeScene?.communityId !== sceneId) return;
+		let thumb = '';
+		try { thumb = captureCommunityThumbnail() || ''; } catch { thumb = ''; }
+		if (!thumb) {
+			if (tries < 3) setTimeout(run, 700);
+			return;
+		}
+		fetch(`/api/community/${encodeURIComponent(sceneId)}/thumbnail`, {
+			method: 'PUT',
+			headers: ownerHeaders(sceneId, { 'Content-Type': 'application/json' }),
+			body: JSON.stringify({ thumbnail: thumb }),
+		}).then(async (res) => {
+			const data = await res.json().catch(() => ({}));
+			if (res.ok && data.ok) refreshCommunityScenes();
+		}).catch(() => {});
+	};
+	setTimeout(run, 700);
+}
+
+function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
+	renderCommunityPager(container, scenes, {
+		emptyText,
+		thumbUrl: communityThumbUrl,
+		isActive: (cs) => {
+			const key = communitySceneKeyFrom(cs);
+			return !!(key && activeScene?.communityKey === key);
+		},
+		isOwner: (cs) => !!ownerKeyFor(cs.id),
+		onPlay: (cs) => { loadCommunityScene(cs).catch(() => {}); },
+		onShare: (cs) => showShareModal(sharePayloadFromMeta(cs)),
+		onRename: (cs) => showRenameModal(cs),
+		bindDescription: bindCommunityDescription,
+		bindGenre: bindCommunityGenre,
+		onGenre: async (cs, tagged) => {
+			const ok = await setCommunitySceneGenre(cs, tagged);
+			if (ok) renderCommunitySceneList(communityScenesCache);
+			return ok;
+		},
+		appendDates: (parent, cs) => appendCommunityDatesEl(parent, cs, { versioned: true }),
+		fillActions: fillCommunityOwnerActions,
+		ownerHeaders,
+		liveThumb: liveCommunityThumb,
+		totalCount: container && container.id === 'dchat-community-genres-list'
+			? scenes.length
+			: (communityListTotal || scenes.length),
+		onNearEnd: () => { loadMoreCommunityScenes(); },
+	});
 }
 
 function renderCommunityGenresFilters() {
@@ -4493,8 +5184,6 @@ function renderCommunitySceneList(scenes) {
 	communityScenesCache = scenes;
 	if (scenePanelSubTab === 'community') renderDomSceneList();
 	fillCommunitySceneList(dchatCommunityList, scenes);
-	renderCommunityGenresFilters();
-	renderCommunityGenresList();
 }
 
 // Identity of a Community scene: server id, else the blob url for legacy
@@ -4552,8 +5241,10 @@ function communitySceneFields(data, key) {
 		communityGenre: data.genre || '',
 		communitySubGenre: data.subGenre || '',
 		communityHdri: environmentHdriSignature(data.environmentHdri),
+		communityEnv: sceneEnvironmentSignature(data.environment),
 		communitySig: JSON.stringify(data.codeBlocks),
 		communityOrigin: JSON.stringify(isIdentityOriginRotation(data.originRotation) ? null : normalizeOriginRotation(data.originRotation)),
+		communityView: sceneViewSignature(rememberedSceneView(data)),
 		...(data.editorUrl ? { editorUrl: data.editorUrl } : {}),
 		...(data.viewUrl ? { viewUrl: data.viewUrl } : {})
 	};
@@ -4609,6 +5300,7 @@ function loadCommunityScene(cs) {
 			const resolvedKey = communitySceneKeyFrom({ id: cs.id || data.id, url: cs.url || data.url }) || key;
 			const loaded = await loadSceneData(data, data.name || name, { key: resolvedKey, source: 'community', extra: communitySceneFields(data, resolvedKey) });
 			finishCommunityLoadUi();
+			scheduleCommunityPreviewBackfill(cs.id || data.id);
 			return reportSceneLoaded(loaded);
 		}))
 		.catch(err => {
@@ -4862,7 +5554,7 @@ function setCommunitySection(section) {
 }
 
 function setChatSection(section) {
-	chatSection = section === 'theme' || section === 'prompt' ? section : 'scene';
+	chatSection = section === 'theme' || section === 'prompt' || section === 'mcp' ? section : 'scene';
 	document.querySelectorAll('#dchat-chat-subtabs .dchat-subtab').forEach(btn => {
 		btn.classList.toggle('active', btn.dataset.chatSection === chatSection);
 	});
@@ -4872,6 +5564,8 @@ function setChatSection(section) {
 	if (themeSec) themeSec.classList.toggle('active', chatSection === 'theme');
 	const promptSec = document.getElementById('dchat-chat-section-prompt');
 	if (promptSec) promptSec.classList.toggle('active', chatSection === 'prompt');
+	const mcpSec = document.getElementById('dchat-chat-section-mcp');
+	if (mcpSec) mcpSec.classList.toggle('active', chatSection === 'mcp');
 	renderDomChat();
 }
 
@@ -4995,6 +5689,7 @@ function appendThemeChatBubble(role, content, attachments) {
 	}
 	dchatThemeChatMessages.appendChild(div);
 	dchatThemeChatMessages.scrollTop = dchatThemeChatMessages.scrollHeight;
+	return div;
 }
 
 function applyThemeReply(raw, { alreadyStored = false } = {}) {
@@ -5006,26 +5701,49 @@ function applyThemeReply(raw, { alreadyStored = false } = {}) {
 	if (themes.length > 0) applyTheme(themes[themes.length - 1], { announce: true });
 }
 
-async function sendThemeChat() {
-	if (themeChatLoading || displayOnlyMode) return;
-	const text = (dchatThemeChatInput?.value || '').trim();
-	if (!text && pendingThemeAttachments.length === 0) return;
-	if (dchatThemeChatInput) dchatThemeChatInput.value = '';
-	const themeAtts = pendingThemeAttachments;
-	pendingThemeAttachments = [];
-	renderThemeAttachmentChips();
+function pumpThemeSendQueue() {
+	if (themeChatLoading || displayOnlyMode || themeSendQueue.length === 0) return;
+	const next = themeSendQueue.shift();
+	void sendThemeChat(next);
+}
+
+async function sendThemeChat(queued) {
+	if (displayOnlyMode) return;
+	let text;
+	let themeAtts;
+	let bubbleShown = false;
+	if (queued) {
+		text = queued.text || '';
+		themeAtts = queued.attachments || [];
+		bubbleShown = true;
+	} else {
+		text = (dchatThemeChatInput?.value || '').trim();
+		if (!text && pendingThemeAttachments.length === 0) return;
+		themeAtts = pendingThemeAttachments;
+		pendingThemeAttachments = [];
+		renderThemeAttachmentChips();
+		if (dchatThemeChatInput) dchatThemeChatInput.value = '';
+		// Voice and Enter call this directly while the first theme reply is still in flight.
+		if (themeChatLoading) {
+			appendThemeChatBubble('user', text || '(attached files)', themeAtts);
+			themeSendQueue.push({ text, attachments: themeAtts });
+			return;
+		}
+	}
 	let userContent = text;
 	for (const att of themeAtts) userContent += contextTextForAttachment(att);
 	themeChatMessages.push({ role: 'user', content: userContent || '(attached files)' });
-	appendThemeChatBubble('user', text || '(attached files)', themeAtts);
+	if (!bubbleShown) appendThemeChatBubble('user', text || '(attached files)', themeAtts);
 	themeChatLoading = true;
-	if (dchatThemeChatSend) dchatThemeChatSend.disabled = true;
 	const useAgent = themeAnswersWithAgent();
 	appendThemeChatBubble('system', useAgent
 		? `Waiting for ${agentLink?.connectedName() || 'the external agent'}…`
 		: thinkingStatusText());
 	dchatThemeChatMessages?.lastChild?.classList.add('gs-theme-pending');
 	renderDomChat();
+	let themeRaw = '';
+	let themeBubble = null;
+	let themeTextEl = null;
 	try {
 		if (useAgent) {
 			if (!agentLink?.isPaired()) throw new Error('No external agent is connected. Pair one above, then send again.');
@@ -5043,41 +5761,79 @@ async function sendThemeChat() {
 			return;
 		}
 		agentLink?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
-		let data;
-		if (selectedBackend === 'ollama') {
-			data = await callOllamaDirect(
-				cachedPrompts?.themePrompt || '',
-				themeChatMessages.map(m => ({ role: m.role, content: m.content })),
-				selectedOllamaModel,
-				4096
-			);
-		} else {
-			const response = await fetch('/api/theme-chat', {
+		const themeBlocked = tokenBlockMessage(selectedBackend);
+		if (themeBlocked) throw new Error(themeBlocked);
+		themeAbort = new AbortController();
+		syncThemeSendButton();
+		let appliedThemes = 0;
+		const applyArrivedThemes = (text) => {
+			const themes = closedThemeBlocks(text);
+			while (appliedThemes < themes.length) {
+				const theme = themes[appliedThemes++];
+				if (theme.cssOnly) {
+					applyTheme({
+						name: currentTheme?.name || 'Custom CSS',
+						cssVars: { ...(currentTheme?.cssVars || DEFAULT_THEME.cssVars) },
+						customCSS: theme.customCSS
+					}, { announce: true });
+				} else applyTheme(theme, { announce: true });
+			}
+		};
+		const themeMessages = themeChatMessages.map(m => ({ role: m.role, content: m.content }));
+		const events = selectedBackend === 'ollama'
+			? iterateOllamaChat(cachedPrompts?.themePrompt || '', themeMessages, selectedOllamaModel, 4096, [], themeAbort.signal)
+			: iterateNormalizedSse(await fetch('/api/theme-chat', {
 				method: 'POST',
+				signal: themeAbort.signal,
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					messages: themeChatMessages.map(m => ({ role: m.role, content: m.content })),
-					backend: selectedBackend
-				})
-			});
-			const responseText = await response.text();
-			try { data = JSON.parse(responseText); }
-			catch { throw new Error(`Server returned non-JSON (${response.status}): ${responseText.slice(0, 120)}`); }
-			if (!response.ok) throw new Error(data.error || `API error: ${response.status}`);
+				body: JSON.stringify({ messages: themeMessages, backend: selectedBackend, stream: true })
+			}), themeAbort.signal);
+		for await (const event of events) {
+			if (event.type === 'error') throw new Error(event.message || 'Theme chat failed.');
+			if (event.type !== 'delta' || !event.text) continue;
+			if (!themeBubble) {
+				clearThemePending();
+				themeBubble = appendThemeChatBubble('assistant', '');
+				themeBubble?.classList.add('streaming');
+				themeTextEl = themeBubble?.querySelector('.dchat-msg-text') || null;
+			}
+			themeRaw += event.text;
+			if (themeTextEl) themeTextEl.textContent = themeRaw;
+			applyArrivedThemes(themeRaw);
+			if (dchatThemeChatMessages) dchatThemeChatMessages.scrollTop = dchatThemeChatMessages.scrollHeight;
 		}
-		const rawText = data.content?.[0]?.text || data.content || 'No response';
-		const raw = typeof rawText === 'string' ? rawText : (Array.isArray(rawText) ? rawText.map(p => p.text || '').join('') : String(rawText));
-		themeChatMessages.push({ role: 'assistant', content: raw });
-		applyThemeReply(raw, { alreadyStored: true });
-		agentLink?.mirror('assistant', raw, { channel: 'theme' });
+		const stored = themeRaw || 'No response';
+		const { displayText } = parseThemeJsonBlocks(stored);
+		if (!themeBubble) {
+			clearThemePending();
+			themeBubble = appendThemeChatBubble('assistant', displayText || '(theme applied)');
+		} else {
+			themeBubble.classList.remove('streaming');
+			if (themeTextEl) themeTextEl.textContent = displayText || '(theme applied)';
+		}
+		themeChatMessages.push({ role: 'assistant', content: stored });
+		agentLink?.mirror('assistant', stored, { channel: 'theme' });
 	} catch (err) {
+		if (isAbortError(err) || themeAbort?.signal.aborted) {
+			clearThemePending();
+			if (themeBubble) themeBubble.classList.remove('streaming');
+			if (themeRaw) {
+				if (themeTextEl) themeTextEl.textContent = themeRaw;
+				themeChatMessages.push({ role: 'assistant', content: themeRaw });
+			}
+			updateStatus('Stopped', '');
+			return;
+		}
 		clearThemePending();
 		appendThemeChatBubble('system', `Error: ${err.message}`);
 		updateStatus(`Theme chat error: ${err.message}`, 'error');
 	} finally {
+		themeAbort = null;
 		themeChatLoading = false;
-		if (dchatThemeChatSend) dchatThemeChatSend.disabled = false;
+		syncThemeSendButton();
 		renderDomChat();
+		void refreshTokenBudget();
+		pumpThemeSendQueue();
 	}
 }
 
@@ -5117,38 +5873,83 @@ async function bootSharedScene() {
 
 // The Scenes tab's current-scene card: thumbnail, name and how many blocks
 // it has (its own code + what chat added). There is only ever one scene.
+function importedModelsForList() {
+	try { window.gsModelImport?.reconcile?.(); } catch { /* import not ready */ }
+	const list = (typeof window.gsImportModel?.list === 'function') ? window.gsImportModel.list() : [];
+	return list.filter((h) => h && h.id && h.inScene !== false);
+}
+
+function renderImportedModels(host, models) {
+	const wrap = document.createElement('div');
+	wrap.id = 'dchat-imported-models';
+	const label = document.createElement('div');
+	label.className = 'dchat-section-label';
+	label.textContent = 'Imported models';
+	wrap.appendChild(label);
+	for (const h of models) {
+		const row = document.createElement('div');
+		row.className = 'dchat-imported-row';
+		row.dataset.modelId = h.id;
+		const meta = document.createElement('div');
+		meta.className = 'dchat-imported-meta';
+		const name = document.createElement('div');
+		name.className = 'dchat-scene-name';
+		name.textContent = h.name || 'Model';
+		name.title = name.textContent;
+		const sub = document.createElement('div');
+		sub.className = 'dchat-scene-dates';
+		sub.textContent = h.sessionOnly ? `${h.format || 'model'} · this session only` : (h.format || 'model');
+		meta.append(name, sub);
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'dchat-btn secondary dchat-imported-delete';
+		btn.textContent = 'Delete';
+		btn.setAttribute('aria-label', `Delete ${name.textContent}`);
+		btn.addEventListener('click', () => {
+			if (typeof window.gsModelImport?.confirmDelete === 'function') window.gsModelImport.confirmDelete(h.id);
+		});
+		row.append(meta, btn);
+		wrap.appendChild(row);
+	}
+	host.appendChild(wrap);
+}
+
 function renderDomSceneList() {
 	if (!dchatCurrentScene) return;
 	dchatCurrentScene.innerHTML = '';
 	const sc = activeScene;
 	const total = (sc?.codeBlocks?.length || 0) + executedCodeBlocks.length;
-	if (!sc && total === 0) {
+	const models = importedModelsForList();
+	if (!sc && total === 0 && models.length === 0) {
 		const empty = document.createElement('div');
 		empty.className = 'dchat-scene-empty';
 		empty.textContent = 'Empty scene. Chat to build one, or use Import .vrscene.json or Community. Loading a scene replaces this one.';
 		dchatCurrentScene.appendChild(empty);
 		return;
 	}
-	const item = document.createElement('div');
-	item.className = 'dchat-scene-item active';
+	if (sc || total > 0) {
+		const item = document.createElement('div');
+		item.className = 'dchat-scene-item active';
 
-	const thumb = document.createElement('img');
-	thumb.className = 'dchat-scene-thumb';
-	if (sc?.thumbnail) thumb.src = sc.thumbnail;
+		const thumb = document.createElement('img');
+		thumb.className = 'dchat-scene-thumb';
+		if (sc?.thumbnail) thumb.src = sc.thumbnail;
 
-	const info = document.createElement('div');
-	info.className = 'dchat-scene-info';
-	const name = document.createElement('div');
-	name.className = 'dchat-scene-name';
-	name.textContent = sc?.name || 'Untitled scene';
-	name.title = name.textContent;
-	const meta = document.createElement('div');
-	meta.className = 'dchat-scene-dates';
-	meta.textContent = `Current scene · ${total} block${total === 1 ? '' : 's'}`;
-	info.append(name, meta);
+		const info = document.createElement('div');
+		info.className = 'dchat-scene-info';
+		const name = document.createElement('div');
+		name.className = 'dchat-scene-name';
+		name.textContent = sc?.name || 'Untitled scene';
+		name.title = name.textContent;
+		const meta = document.createElement('div');
+		meta.className = 'dchat-scene-dates';
+		meta.textContent = `Current scene · ${total} block${total === 1 ? '' : 's'}`;
+		info.append(name, meta);
 
-	item.append(thumb, info);
-	dchatCurrentScene.appendChild(item);
+		item.append(thumb, info);
+		dchatCurrentScene.appendChild(item);
+	}
+	if (models.length) renderImportedModels(dchatCurrentScene, models);
 }
 
 
@@ -5385,6 +6186,13 @@ let scene2dView = 'flat';
 // scene is open. A loaded scene may still change the view for itself, but
 // not after this, and never by writing the saved default.
 let sceneModeHold = false;
+// Set when a saved scene restores an explicit choice. Code that touches
+// gs['2d'] / gs['2.5d'] must not retarget the view. A later click clears it,
+// so a new request can still switch the way it does today.
+let sceneViewLocked = false;
+// Set when a saved scene brought its own view. The post-load 3D auto-open
+// stays off for that scene. Cleared when the scene is replaced.
+let sceneViewRemembered = false;
 // Previous versions of the running game, keyed by '2d' | '2.5d' | '3d', so the
 // top-bar toggle can switch back without asking the model again.
 const sceneVersionCache = Object.create(null);
@@ -5520,6 +6328,9 @@ function makeBlockApi(rt, hot) {
 		ui: gsDesktopUi.bind(rt),
 		assets: gsAssets.bind(rt),
 		get chatbots() { return window.GS?.chatbots; },
+		get environment() { return window.GS?.environment; },
+		get tts() { return window.GS?.tts; },
+		get tripo() { return window.GS?.tripo; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
@@ -5711,7 +6522,12 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 		throw err;
 	}
 	run.then(stopCapture, stopCapture);
-	run.then(() => gsRequestFrames(1500), () => gsRequestFrames(500));
+	// Async work (await gsImportModel and the rest) often finishes after the
+	// loop has gone idle. Present when the block's own promise settles, not
+	// only when the attribution wait gives up. This is the same step Re-run
+	// takes after the code, so a mesh built on the flat page is shown then
+	// instead of staying hidden until the button.
+	run.then(() => presentSceneAfterCode(), () => presentSceneAfterCode());
 	// A block that keeps awaiting (big model download) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
 	// Capture stays up until the block's own promise settles, so a late
@@ -6639,105 +7455,307 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 		updateStatus('Connected', 'connected');
 	}
 	renderSceneViewToggle();
+	presentSceneAfterCode();
 }
 
 // ============================================================================
 // Claude API Integration (via proxy server)
 // ============================================================================
-async function sendMessage(userMessage) {
-	if (isLoading) return;
-	if (!userMessage.trim() && pendingAttachments.length === 0) return;
-	try { applyPromptSceneMode(typeof userMessage === 'string' ? userMessage : ''); } catch (err) { console.error('scene mode decision failed:', err); }
 
-	// Fold attachments into this message, then clear the staging area - see
-	// buildUserContent() for how each attachment kind/backend is shaped.
-	const attachments = pendingAttachments;
-	pendingAttachments = [];
-	renderAttachmentChips();
+// Run one closed vr-exec body. The caller only passes a body whose fence has
+// already closed, so a half-written block never reaches executeVrCode.
+async function runStreamedVrBlock(code, index, shownBlocks, replyBubble, turnEpoch) {
+	if (turnEpoch !== sceneEpoch) return { ran: false, fixed: false };
+	const blockKey = sessionBlockKey(executedCodeBlocks.length);
+	try {
+		await executeVrCode(code, blockKey);
+		executedCodeBlocks.push(code);
+		notifyCodeEditorExternalChange();
+		return { ran: true, fixed: false };
+	} catch (execErr) {
+		console.error('vr-exec error:', execErr);
+		displayMessages.push({ role: 'assistant', content: `[Code error: ${execErr.message} — auto-fixing...]` });
+		renderDomChat();
+		const fix = await attemptAutoFix(code, execErr.message, execErr.stack, blockKey);
+		if (turnEpoch !== sceneEpoch) return { ran: false, fixed: false };
+		if (fix.success) {
+			executedCodeBlocks.push(fix.code);
+			shownBlocks[index] = fix.code;
+			if (replyBubble) replyBubble.executedBlocks = shownBlocks.slice();
+			displayMessages.push({ role: 'assistant', content: `[Fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}]` });
+			GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fixed after ${fix.attempts} attempt${fix.attempts > 1 ? 's' : ''}; fixed code:]\n${fix.code}`);
+			notifyCodeEditorExternalChange();
+			return { ran: true, fixed: true };
+		}
+		displayMessages.push({ role: 'assistant', content: `[Auto-fix failed: ${fix.error}]` });
+		GSContext.recordNote(`[Code error: ${execErr.message}. Auto-fix failed: ${fix.error}]`);
+		return { ran: false, fixed: false };
+	}
+}
 
-	const { content: userContent, images: ollamaImages } = buildUserContent(userMessage, attachments, selectedBackend);
+function pumpSceneSendQueue() {
+	if (isLoading || sceneSendQueue.length === 0) return;
+	const next = sceneSendQueue.shift();
+	void sendMessage(next.text, next);
+}
+
+async function sendMessage(userMessage, queued) {
+	const text = typeof userMessage === 'string' ? userMessage : '';
+	let attachments;
+	let bubbleShown = false;
+	if (queued) {
+		attachments = queued.attachments || [];
+		bubbleShown = true;
+	} else {
+		if (!text.trim() && pendingAttachments.length === 0) return;
+		try { applyPromptSceneMode(text); } catch (err) { console.error('scene mode decision failed:', err); }
+		// Fold attachments into this message, then clear the staging area - see
+		// buildUserContent() for how each attachment kind/backend is shaped.
+		attachments = pendingAttachments;
+		pendingAttachments = [];
+		renderAttachmentChips();
+		if (isLoading) {
+			displayMessages.push({
+				role: 'user',
+				content: text,
+				attachments: attachments.slice()
+			});
+			sceneSendQueue.push({ text, attachments });
+			renderDomChat();
+			return;
+		}
+	}
+
+	const { content: userContent, images: ollamaImages } = buildUserContent(text, attachments, selectedBackend);
 	const turnBackend = selectedBackend;
 	const turnModel = getActiveModelDisplayName();
 	// A reply that lands after another scene was loaded belongs to the old
 	// scene's chat: drop it instead of adding it (and its code) to this one.
 	const turnEpoch = sceneEpoch;
-	GSContext.recordUserTurn({ text: userMessage, attachments, backend: turnBackend, model: turnModel });
+	GSContext.recordUserTurn({ text, attachments, backend: turnBackend, model: turnModel });
 
-	// Add user message to both arrays
+	// Add user message to both arrays. A queued send already drew its bubble.
 	messages.push({ role: 'user', content: userContent, ...(ollamaImages ? { images: ollamaImages } : {}) });
-	displayMessages.push({
-		role: 'user',
-		content: userMessage,
-		attachments: attachments.slice()
-	});
+	if (!bubbleShown) {
+		displayMessages.push({
+			role: 'user',
+			content: text,
+			attachments: attachments.slice()
+		});
+	}
 
 	// Set loading state BEFORE rendering so the model-aware thinking indicator
 	// is drawn immediately — otherwise it only appears on the next render (which
 	// previously required a click/interaction to trigger).
 	isLoading = true;
+	sceneAbort = selectedBackend === 'agent' ? null : new AbortController();
+	sceneStreamLive = false;
+	streamCodePreview = null;
 	syncRerunButton();
-	sendButton.disabled = true;
+	syncSceneSendButtons();
 	updateStatus('Sending...', '');
 	renderDomChat();
 
 	let keepLoading = false;
+	let partialRaw = '';
 	try {
 		if (selectedBackend === 'agent') {
-			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(userMessage, userContent, attachments) }]);
-			const text = typeof noted[0]?.content === 'string' ? noted[0].content : userMessage;
-			await agentLink.postUser(text, { turnEpoch, turnBackend, turnModel });
+			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
+			const agentText = typeof noted[0]?.content === 'string' ? noted[0].content : text;
+			await agentLink.postUser(agentText, { turnEpoch, turnBackend, turnModel });
 			keepLoading = true;
 			updateStatus('Waiting for external agent...', '');
 			return;
 		}
+		const blocked = tokenBlockMessage(selectedBackend);
+		if (blocked) throw new Error(blocked);
 
-		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(userMessage, userContent, attachments) }]);
+		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 		if (typeof notedUser[0]?.content === 'string') agentLink?.mirror('user', notedUser[0].content);
 
-		let data;
-		if (selectedBackend === 'ollama') {
-			data = await callOllamaDirect(
-				ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '',
-				withGsSettingsNote(messages.map(m => ({ role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) }))),
-				selectedOllamaModel
-			);
-		} else {
+		const scenePayload = () => withGsSettingsNote(messages.map(m => {
+			if (m.role === 'tool') return { role: 'tool', toolCallId: m.toolCallId, name: m.name, content: m.content, isError: !!m.isError };
+			if (m.toolCalls) return { role: 'assistant', content: m.content, toolCalls: m.toolCalls };
+			return { role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) };
+		}));
+		const mcpTools = () => enabledToolDefs();
+		const signal = sceneAbort.signal;
+		async function* sceneEvents() {
+			if (selectedBackend === 'ollama') {
+				yield* iterateOllamaChat(
+					ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '',
+					scenePayload(),
+					selectedOllamaModel,
+					16384,
+					mcpTools(),
+					signal
+				);
+				return;
+			}
 			const response = await fetch('/api/chat', {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json'
-				},
+				signal,
+				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					// The editor settings note (Environment 2D/3D, Dependencies,
-					// gamepad helper) rides on the newest user message only.
-					messages: withGsSettingsNote(messages.map(m => ({
-						role: m.role,
-						content: m.content
-					}))),
+					messages: scenePayload(),
 					backend: selectedBackend,
-					// Custom Scene chat prompt from Chat → Prompt (omitted = default).
+					tools: mcpTools(),
+					stream: true,
 					...ChatPrompt.requestFields()
 				})
 			});
+			yield* iterateNormalizedSse(response, signal);
+		}
 
-			// Read as text first to avoid opaque JSON parse errors
-			const responseText = await response.text();
-			try {
-				data = JSON.parse(responseText);
-			} catch (parseErr) {
-				throw new Error(`Server returned non-JSON (${response.status}): ${responseText.slice(0, 120)}`);
+		let steps = 0;
+		let finalRaw = '';
+		let finalBubble = null;
+		let finalBlocks = null;
+		let execCount = 0;
+		let fixCount = 0;
+		let rebuildState = null;
+		const armRebuild = () => {
+			if (rebuildState) return rebuildState.ok;
+			const rebuildToken = sceneRebuildArmed;
+			const rebuildCancelled = rebuildToken && rebuildToken !== sceneRebuildToken;
+			sceneRebuildArmed = 0;
+			if (rebuildCancelled) {
+				setSceneViewStatus('');
+				updateStatus('Switched back', 'connected');
+				rebuildState = { ok: false };
+				return false;
 			}
+			if (rebuildToken) {
+				clearUserObjects();
+				executedCodeBlocks = [];
+				if (activeScene) activeScene.codeBlocks = [];
+				sceneEnv.dim = playbackSceneMode(sceneEnv.dim);
+				setSceneViewStatus('');
+			}
+			rebuildState = { ok: true };
+			return true;
+		};
 
-			if (!response.ok) {
-				throw new Error(data.error || `API error: ${response.status}`);
+		while (steps <= MCP_MAX_STEPS) {
+			if (turnEpoch !== sceneEpoch || signal.aborted) break;
+			const shownBlocks = [];
+			const fenceQueue = createVrExecQueue();
+			let bubble = null;
+			let raw = '';
+			let execChain = Promise.resolve();
+			const toolCalls = [];
+			const paint = () => {
+				if (!bubble) return;
+				bubble.content = liveSceneDisplay(bubble.raw);
+				streamCodePreview = openVrExecPreview(bubble.raw);
+				sceneStreamLive = true;
+				renderDomChat();
+				syncCodeEditorFromState({ force: false });
+			};
+			for await (const event of sceneEvents()) {
+				if (turnEpoch !== sceneEpoch) return;
+				if (signal.aborted) break;
+				if (event.type === 'delta' && event.text) {
+					if (!bubble) {
+						bubble = { role: 'assistant', content: '', raw: '', executedBlocks: shownBlocks, streaming: true, execBlockUi: Object.create(null) };
+						displayMessages.push(bubble);
+					}
+					bubble.raw += event.text;
+					raw = bubble.raw;
+					partialRaw = raw;
+					const fresh = fenceQueue.fresh(bubble.raw);
+					paint();
+					for (const code of fresh) {
+						if (!armRebuild()) continue;
+						const index = shownBlocks.length;
+						shownBlocks.push(code);
+						execChain = execChain.then(async () => {
+							if (signal.aborted || turnEpoch !== sceneEpoch) return;
+							const result = await runStreamedVrBlock(code, index, shownBlocks, bubble, turnEpoch);
+							if (result.ran) execCount++;
+							if (result.fixed) fixCount++;
+							paint();
+						});
+					}
+					if (fresh.length) await execChain;
+				} else if (event.type === 'tool_call' && event.name && event.arguments && typeof event.arguments === 'object') {
+					toolCalls.push({ id: event.id || event.name, name: event.name, arguments: event.arguments });
+				} else if (event.type === 'error') {
+					throw new Error(event.message || 'The model stream failed.');
+				}
 			}
+			await execChain;
+			presentSceneAfterCode();
+			streamCodePreview = null;
+			if (bubble) {
+				bubble.streaming = false;
+				bubble.content = liveSceneDisplay(bubble.raw);
+				bubble.executedBlocks = shownBlocks.slice();
+			}
+			sceneStreamLive = false;
+			if (toolCalls.length && steps < MCP_MAX_STEPS) {
+				steps++;
+				messages.push({ role: 'assistant', content: raw, toolCalls });
+				for (const call of toolCalls) {
+					if (signal.aborted || turnEpoch !== sceneEpoch) break;
+					let resultText = '';
+					let isError = false;
+					try {
+						const ran = await callEnabledTool(call.name, call.arguments);
+						resultText = ran.text || '';
+						isError = !!ran.isError;
+					} catch (err) {
+						resultText = err.message || 'The tool call failed.';
+						isError = true;
+					}
+					displayMessages.push({ role: 'assistant', mcpCall: { name: call.name, args: call.arguments, result: resultText, error: isError } });
+					messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: resultText, isError });
+					try { GSContext.recordNote(`MCP ${call.name}: ${String(resultText).slice(0, 200)}`); } catch { /* context log is optional */ }
+					renderDomChat();
+				}
+				if (signal.aborted) break;
+				updateStatus('Using a tool…', '');
+				sceneStreamLive = false;
+				renderDomChat();
+				continue;
+			}
+			finalRaw = raw || (toolCalls.length ? 'Stopped after too many tool calls.' : (bubble ? raw : 'No response'));
+			finalBubble = bubble;
+			finalBlocks = shownBlocks;
+			break;
 		}
 		if (turnEpoch !== sceneEpoch) return;
-		const rawText = data.content[0]?.text || 'No response';
-		await applyModelReply(rawText, { turnEpoch, turnBackend, turnModel });
-		agentLink?.mirror('assistant', rawText);
-
+		if (signal.aborted) {
+			for (const msg of displayMessages) if (msg.streaming) msg.streaming = false;
+			if (partialRaw) messages.push({ role: 'assistant', content: partialRaw });
+			updateStatus('Stopped', '');
+			return;
+		}
+		if (!finalRaw) finalRaw = 'No response';
+		messages.push({ role: 'assistant', content: finalRaw });
+		const displayText = liveSceneDisplay(finalRaw) || finalRaw;
+		if (!finalBubble) displayMessages.push({ role: 'assistant', content: displayText, executedBlocks: finalBlocks || [] });
+		else finalBubble.content = displayText;
+		GSContext.recordAssistantTurn({
+			raw: finalRaw, display: displayText, backend: turnBackend, model: turnModel,
+			codeBlockCount: (finalBlocks || []).length, executedBlocks: finalBlocks || []
+		});
+		if (fixCount) GSContext.reviseLastAssistantBlocks(finalBlocks || []);
+		if (execCount > 0) {
+			const fixNote = fixCount > 0 ? ` (${fixCount} auto-fixed)` : '';
+			updateStatus(`Connected — ran ${execCount} block${execCount > 1 ? 's' : ''}${fixNote}`, 'connected');
+		} else updateStatus('Connected', 'connected');
+		notifyCodeEditorExternalChange();
+		renderSceneViewToggle();
+		agentLink?.mirror('assistant', finalRaw);
 	} catch (error) {
+		if (isAbortError(error) || sceneAbort?.signal.aborted) {
+			if (turnEpoch !== sceneEpoch) return;
+			for (const msg of displayMessages) if (msg.streaming) msg.streaming = false;
+			if (partialRaw && messages[messages.length - 1]?.content !== partialRaw) messages.push({ role: 'assistant', content: partialRaw });
+			updateStatus('Stopped', '');
+			return;
+		}
 		console.error('Chat error:', error);
 		if (turnEpoch !== sceneEpoch) return;
 		updateStatus(`Error: ${error.message}`, 'error');
@@ -6748,8 +7766,13 @@ async function sendMessage(userMessage) {
 	} finally {
 		if (!keepLoading) {
 			isLoading = false;
-			sendButton.disabled = false;
+			sceneAbort = null;
+			sceneStreamLive = false;
+			streamCodePreview = null;
+			syncSceneSendButtons();
 			renderDomChat();
+			void refreshTokenBudget();
+			pumpSceneSendQueue();
 		}
 		syncRerunButton();
 	}
@@ -6906,6 +7929,7 @@ function setUiCollapsed(collapsed) {
 
 	updateUiToggleDOM();
 	updateStatus(collapsed ? 'UI hidden' : '', '');
+	placeRefocusButton();
 }
 
 function toggleUi() {
@@ -7409,7 +8433,8 @@ window.gsControls = {
 	/** The active three.js controls instance (OrbitControls, MapControls, …) or null for Off. */
 	get controls() { return cameraControls.controls; },
 	setMode: (m) => setCameraControlMode(m),
-	reset: () => resetCameraView()
+	reset: () => resetCameraView(),
+	refocus: () => refocusCamera()
 };
 {
 	let userControls; // scene code may assign its own value
@@ -7419,6 +8444,266 @@ window.gsControls = {
 		set(v) { userControls = v; }
 	});
 }
+
+// Objects the user (or scene code) asked Refocus to frame. userData.gsFocus
+// marks the same thing without a call. Cleared when the scene is cleared.
+let cameraFocusObjects = [];
+let refocusAnim = null;
+const _refocusBox = new THREE.Box3();
+const _refocusSize = new THREE.Vector3();
+const _refocusStart = new THREE.Vector3();
+const _refocusEnd = new THREE.Vector3();
+const _refocusLook = new THREE.Vector3();
+const _refocusUp = new THREE.Vector3(0, 1, 0);
+
+function focusObjectMarked(obj) {
+	for (let o = obj; o; o = o.parent) {
+		if (o.userData && o.userData.gsFocus === true) return true;
+		if (cameraFocusObjects.includes(o)) return true;
+	}
+	return false;
+}
+
+function backSideSky(obj) {
+	const mat = obj && obj.material;
+	const mats = Array.isArray(mat) ? mat : [mat];
+	return mats.some((m) => m && m.side === THREE.BackSide);
+}
+
+function describeFocusObject(obj) {
+	if (!obj || !obj.visible) return null;
+	_refocusBox.setFromObject(obj);
+	if (_refocusBox.isEmpty()) return null;
+	_refocusBox.getSize(_refocusSize);
+	if (!Number.isFinite(_refocusSize.x)) return null;
+	const radius = 0.5 * _refocusSize.length();
+	if (radius <= 1e-4) return null;
+	const name = String(obj.name || '');
+	const ud = obj.userData || {};
+	const thin = _refocusSize.y < 0.25 && Math.max(_refocusSize.x, _refocusSize.z) > 12;
+	return {
+		box: { min: [_refocusBox.min.x, _refocusBox.min.y, _refocusBox.min.z], max: [_refocusBox.max.x, _refocusBox.max.y, _refocusBox.max.z] },
+		radius,
+		visible: true,
+		marked: focusObjectMarked(obj),
+		noFocus: ud.gsNoFocus === true,
+		light: !!obj.isLight,
+		helper: !!(obj.isHelper || /Helper$/.test(obj.type || '')),
+		grid: !!(obj.isGridHelper || obj.type === 'GridHelper' || /grid/i.test(name)),
+		sky: ud.gsHdriDome === true || ud.gsSky === true || ((/sky|hdri|dome/i.test(name) || backSideSky(obj)) && radius > 8),
+		ground: ud.gsGround === true || thin || ((/ground|floor/i.test(name)) && _refocusSize.y < 0.3 && Math.max(_refocusSize.x, _refocusSize.z) > 8),
+		system: systemObjectIds.has(obj.uuid) && name !== 'gs-2d-window',
+	};
+}
+
+function collectFocusEntries() {
+	const entries = [];
+	const seen = new Set();
+	const visit = (root) => {
+		if (!root) return;
+		root.traverse((obj) => {
+			if (seen.has(obj.uuid)) return;
+			if (!(obj.isMesh || obj.isSprite || obj.isPoints || obj.isLine || obj.isLineSegments)) return;
+			seen.add(obj.uuid);
+			const entry = describeFocusObject(obj);
+			if (entry) entries.push(entry);
+		});
+	};
+	for (const root of userContentRoots()) visit(root);
+	const panel = scene.getObjectByName('gs-2d-window');
+	if (panel && panel.visible) visit(panel);
+	for (const obj of cameraFocusObjects) visit(obj);
+	return entries;
+}
+
+function computeRefocusPose() {
+	const chosen = selectFocusEntries(collectFocusEntries());
+	const box = unionBoxes(chosen.map((e) => e.box));
+	const targetNow = orbitPivotWorld();
+	let direction = null;
+	if (targetNow) {
+		camera.getWorldPosition(_refocusStart);
+		direction = [_refocusStart.x - targetNow.x, _refocusStart.y - targetNow.y, _refocusStart.z - targetNow.z];
+	} else {
+		camera.getWorldDirection(_refocusLook);
+		direction = [-_refocusLook.x, -_refocusLook.y, -_refocusLook.z];
+	}
+	return fitPose({
+		box,
+		fovDeg: camera.fov || 50,
+		aspect: camera.aspect || 1,
+		direction,
+	});
+}
+
+function syncControlsToCamera(target) {
+	const controls = cameraControls.controls;
+	if (!controls) return;
+	if (controls.target && target) {
+		controls.target.set(target[0], target[1], target[2]);
+		if (controls._sphericalDelta) controls._sphericalDelta.set(0, 0, 0);
+		if (controls._panOffset) controls._panOffset.set(0, 0, 0);
+		if (typeof controls.update === 'function') controls.update();
+	}
+}
+
+function applyRefocusPose(pose) {
+	resetPlayerRig();
+	camera.up.copy(_refocusUp);
+	camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+	_refocusLook.set(pose.target[0], pose.target[1], pose.target[2]);
+	camera.lookAt(_refocusLook);
+	const reach = pose.distance + 20;
+	if (camera.far < reach) {
+		camera.far = reach;
+		camera.updateProjectionMatrix();
+	}
+	syncControlsToCamera(pose.target);
+}
+
+function tickRefocusAnimation(dt) {
+	const anim = refocusAnim;
+	if (!anim) return false;
+	anim.t += Math.max(0, dt);
+	const u = Math.min(1, anim.t / anim.dur);
+	const e = u * u * (3 - 2 * u);
+	_refocusEnd.copy(anim.fromPos).lerp(anim.toPos, e);
+	camera.position.copy(_refocusEnd);
+	camera.up.copy(_refocusUp);
+	_refocusLook.copy(anim.fromTarget).lerp(anim.toTarget, e);
+	camera.lookAt(_refocusLook);
+	syncControlsToCamera([_refocusLook.x, _refocusLook.y, _refocusLook.z]);
+	if (u >= 1) {
+		applyRefocusPose(anim.pose);
+		refocusAnim = null;
+	}
+	return true;
+}
+
+function keyMovesActiveCamera(code) {
+	const mode = cameraControls.mode;
+	if (!mode || mode === 'off' || isCustomCameraMode(mode)) return false;
+	const bindings = gsKeyBindings.getStyleBindings(mode);
+	return Object.values(bindings).some((keys) => Array.isArray(keys) && keys.includes(code));
+}
+
+/** Move the camera so the scene's subject fills the view. 2D flat resets a
+ *  locked page size. 2.5D re-runs its fixed frame. Empty scenes use the
+ *  default view. Stock and custom controls do not fight the move. */
+function refocusCamera() {
+	if (renderer.xr.isPresenting || mobileXRMode) return { ok: false, reason: 'immersive' };
+	gsRequestFrames(1600);
+	if (sceneEnv.dim === '2d' && scene2dView === 'flat') {
+		try { scene2dRuntime?.api?.setResolution(); } catch { /* 2d runtime not ready */ }
+		refocusAnim = null;
+		applyRefocusPose(computeRefocusPose());
+		return { ok: true, mode: '2d' };
+	}
+	if (sceneEnv.dim === '2.5d') {
+		refocusAnim = null;
+		update25dCamera();
+		return { ok: true, mode: '2.5d' };
+	}
+	try { cameraControls.unlock(); } catch { /* not first person */ }
+	const pose = computeRefocusPose();
+	resetPlayerRig();
+	camera.getWorldPosition(_refocusStart);
+	const fromTarget = orbitPivotWorld() || _refocusStart.clone();
+	refocusAnim = {
+		t: 0,
+		dur: 0.7,
+		pose,
+		fromPos: _refocusStart.clone(),
+		toPos: new THREE.Vector3(pose.position[0], pose.position[1], pose.position[2]),
+		fromTarget,
+		toTarget: new THREE.Vector3(pose.target[0], pose.target[1], pose.target[2]),
+	};
+	return { ok: true, mode: '3d', empty: pose.empty };
+}
+
+function setCameraFocus(objs) {
+	const list = objs == null ? [] : (Array.isArray(objs) ? objs : [objs]);
+	cameraFocusObjects = [];
+	for (const item of list) {
+		if (item && item.isObject3D) cameraFocusObjects.push(item);
+		else if (typeof item === 'string') {
+			const found = scene.getObjectByName(item);
+			if (found) cameraFocusObjects.push(found);
+		}
+	}
+	return cameraFocusObjects.length;
+}
+
+function placeRefocusButton() {
+	const btn = refocusBtn;
+	if (!btn) return;
+	btn.classList.add('gs-refocus-float');
+	if (btn.parentNode !== document.body) document.body.appendChild(btn);
+	const margin = 16;
+	const vw = window.innerWidth;
+	const vh = window.innerHeight;
+	btn.style.right = 'auto';
+	btn.style.transform = 'none';
+	const blockers = [];
+	const add = (el) => {
+		if (!el) return;
+		const style = getComputedStyle(el);
+		if (style.display === 'none' || style.visibility === 'hidden') return;
+		const r = el.getBoundingClientRect();
+		if (r.width < 2 || r.height < 2) return;
+		blockers.push(r);
+	};
+	const chat = document.getElementById('desktop-chat');
+	if (chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode) add(chat);
+	add(document.getElementById('ui-toggle'));
+	add(document.getElementById('gs-stick-left'));
+	add(document.getElementById('gs-stick-right'));
+	add(document.getElementById('mobile-xr-walk'));
+	add(document.getElementById('mobile-xr-exit'));
+	const bw = btn.offsetWidth || 96;
+	const bh = btn.offsetHeight || 44;
+	const hits = (x, y) => blockers.some((r) => x < r.right && x + bw > r.left && y < r.bottom && y + bh > r.top);
+	const spots = [
+		[(vw - bw) / 2, vh - bh - margin],
+		[(vw - bw) / 2, vh - bh - margin - 120],
+		[vw - bw - margin, (vh - bh) / 2],
+		[margin, vh - bh - margin],
+		[vw - bw - margin, margin],
+	];
+	let spot = spots[0];
+	for (const candidate of spots) {
+		const x = Math.max(margin, Math.min(vw - bw - margin, candidate[0]));
+		const y = Math.max(margin, Math.min(vh - bh - margin, candidate[1]));
+		if (!hits(x, y)) { spot = [x, y]; break; }
+	}
+	btn.style.left = `${Math.round(spot[0])}px`;
+	btn.style.top = `${Math.round(spot[1])}px`;
+	btn.style.bottom = 'auto';
+}
+window.addEventListener('resize', () => placeRefocusButton());
+placeRefocusButton();
+requestAnimationFrame(() => placeRefocusButton());
+
+function cameraKeyShouldRefocus(e) {
+	if (!e || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return false;
+	if (e.code !== 'KeyF') return false;
+	if (isTextEntry(e.target) || isTextEntry(document.activeElement)) return false;
+	if (keyMovesActiveCamera(e.code)) return false;
+	return true;
+}
+
+document.addEventListener('keydown', (e) => {
+	if (!cameraKeyShouldRefocus(e)) return;
+	e.preventDefault();
+	refocusCamera();
+});
+
+const GSCamera = {
+	setFocus(objs) { return setCameraFocus(objs); },
+	clearFocus() { cameraFocusObjects = []; },
+	refocus() { return refocusCamera(); },
+	get focus() { return cameraFocusObjects.slice(); },
+};
 
 // One button per registered custom mode, after the built-in ones (full row
 // each so long labels like "Custom 3rd Person Controls" fit).
@@ -8033,9 +9318,26 @@ function originRotationForScene() {
 	return originRotationActive() ? { originRotation: originRotation.rotation } : {};
 }
 
+/** The view settings as they are now, for share-reuse checks. */
+function currentSceneViewSignature() {
+	return sceneViewSignature({
+		mode: playbackSceneMode(sceneEnv.dim),
+		preference: normalizeSceneModePreference(sceneModePreference),
+		view: normalizeScene2dView(scene2dView),
+		chosen: sceneModeHold === true,
+	});
+}
+
+// An older share has no stored view. Reuse it until the person picks a mode
+// for this scene. A saved view must still match.
+function sceneViewMatchesShare(storedSig) {
+	if (storedSig == null) return sceneModeHold !== true;
+	return storedSig === currentSceneViewSignature();
+}
+
 /** Signature for "has this scene changed since it was shared?" */
 function shareSignature(codeBlocks) {
-	return JSON.stringify([codeBlocks, originRotationActive() ? originRotation.rotation : null, renderFarBase !== RENDER_FAR ? renderFarBase : null]);
+	return JSON.stringify([codeBlocks, originRotationActive() ? originRotation.rotation : null, renderFarBase !== RENDER_FAR ? renderFarBase : null, currentSceneViewSignature()]);
 }
 
 window.gsOrigin = {
@@ -8053,7 +9355,7 @@ window.gsOrigin = {
 };
 
 // ============================================================================
-// Environment (2D / 3D) + Dependencies (THREE.js / ammo.js / p5.js)
+// Environment (2D / 3D) + Dependencies (THREE.js / ammo.js / p5.js / TTS / Tripo AI)
 // ============================================================================
 // The dependency loader itself lives in index.html (it has to run before this
 // module so any dependency that is switched on is already downloading). This section adds:
@@ -8063,13 +9365,16 @@ window.gsOrigin = {
 //   - buildGsSettingsNote(): the short "editor settings" note that is sent
 //     with each chat request so the AI knows the chosen environment and the
 //     libraries it may use (see sendMessage / attemptAutoFix).
-// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three')`,
+// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'tripo')`,
 // so saved/shared scenes still work if a viewer has a library switched off.
 const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
 
 const SCENE_ENV_STORAGE_KEY = 'gs.sceneEnvironment';
-const SCENE_ENV_DEFAULT = { dim: '3d', lib2d: 'p5', lib3d: 'three' };
+// v2: older builds stored In 3D in gs.scene2dView, including from auto-settle
+// and from entering VR. Ignore that key so a fresh load is Flat page.
+const SCENE_2D_VIEW_KEY = 'gs.scene2dView.v2';
+const SCENE_ENV_DEFAULT = { dim: '2d', lib2d: 'p5', lib3d: 'three' };
 const SCENE_ENV_LIBS = { '2d': ['p5', 'canvas'], '3d': ['three', 'webgl'] };
 let sceneEnv = { ...SCENE_ENV_DEFAULT };
 try {
@@ -8086,9 +9391,10 @@ function currentSceneLib() {
 }
 
 const SCENE_ENV_NOTES = {
-	p5: 'The AI writes p5.js sketches (instance mode) and shows them on a panel in the scene, so they also work in a headset. p5.js loads when the sketch is created.',
-	canvas: 'The AI draws with the plain HTML canvas 2D API on a panel in the scene, with no extra library.',
-	three: 'The AI builds 3D scenes with THREE.js. This is the default.',
+	p5: 'The AI writes p5.js sketches (instance mode) on the flat page. p5.js loads when the sketch is created.',
+	'p5-window': 'The AI writes p5.js sketches (instance mode) and shows them on a panel in the scene, so they also work in a headset. p5.js loads when the sketch is created.',
+	canvas: 'The AI draws with the plain HTML canvas 2D API on the flat page, with no extra library.',
+	three: 'The AI builds 3D scenes with THREE.js.',
 	webgl: 'The AI writes raw WebGL (its own shaders and buffers) on a canvas shown in the scene, instead of THREE.js meshes.'
 };
 
@@ -8123,7 +9429,8 @@ function renderSceneEnvUi() {
 	const note = document.getElementById('dchat-dim-note');
 	if (note) {
 		const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
-		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[lib] || ''}`;
+		const noteKey = lib === 'p5' && scene2dView === 'window' ? 'p5-window' : lib;
+		const how = sceneModePreference === 'auto' ? `Auto · playing ${playing}` : `${playing}. ${SCENE_ENV_NOTES[noteKey] || ''}`;
 		note.textContent = sceneModePreference === 'auto'
 			? `${how}. A prompt that says 2D or 3D wins; otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D, and a VR world or walkthrough is 3D.`
 			: how;
@@ -8154,13 +9461,24 @@ function renderDependenciesUi() {
 	list.innerHTML = GS_DEPS.list.map((d) => {
 		const enabled = GS_DEPS.isEnabled(d.id);
 		const state = GS_DEPS.status(d.id) || 'idle';
-		const src = d.loadedFrom || d.src;
-		const shownSrc = /^https?:/.test(src) ? src : new URL(src, location.href).pathname;
+		const src = d.loadedFrom || d.src || '';
+		let shownSrc = src;
+		if (/^https?:/.test(src)) shownSrc = src;
+		else if (src.startsWith('.') || src.startsWith('/')) {
+			try { shownSrc = new URL(src, location.href).pathname; } catch { shownSrc = src; }
+		}
+		const toggleTitle = d.builtIn
+			? 'Always loaded'
+			: d.kind === 'api'
+				? 'Tell the AI this API is on'
+				: d.lazy
+					? 'Use this when a scene needs it. The file loads on first use.'
+					: 'Load on startup and tell the AI it can use this';
 		return `<div class="dchat-dep" data-dep="${escapeDepText(d.id)}">
 			<div class="dchat-dep-head">
 				<span class="dchat-dep-name">${escapeDepText(d.name)}</span>
 				<span class="dchat-dep-version">${escapeDepText(d.version)}</span>
-				<label class="dchat-dep-toggle" title="${d.builtIn ? 'Always loaded' : 'Load on startup and tell the AI it can use this'}">
+				<label class="dchat-dep-toggle" title="${escapeDepText(toggleTitle)}">
 					<input type="checkbox" data-dep-toggle="${escapeDepText(d.id)}" ${enabled ? 'checked' : ''} ${d.builtIn ? 'disabled' : ''} />
 					${d.builtIn ? 'Built in' : 'On'}
 				</label>
@@ -8191,7 +9509,8 @@ if (GS_DEPS) GS_DEPS.onChange(renderDependenciesUi);
 try {
 	const savedPref = localStorage.getItem('gs.sceneModePreference');
 	if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') sceneModePreference = savedPref;
-	const savedView = localStorage.getItem('gs.scene2dView');
+	localStorage.removeItem('gs.scene2dView');
+	const savedView = localStorage.getItem(SCENE_2D_VIEW_KEY);
 	if (savedView === 'flat' || savedView === 'window') scene2dView = savedView;
 } catch { /* storage blocked */ }
 if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
@@ -8582,7 +9901,46 @@ function applyScene2dPresentation() {
 	}
 	renderSceneEnvUi();
 	renderSceneViewToggle();
+	try { syncFlatPageP5(); } catch { /* p5 page not ready */ }
 	gsRequestFrames(800);
+}
+
+// What Re-run does once the code has finished, and what the first run has to
+// do too. reveal sizes the canvas that is already showing. settle is the part
+// Re-run had and the first run skipped: a mesh, a p5 plane or a 2.5D piece
+// built while the page is still the flat 2D default stays invisible until
+// the view leaves that page. A pure gs['2d'] drawing has no mesh, so settle
+// leaves the flat page alone. An explicit Environment choice (sceneModeHold)
+// and a saved scene's own view are left as they are.
+function presentSceneAfterCode() {
+	revealSceneAfterCode();
+	if (!sceneModeHold && !sceneViewRemembered) settleLoadedScene(activeScene);
+	if (sceneEnv.dim === '2.5d') {
+		try { update25dCamera(); } catch { /* 2.5D camera not ready */ }
+	}
+	revealSceneAfterCode();
+}
+
+// What the Environment 2D / 2.5D / 3D and Flat page buttons do, run after
+// scene code instead of waiting for a second click. The flat page, the in-3D
+// panel and the WebGL buffer are sized only once the mode is actually
+// showing; a click used to be the only thing that did this after code ran.
+// `again` repeats it on the next frame so a canvas that was still display:none
+// (zero size) is measured after layout. The repeat does not schedule another.
+function revealSceneAfterCode({ again = true } = {}) {
+	try { applyScene2dPresentation(); } catch (err) { console.error('scene presentation failed:', err); }
+	if (!webglCoveredByFlatPage()) {
+		const canvas = renderer.domElement;
+		if (canvas && canvas.classList.contains('gs-webgl-parked')) _webglParked = true;
+		if (_webglParked) parkWebglCanvas(false);
+		if (canvas && (canvas.width < 2 || canvas.height < 2)) applyRendererSize();
+		if (sceneEnv.dim === '2.5d') {
+			try { update25dCamera(); } catch { /* 2.5D camera not ready */ }
+		}
+	}
+	gsRequestFrames(2000);
+	if (!again) return;
+	requestAnimationFrame(() => revealSceneAfterCode({ again: false }));
 }
 
 function renderSceneViewToggle() {
@@ -8651,10 +10009,9 @@ async function rerunCurrentScene() {
 		for (let i = 0; i < sessionCodes.length; i++) {
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
-		applyScene2dPresentation();
-		if (!sceneModeHold) settleLoadedScene(activeScene);
-		if (sceneEnv.dim === '2.5d') update25dCamera();
+		presentSceneAfterCode();
 		notifyCodeEditorExternalChange();
+		renderDomSceneList();
 		const btn = document.getElementById('gs-rerun-btn');
 		if (btn) btn.dataset.runs = String(Number(btn.dataset.runs || 0) + 1);
 		updateStatus('Scene re-run', 'connected');
@@ -8737,6 +10094,7 @@ if (statusChat && typeof MutationObserver === 'function') {
 
 function setSceneModePreference(next, { persist = true } = {}) {
 	sceneModeHold = true;
+	sceneViewLocked = false;
 	sceneModePreference = normalizeSceneModePreference(next);
 	if (sceneModePreference === '2d' || sceneModePreference === '2.5d' || sceneModePreference === '3d') sceneEnv.dim = sceneModePreference;
 	if (persist) {
@@ -8745,11 +10103,16 @@ function setSceneModePreference(next, { persist = true } = {}) {
 	applyScene2dPresentation();
 }
 
-function setScene2dView(next, { persist = true, user = false, auto = false } = {}) {
-	if (user || !auto) sceneModeHold = true;
+function setScene2dView(next, { user = false, auto = false } = {}) {
+	if (user || !auto) {
+		sceneModeHold = true;
+		sceneViewLocked = false;
+	}
 	scene2dView = normalizeScene2dView(next);
-	if (persist) {
-		try { localStorage.setItem('gs.scene2dView', scene2dView); } catch { /* storage blocked */ }
+	// Only the Flat page / In 3D buttons write the preference. Settle, scene
+	// load, and entering VR change the view for this session only.
+	if (user) {
+		try { localStorage.setItem(SCENE_2D_VIEW_KEY, scene2dView); } catch { /* storage blocked */ }
 	}
 	applyScene2dPresentation();
 }
@@ -8763,7 +10126,7 @@ function restoreSavedPlayback() {
 	try {
 		const savedPref = localStorage.getItem('gs.sceneModePreference');
 		if (savedPref === 'auto' || savedPref === '2d' || savedPref === '2.5d' || savedPref === '3d') pref = savedPref;
-		const savedView = localStorage.getItem('gs.scene2dView');
+		const savedView = localStorage.getItem(SCENE_2D_VIEW_KEY);
 		if (savedView === 'flat' || savedView === 'window') view = savedView;
 	} catch { /* storage blocked */ }
 	sceneModePreference = pref;
@@ -8799,7 +10162,7 @@ function applyTemporaryMode(mode, view) {
 // written to the saved default. gs['2.5d'] keeps 2.5D. A call to
 // setPreference / setView, or a manual toggle, sets sceneModeHold and is kept.
 function presentLoadedScene() {
-	if (sceneModeHold) return;
+	if (sceneModeHold || sceneViewRemembered) return;
 	if (scene25dLive) {
 		applyTemporaryMode('2.5d');
 		return;
@@ -8812,7 +10175,7 @@ function presentLoadedScene() {
 		renderSceneViewToggle();
 		return;
 	}
-	if (scene2dView !== 'window') setScene2dView('window', { persist: false, auto: true });
+	if (scene2dView !== 'window') setScene2dView('window', { auto: true });
 }
 
 function settleLoadedScene(record) {
@@ -8820,7 +10183,24 @@ function settleLoadedScene(record) {
 	requestAnimationFrame(() => presentLoadedScene(record));
 }
 
+function applyRememberedSceneView(data) {
+	const view = rememberedSceneView(data);
+	if (!view) return false;
+	sceneModePreference = view.preference;
+	sceneEnv.dim = view.mode;
+	scene2dView = view.view;
+	sceneModeHold = view.chosen;
+	sceneViewLocked = view.chosen;
+	sceneViewRemembered = true;
+	applyScene2dPresentation();
+	renderSceneViewToggle();
+	return true;
+}
+
 function applyLoadedSceneMode(data) {
+	if (applyRememberedSceneView(data)) return;
+	// A record from before scenes stored a chosen flag. Missing mode plays
+	// as 3D. This does not write the viewer's saved Environment default.
 	const mode = playbackSceneMode(data && data.sceneMode);
 	sceneEnv.dim = mode;
 	if (data && (data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '2.5d' || data.sceneModePreference === '3d')) {
@@ -8829,10 +10209,9 @@ function applyLoadedSceneMode(data) {
 		sceneModePreference = mode;
 	}
 	if (data && (data.scene2dView === 'flat' || data.scene2dView === 'window')) scene2dView = data.scene2dView;
-	try {
-		localStorage.setItem('gs.sceneModePreference', sceneModePreference);
-		localStorage.setItem('gs.scene2dView', scene2dView);
-	} catch { /* storage blocked */ }
+	sceneModeHold = false;
+	sceneViewLocked = false;
+	sceneViewRemembered = false;
 	applyScene2dPresentation();
 }
 
@@ -8851,6 +10230,7 @@ function ensureScene25dFromCode() {
 	if (!gs25dApi) return;
 	if (_rerunHoldMode) return;
 	if (sceneEnv.dim === '2.5d' || sceneEnv.dim === '2d') return;
+	if (sceneViewLocked) return;
 	sceneEnv.dim = '2.5d';
 	applyScene2dPresentation();
 	renderSceneViewToggle();
@@ -8862,7 +10242,15 @@ function ensureScene2dFromCode() {
 	if (_rerunHoldMode) return;
 	// Already showing this canvas (flat, in the 3D panel, or on the 2.5D
 	// board). An onUpdate that reads gs['2d'] must not snap the view back.
-	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') return;
+	// If the page is supposed to be flat but the canvas is still display:none,
+	// the mode was set without the presentation pass. Show it.
+	if (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d') {
+		const root = document.getElementById('gs-2d-root');
+		const wantFlat = sceneEnv.dim === '2d' && scene2dView === 'flat';
+		if (wantFlat && root && !root.classList.contains('gs-2d-flat')) applyScene2dPresentation();
+		return;
+	}
+	if (sceneViewLocked) return;
 	sceneEnv.dim = '2d';
 	scene2dView = 'flat';
 	applyScene2dPresentation();
@@ -8924,6 +10312,7 @@ async function replaySceneBlocks(sceneBlocks, sessionBlocks) {
 		await executeVrCode(executedCodeBlocks[i], sessionBlockKey(i));
 	}
 	try { syncCodeEditorFromState({ force: true }); } catch { /* editor not ready */ }
+	renderDomSceneList();
 }
 
 async function restoreSceneVersion(mode) {
@@ -8949,8 +10338,8 @@ function rebuildPrompt(target) {
 }
 
 async function chooseScenePresentation(id) {
-	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat'); return; }
-	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window'); return; }
+	if (id === '2d' && sceneEnv.dim === '2d') { setScene2dView('flat', { user: true }); return; }
+	if (id === '3d' && sceneEnv.dim === '2d') { setScene2dView('window', { user: true }); return; }
 	// A live 2D canvas stays that game. 2.5D is the same picture on a board,
 	// not a newly generated scene, so the cells and the state do not change.
 	if (scene2dLive && (sceneEnv.dim === '2d' || sceneEnv.dim === '2.5d')) {
@@ -9028,10 +10417,38 @@ window.gsSceneMode = {
 	preference: () => sceneModePreference,
 	playing: () => sceneEnv.dim,
 	view: () => scene2dView,
+	chosen: () => sceneModeHold === true,
+	remembered: () => sceneViewRemembered === true,
 	setPreference: (v) => setSceneModePreference(v),
 	setView: (v) => setScene2dView(v),
 	setStatus: (text) => setSceneViewStatus(text),
 	applyRecord: (data) => applyLoadedSceneMode(data),
+	capture() {
+		const data = buildSceneData(activeScene?.name || 'Captured');
+		return {
+			name: data.name,
+			sceneMode: data.sceneMode,
+			sceneModePreference: data.sceneModePreference,
+			scene2dView: data.scene2dView,
+			sceneModeChosen: data.sceneModeChosen,
+			codeBlocks: data.codeBlocks,
+		};
+	},
+	async load(data) {
+		const result = await loadSceneData(data, (data && data.name) || 'Loaded');
+		return {
+			name: result?.sc?.name || '',
+			playing: sceneEnv.dim,
+			preference: sceneModePreference,
+			view: scene2dView,
+			chosen: sceneModeHold === true,
+			remembered: sceneViewRemembered === true,
+		};
+	},
+	release() {
+		setActiveScene(null);
+		return { playing: sceneEnv.dim, preference: sceneModePreference, view: scene2dView, chosen: sceneModeHold === true };
+	},
 	choose: (id) => chooseScenePresentation(id),
 	// Lets a test (or a later switch) restore a version without the model.
 	preloadVersion(mode, blocks) {
@@ -9126,27 +10543,69 @@ function gsCreateCanvasSurface(opts = {}) {
 	return surface;
 }
 
-// p5.js sketch (instance mode) shown on a canvas surface. p5 normally drives
-// itself with window.requestAnimationFrame, which stops during an immersive
-// XR session, so the app's render loop calls p.redraw() instead.
+// p5 sketches created while the flat page is showing. They are not scene
+// meshes, so settling a first run does not treat them as 3D and leave the page.
+const flatPageP5 = new Set();
+const P5_OFFSCREEN_HOST = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;';
+
+function placeP5Surface(surface) {
+	if (!surface || !surface.host) return;
+	const flat = webglCoveredByFlatPage();
+	if (flat) {
+		const root = document.getElementById('gs-2d-root');
+		surface.host.classList.add('gs-p5-flat');
+		surface.host.style.cssText = '';
+		if (root && surface.host.parentElement !== root) root.appendChild(surface.host);
+		if (surface.mesh.parent) surface.mesh.parent.remove(surface.mesh);
+		driveFlatP5(surface);
+		return;
+	}
+	surface.host.classList.remove('gs-p5-flat');
+	surface.host.style.cssText = P5_OFFSCREEN_HOST;
+	if (surface.host.parentElement !== document.body) document.body.appendChild(surface.host);
+	const parent = getWorldContentParent();
+	if (surface.mesh.parent !== parent) parent.add(surface.mesh);
+	surface.mesh.visible = true;
+}
+
+function driveFlatP5(surface) {
+	if (!surface || surface._flatRaf || !surface.looping) return;
+	const step = (t) => {
+		surface._flatRaf = 0;
+		if (!flatPageP5.has(surface) || !surface.looping || !webglCoveredByFlatPage()) return;
+		try { surface._tick(t); } catch { /* the tick already logs sketch errors */ }
+		surface._flatRaf = requestAnimationFrame(step);
+	};
+	surface._flatRaf = requestAnimationFrame(step);
+}
+
+function syncFlatPageP5() {
+	for (const surface of flatPageP5) placeP5Surface(surface);
+}
+
+// p5.js sketch (instance mode). On the flat page the canvas fills that page
+// and draws on its own frame, because the WebGL loop is parked. In 3D, or
+// In 3D for a 2D scene, it is a panel. p5's own requestAnimationFrame stops
+// during an immersive XR session, so the app's render loop calls p.redraw().
 async function gsCreateP5Surface(sketch, opts = {}) {
 	if (typeof sketch !== 'function') throw new Error('gsCreateP5Surface(sketch): sketch must be a function (p) => { p.setup = ...; p.draw = ... }');
 	if (typeof window.gsRequire !== 'function') throw new Error('gsRequire is unavailable (dependency loader missing from index.html)');
 	const P5 = await window.gsRequire('p5');
+	const flat = webglCoveredByFlatPage();
 	const host = document.createElement('div');
 	host.className = 'gs-p5-host';
-	host.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;';
+	host.style.cssText = P5_OFFSCREEN_HOST;
 	document.body.appendChild(host);
 	const placeholder = document.createElement('canvas');
 	placeholder.width = opts.width || 800;
 	placeholder.height = opts.height || 600;
-	const surface = gsCreateCanvasSurface({ ...opts, canvas: placeholder, context: null, name: opts.name || 'gs-p5-surface' });
+	const surface = gsCreateCanvasSurface({ ...opts, canvas: placeholder, context: null, addToScene: !flat, name: opts.name || 'gs-p5-surface' });
 	surface.host = host;
 	surface.looping = true;
 	let lastTime = 0;
 	const wrapped = (p) => {
 		const nativeNoLoop = p.noLoop.bind(p);
-		p.loop = () => { surface.looping = true; };
+		p.loop = () => { surface.looping = true; driveFlatP5(surface); };
 		p.noLoop = () => { surface.looping = false; };
 		sketch(p);
 		nativeNoLoop(); // p5 draws once after setup, then the app drives frames
@@ -9166,6 +10625,14 @@ async function gsCreateP5Surface(sketch, opts = {}) {
 	};
 	const i = window._vrAnimations.indexOf(baseTick);
 	if (i >= 0) window._vrAnimations[i] = surface._tick;
+	const baseDispose = surface.dispose.bind(surface);
+	surface.dispose = () => {
+		if (surface._flatRaf) cancelAnimationFrame(surface._flatRaf);
+		flatPageP5.delete(surface);
+		baseDispose();
+	};
+	flatPageP5.add(surface);
+	placeP5Surface(surface);
 	return surface;
 }
 
@@ -9418,32 +10885,47 @@ window.gsSessionCode = {
 function buildGsSettingsNote() {
 	const lines = ['[GS editor settings: chosen by the user in the editor. Follow them unless this message asks for something else. Do not mention this note.]'];
 	const playing = sceneEnv.dim === '2d' ? '2D' : sceneEnv.dim === '2.5d' ? '2.5D' : '3D';
-	lines.push(`Scene mode: ${playing}${sceneModePreference === 'auto' ? ' (Auto)' : ''}. An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D. Missing mode means 3D.`);
+	const lib = currentSceneLib();
+	const flatP5 = sceneEnv.dim === '2d' && lib === 'p5' && scene2dView !== 'window';
+	lines.push(sceneModePreference === 'auto'
+		? `Scene mode: ${playing} (Auto). An explicit 2D, 2.5D or 3D wins. Otherwise a platformer, puzzle, card game, tic tac toe or UI tool is 2D; isometric or a side-scroller with 3D graphics is 2.5D; a VR world or walkthrough is 3D.`
+		: `Scene mode: ${playing}. Stay on ${playing} unless the user explicitly asks for a different mode.`);
 	if (sceneEnv.dim === '2.5d') {
 		lines.push('This scene is 2.5D. Build it only with gs[\'2.5d\']: setSize(w, h), then layer for scenery at different distances, and raisedBox, raisedButton, raisedPanel, raisedText and token for everything else. Do not pass a tiny depth and do not move the camera. Thickness, oblique walls, light, shadows and taps come from the helper, which insets each piece by the shear so a wall never covers a neighbor\'s face or label. Tile cells edge to edge. On resize call setSize again so the whole sheared play area fits, including portrait.');
 	}
-	if (sceneEnv.dim === '2d') {
+	if (flatP5) {
+		lines.push('Environment: 2D, flat page, p5.js. This is the default. Write one p5.js sketch in instance mode on the full page: `window.mySketch = await gsCreateP5Surface((p) => { p.setup = () => { p.createCanvas(p.windowWidth, p.windowHeight); }; p.windowResized = () => p.resizeCanvas(p.windowWidth, p.windowHeight); p.draw = () => { p.background(20); /* ... */ }; });`. Call every p5 function on `p` (never global mode). Do not use gs[\'2d\'], THREE, scene.add, or a second canvas unless the user asks for 3D. The sketch fills the page. Pointer input reaches it (p.mouseX, p.mouseY, p.mouseIsPressed, p.mousePressed, p.mouseDragged). Keyboard input does not; use gsGamepad or window listeners.');
+	} else if (sceneEnv.dim === '2d') {
 		lines.push('This scene is 2D. Draw with gs[\'2d\']: canvas, ctx, width, height (CSS pixels of the page, not a fixed 1280x720), onResize(fn), setResolution(w, h) to letterbox a locked size, onUpdate(fn) gets dt in seconds, state, and input (isDown(code), justPressed(code), pointer {x, y, down} in CSS pixels, pointers, gamepad). Recompute layout from width/height on resize, including portrait phones. The page is a flat full-screen canvas; do not require WebXR or a THREE camera. Example: const g = gs[\'2d\']; g.ctx.fillStyle = "#39c"; g.ctx.fillRect(0, 0, g.width, g.height); g.onResize(() => { /* reflow */ }); g.onUpdate((dt) => { if (g.input.isDown("ArrowRight")) g.state.x = (g.state.x || 0) + 200 * dt; });');
 		lines.push(scene2dView === 'window'
 			? 'The same 2D canvas is also shown on a plane in the 3D world. Keep using gs[\'2d\']; do not create a second canvas.'
 			: 'The 2D scene is the full page. Do not build a THREE scene unless the user asks for 3D.');
 	}
-	const lib = currentSceneLib();
 	if (lib === 'three') {
-		lines.push('Environment: 3D, THREE.js (default). Build with THREE as usual.');
+		lines.push('Environment: 3D, THREE.js. Build with THREE as usual.');
 	} else if (lib === 'webgl') {
 		lines.push("Environment: 3D, raw WebGL. Write plain WebGL (your own shaders, buffers and gl.draw* calls) instead of THREE meshes and materials. Get a context with `const surf = gsCreateCanvasSurface({ context: 'webgl2', width: 1024, height: 768 }); const gl = surf.gl;` (it shows the canvas on a panel in the scene and re-uploads it every frame) and draw in a window._vrAnimations callback.");
-	} else if (lib === 'p5') {
-		lines.push('Environment: 2D, p5.js. Write a p5.js sketch in instance mode and show it with `window.mySketch = await gsCreateP5Surface((p) => { p.setup = () => { p.createCanvas(800, 600); }; p.draw = () => { p.background(20); /* ... */ }; });`. Call every p5 function on `p` (never global mode). The app drives p.draw every frame, also in a headset. Pointer input reaches the sketch on desktop, phone and in a headset (VR controller ray + trigger), so p.mouseX, p.mouseY, p.mouseIsPressed, p.mousePressed and p.mouseDragged work; keyboard input does not, use gsGamepad or window listeners for that.');
+	} else if (lib === 'p5' && !flatP5) {
+		lines.push('Environment: 2D, p5.js, shown in 3D. Write a p5.js sketch in instance mode and show it with `window.mySketch = await gsCreateP5Surface((p) => { p.setup = () => { p.createCanvas(800, 600); }; p.draw = () => { p.background(20); /* ... */ }; });`. Call every p5 function on `p` (never global mode). The app drives p.draw every frame, also in a headset. Pointer input reaches the sketch on desktop, phone and in a headset (VR controller ray + trigger), so p.mouseX, p.mouseY, p.mouseIsPressed, p.mousePressed and p.mouseDragged work; keyboard input does not, use gsGamepad or window listeners for that.');
 	} else if (lib === 'canvas') {
-		lines.push('Environment: 2D, blank HTML canvas (no library). Draw with the Canvas 2D API: `const surf = gsCreateCanvasSurface({ width: 1024, height: 768 }); const ctx = surf.ctx;` and animate in a window._vrAnimations callback.');
+		lines.push('Environment: 2D, blank HTML canvas (no library). Draw with gs[\'2d\'] on the flat page, as above.');
 	}
-	if (lib !== 'three') {
+	if (lib !== 'three' && !flatP5) {
 		lines.push('Canvas surface options: width, height (pixels), widthMeters (panel width, default 1.6), position [x, y, z] (default [0, 1.4, -2]). The returned object has { canvas, ctx, gl, mesh, texture, dispose() }; keep it on window to reuse it in later blocks.');
 	}
 	if (GS_DEPS) {
 		const deps = GS_DEPS.list.map((d) => `${d.name} ${d.builtIn ? '(always loaded)' : GS_DEPS.isEnabled(d.id) ? '(on)' : '(off)'}`);
-		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three')\`.`);
+		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'tripo')\`.`);
+		if (GS_DEPS.isEnabled('tts')) {
+			lines.push('TTS dependency is on: `await GS.tts.speak(text, { voice, rate })` uses the in-browser meSpeak voice (it works with no speechSynthesis). `GS.tts.stop()` cuts it off. Voice input pauses while it speaks.');
+		} else {
+			lines.push('TTS dependency is off: `GS.tts.speak` still works and uses speechSynthesis when the browser has it, otherwise meSpeak. Turn TTS on to force the in-browser voice.');
+		}
+		if (GS_DEPS.isEnabled('tripo')) {
+			lines.push('Tripo AI is on: `const model = await GS.tripo.textTo3D(prompt, { onProgress, rig, animation })` and `await GS.tripo.imageTo3D(url)` return a loaded THREE.Group (`userData.glbUrl`). `GS.tripo.rig(model)` adds a skeleton (rig-check, then auto-rig). `GS.tripo.animate(rigged, \'walk\')` retargets a preset. `rig: true` and `animation: \'walk\'` do that from textTo3D. `group.animations` are AnimationClips: `const mixer = new THREE.AnimationMixer(group); mixer.clipAction(group.animations[0]).play();` and `mixer.update(dt)` in gs.onUpdate. Add it with scene.add. Do not call Tripo yourself or put an API key in the scene. Repeated prompts are cached. About 4 new models, rigs, or animations every 10 minutes.');
+		} else {
+			lines.push('Tripo AI is off in Dependencies: do not call GS.tripo. Unique meshes use core.assets.generate3D only when the 3D asset generator toggle is on; otherwise build primitives.');
+		}
 		if (GS_DEPS.isEnabled('ammo')) {
 			lines.push("Physics: when the scene needs gravity, collisions, rigid bodies, ragdolls, vehicles or other physics, use ammo.js: `const Ammo = await gsRequire('ammo');` (already initialised and cached; never call Ammo() yourself). Create one btDiscreteDynamicsWorld (btDefaultCollisionConfiguration, btCollisionDispatcher, btDbvtBroadphase, btSequentialImpulseConstraintSolver), store it on window (e.g. window.physicsWorld) so later blocks reuse it, step it with world.stepSimulation(dt, 10) in a window._vrAnimations callback, and copy each body's motion-state transform onto its THREE mesh every frame. Free temporary Ammo objects with Ammo.destroy(). Units are metres; the floor is y = 0.");
 		} else {
@@ -9825,6 +11307,10 @@ refreshGamepadList();
 // Event Handlers
 // ============================================================================
 sendButton.addEventListener('click', () => {
+	if (sceneStoppable()) {
+		sceneAbort.abort();
+		return;
+	}
 	const message = chatInput.value.trim();
 	if (message) {
 		sendMessage(message);
@@ -9847,26 +11333,29 @@ chatInput.addEventListener('keydown', (e) => {
 const uiToggleBtn = document.getElementById('ui-toggle');
 if (uiToggleBtn) uiToggleBtn.addEventListener('click', toggleUi);
 
-// Speech-to-text: detect capture support and wire the DOM mic toggle.
+// Speech-to-text: Web Speech API. The mic buttons stay disabled where the
+// browser has no SpeechRecognition.
 initSpeech();
-const micButton = document.getElementById('mic-button');
-if (micButton) {
-	micButton.addEventListener('click', toggleMicAlwaysOn);
-	if (!speechSupported) {
-		// Only happens with no MediaRecorder/getUserMedia (very old browsers) or a
-		// non-secure context that hides mediaDevices entirely.
-		micButton.disabled = true;
-		micButton.title = 'Microphone capture not available (needs a secure context)';
-	} else {
-		micButton.title = 'Toggle always-on voice input (in-browser Whisper)';
-	}
-}
-// Enter VR: ask for the mic up front for people who use it (see onEnterVrClickForMic).
 if (xrEntryButton) xrEntryButton.addEventListener('click', onEnterVrClickForMic, true);
+const micButton = document.getElementById('mic-button');
+if (micButton) micButton.addEventListener('click', toggleMicAlwaysOn);
 updateMicButtonDOM();
 window.__gsMic = {
 	cleanTranscript,
-	state: () => ({ micMode, micListening, sttModelReady, sttPct, worker: !!sttWorker && !sttWorkerBroken, noise: vadNoise, threshold: vadThreshold(), ...micStats, status: micStatusEl ? micStatusEl.textContent : '' })
+	state: () => ({
+		engine: voiceEngine,
+		micMode,
+		micListening,
+		lang: voiceLang(),
+		interim: voiceInterim,
+		sttModelReady,
+		sttPct,
+		worker: !!sttWorker && !sttWorkerBroken,
+		noise: vadNoise,
+		threshold: typeof vadThreshold === 'function' ? vadThreshold() : 0,
+		...micStats,
+		status: micStatusEl ? micStatusEl.textContent : '',
+	}),
 };
 
 // ============================================================================
@@ -9874,37 +11363,8 @@ window.__gsMic = {
 // for (GET /api/backends). Selecting an option is sent along with every
 // /api/chat and /api/fix-code request as `backend`.
 // ============================================================================
-async function refreshOllamaModelList() {
-	if (!desktopOllamaModelSelect) return;
-	desktopOllamaModelSelect.innerHTML = '<option>Checking for local Ollama...</option>';
-	desktopOllamaModelSelect.disabled = true;
-	try {
-		const names = await listOllamaModels();
-		desktopOllamaModelSelect.innerHTML = '';
-		if (names.length === 0) {
-			desktopOllamaModelSelect.innerHTML = '<option>No local models found (try "ollama pull llama3.2")</option>';
-			selectedOllamaModel = null;
-			return;
-		}
-		for (const name of names) {
-			const opt = document.createElement('option');
-			opt.value = name;
-			opt.textContent = name;
-			desktopOllamaModelSelect.appendChild(opt);
-		}
-		desktopOllamaModelSelect.disabled = false;
-		selectedOllamaModel = names.includes('llama3.2:latest') ? 'llama3.2:latest' : names[0];
-		desktopOllamaModelSelect.value = selectedOllamaModel;
-	} catch (err) {
-		console.error('Failed to reach local Ollama:', err);
-		desktopOllamaModelSelect.innerHTML = '<option>Could not reach Ollama - see chat for details</option>';
-		selectedOllamaModel = null;
-	}
-}
-
-function updateOllamaRowVisibility() {
-	if (!desktopOllamaModelRow) return;
-	desktopOllamaModelRow.style.display = selectedBackend === 'ollama' ? 'flex' : 'none';
+function isOllamaMenuEntry(id, info) {
+	return id === 'ollama' || info?.provider === 'ollama';
 }
 
 async function initModelSelect() {
@@ -9929,43 +11389,151 @@ async function initModelSelect() {
 		backendLabels = {};
 		backendProviders = {};
 		for (const [id, info] of Object.entries(backends)) {
+			if (isOllamaMenuEntry(id, info)) continue;
 			backendLabels[id] = info.label || id;
 			if (info.provider) backendProviders[id] = info.provider;
-			const usable = info.available && (!info.local || IS_LOCAL_PAGE);
+			const usable = info.available && !info.local;
 			const opt = document.createElement('option');
 			opt.value = id;
-			opt.textContent = usable
-				? info.label
-				: !info.available
-					? `${info.label} — no API key set`
-					: `${info.label} — only when run via python run.py`;
+			opt.dataset.gsLabel = info.label || id;
+			opt.textContent = usable ? info.label : `${info.label} — no API key set`;
 			opt.disabled = !usable;
 			desktopModelSelect.appendChild(opt);
 		}
 
-		const firstUsable = Object.entries(backends).find(([, info]) => info.available && (!info.local || IS_LOCAL_PAGE))?.[0];
-		const defaultUsable = backends[defaultBackend]?.available && (!backends[defaultBackend]?.local || IS_LOCAL_PAGE);
-		selectedBackend = defaultUsable ? defaultBackend : (firstUsable || defaultBackend);
-		desktopModelSelect.value = selectedBackend;
-		updateOllamaRowVisibility();
+		const usableId = (id) => {
+			const info = backends[id];
+			return !!(info && !isOllamaMenuEntry(id, info) && info.available && !info.local);
+		};
+		const firstUsable = Object.keys(backends).find((id) => usableId(id));
+		const wanted = isOllamaMenuEntry(defaultBackend, backends[defaultBackend]) ? '' : defaultBackend;
+		selectedBackend = usableId(wanted) ? wanted : (firstUsable || wanted);
+		if (desktopModelSelect.value !== selectedBackend) desktopModelSelect.value = selectedBackend;
+		if (!desktopModelSelect.value && firstUsable) {
+			selectedBackend = firstUsable;
+			desktopModelSelect.value = firstUsable;
+		}
 		agentLink?.syncBackend(selectedBackend);
 		syncThemeAgentNote();
-		if (selectedBackend === 'ollama') refreshOllamaModelList();
+		void refreshTokenBudget();
 	} catch (err) {
 		console.error('Failed to load /api/backends:', err);
 	}
 }
 
+let tokenBudget = null;
+
+function formatTokenCount(n) {
+	const v = Number(n);
+	if (!Number.isFinite(v)) return '';
+	if (v >= 1_000_000) {
+		const m = v / 1_000_000;
+		return `${m >= 10 ? Math.round(m) : Math.round(m * 10) / 10}M`.replace(/\.0M$/, 'M');
+	}
+	if (v >= 1000) {
+		const k = v / 1000;
+		return `${k >= 10 ? Math.round(k) : Math.round(k * 10) / 10}k`.replace(/\.0k$/, 'k');
+	}
+	return String(Math.round(v));
+}
+
+function tokenStatusText(row) {
+	if (!row) return '';
+	if (row.outOfCredits) return 'out of credits';
+	if (row.remaining == null) return '';
+	if (row.remaining <= 0) return '0 left';
+	return `${formatTokenCount(row.remaining)} left`;
+}
+
+function tokenBlockMessage(backendId) {
+	const fig = tokenBudget?.models?.[backendId];
+	if (!fig) return '';
+	if (fig.outOfCredits) return `${fig.label} is out of credits, so this model can't reply until that account has funds again.`;
+	if (fig.remaining === 0) return `${fig.label} has used the community token budget.`;
+	return '';
+}
+
+function paintTokenBudget() {
+	const pill = document.getElementById('gs-token-pill');
+	const list = document.getElementById('gs-token-list');
+	if (pill) {
+		const total = tokenBudget?.total;
+		const providers = Object.values(tokenBudget?.providers || {});
+		const allOut = providers.length > 0 && providers.every((row) => row.outOfCredits || row.remaining === 0);
+		if (total == null) pill.textContent = 'Tokens…';
+		else if (allOut && total === 0) pill.textContent = 'Out of credits';
+		else pill.textContent = `${formatTokenCount(total)} left`;
+		pill.dataset.state = allOut ? 'empty' : '';
+		pill.title = 'Community tokens left. Open for each provider.';
+	}
+	if (list) {
+		list.innerHTML = '';
+		for (const row of Object.values(tokenBudget?.providers || {})) {
+			const li = document.createElement('li');
+			const name = document.createElement('span');
+			name.textContent = row.label;
+			const rest = document.createElement('span');
+			const status = tokenStatusText(row) || 'not set';
+			rest.textContent = status;
+			if (row.outOfCredits || row.remaining === 0) rest.className = 'out';
+			li.append(name, rest);
+			list.appendChild(li);
+		}
+	}
+	for (const sel of [desktopModelSelect, document.getElementById('gs-chatbots-model')]) {
+		if (!sel) continue;
+		for (const opt of sel.options) {
+			const base = opt.dataset.gsLabel;
+			if (!base || opt.disabled) continue;
+			const fig = tokenBudget?.models?.[opt.value];
+			const status = tokenStatusText(fig);
+			opt.textContent = status ? `${base} · ${status}` : base;
+		}
+	}
+}
+
+async function refreshTokenBudget() {
+	try {
+		const res = await fetch('/api/token-budget', { cache: 'no-store' });
+		if (!res.ok) return;
+		tokenBudget = await res.json();
+		paintTokenBudget();
+	} catch { /* budget display is optional */ }
+}
+
+window.gsRefreshTokenBudget = refreshTokenBudget;
+window.gsTokenBlockMessage = tokenBlockMessage;
+
+function initTokenPill() {
+	const pill = document.getElementById('gs-token-pill');
+	const pop = document.getElementById('gs-token-pop');
+	if (!pill || !pop) return;
+	pill.addEventListener('click', (event) => {
+		event.stopPropagation();
+		const open = pop.hidden;
+		pop.hidden = !open;
+		pill.setAttribute('aria-expanded', open ? 'true' : 'false');
+	});
+	document.addEventListener('click', (event) => {
+		if (pop.hidden) return;
+		if (event.target instanceof Node && document.getElementById('gs-token-wrap')?.contains(event.target)) return;
+		pop.hidden = true;
+		pill.setAttribute('aria-expanded', 'false');
+	});
+	document.addEventListener('keydown', (event) => {
+		if (event.key !== 'Escape' || pop.hidden) return;
+		pop.hidden = true;
+		pill.setAttribute('aria-expanded', 'false');
+	});
+}
+initTokenPill();
+
 desktopModelSelect?.addEventListener('change', () => {
-	selectedBackend = desktopModelSelect.value;
-	updateOllamaRowVisibility();
+	const next = desktopModelSelect.value;
+	if (isOllamaMenuEntry(next, { provider: backendProviders[next] })) return;
+	selectedBackend = next;
 	agentLink?.syncBackend(selectedBackend);
 	syncThemeAgentNote();
-	if (selectedBackend === 'ollama') refreshOllamaModelList();
-});
-
-desktopOllamaModelSelect?.addEventListener('change', () => {
-	selectedOllamaModel = desktopOllamaModelSelect.value;
 });
 
 let agentSceneRevision = 0;
@@ -10017,6 +11585,7 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		codeBlocks: fitted.codeBlocks,
 		sceneMode: playbackSceneMode(sceneEnv.dim),
 		scene2dView: normalizeScene2dView(scene2dView),
+		environment: window.GS?.environment?.get?.() || null,
 		...(theme ? { theme } : {}),
 		modelGen: { ...readModelGenSettings(), providers: window.gsModelGenCatalog || [] },
 		chatTail
@@ -10038,6 +11607,7 @@ agentLink = createAgentLink({
 			isLoading = false;
 			if (sendButton) sendButton.disabled = false;
 			renderDomChat();
+			pumpSceneSendQueue();
 		}
 	},
 	onParticipantMessage: (text, name) => {
@@ -10059,6 +11629,7 @@ agentLink = createAgentLink({
 		messages.push({ role: 'assistant', content: errMsg });
 		displayMessages.push({ role: 'assistant', content: errMsg });
 		renderDomChat();
+		pumpSceneSendQueue();
 	},
 	onThemeAssistant: (text) => {
 		applyThemeReply(text);
@@ -10208,7 +11779,15 @@ function sendDesktopChatInput() {
 	}
 }
 
-desktopSendButton.addEventListener('click', sendDesktopChatInput);
+function onDesktopSendClick() {
+	if (sceneStoppable()) {
+		sceneAbort.abort();
+		return;
+	}
+	sendDesktopChatInput();
+}
+
+desktopSendButton.addEventListener('click', onDesktopSendClick);
 initChatTextarea(desktopChatInput, sendDesktopChatInput);
 
 desktopAttachButton?.addEventListener('click', () => desktopAttachInput.click());
@@ -10282,15 +11861,7 @@ themeAttachInput?.addEventListener('change', (e) => {
 });
 initChatFileDrop();
 
-if (desktopMicButton) {
-	desktopMicButton.addEventListener('click', toggleMicAlwaysOn);
-	if (!speechSupported) {
-		desktopMicButton.disabled = true;
-		desktopMicButton.title = 'Microphone capture not available (needs a secure context)';
-	} else {
-		desktopMicButton.title = 'Toggle always-on voice input (in-browser Whisper)';
-	}
-}
+if (desktopMicButton) desktopMicButton.addEventListener('click', toggleMicAlwaysOn);
 
 if (desktopChatMinimizeBtn) {
 	// Minimize hides the same chrome the old Hide UI button did. A Show UI
@@ -10529,6 +12100,7 @@ function scheduleFitDesktopChat() {
 	_fitChatRaf = requestAnimationFrame(() => {
 		_fitChatRaf = 0;
 		fitDesktopChatToViewport();
+		placeRefocusButton();
 	});
 }
 
@@ -10850,6 +12422,7 @@ const DRAG_TOUCH_SLOP = 6;      // px a finger may wobble before a press becomes
 		desktopChat.classList.remove('dragging');
 		try { if (desktopChatHeader.hasPointerCapture(d.pointerId)) desktopChatHeader.releasePointerCapture(d.pointerId); } catch { /* ignore */ }
 		if (d.moved) fitDesktopChatToViewport();
+		placeRefocusButton();
 	}
 
 	desktopChatHeader.addEventListener('pointerdown', (e) => {
@@ -11148,7 +12721,13 @@ if (dchatThemeRemember) {
 if (dchatThemeRememberCommunity) {
 	dchatThemeRememberCommunity.addEventListener('change', () => setRememberTheme(dchatThemeRememberCommunity.checked));
 }
-if (dchatThemeChatSend) dchatThemeChatSend.addEventListener('click', sendThemeChat);
+if (dchatThemeChatSend) dchatThemeChatSend.addEventListener('click', () => {
+	if (themeStoppable()) {
+		themeAbort.abort();
+		return;
+	}
+	sendThemeChat();
+});
 if (dchatThemeChatInput) initChatTextarea(dchatThemeChatInput, () => sendThemeChat());
 
 
@@ -11190,9 +12769,16 @@ function clearHdriEnvironment() {
 	hdriFormat = null;
 	hdriLocalFile = null;
 	hdriSceneDesc = null;
+	hdriPresetId = null;
+	hdriIntensity = 1;
+	hdriRotationDeg = 0;
 	try { localStorage.removeItem(HDRI_URL_STORAGE_KEY); } catch { /* ignore */ }
+	applyHdriIntensityRotation();
+	syncHdriLookControls();
+	syncHdriPresetButtons();
 	applyEnvironmentMode();
 	setHdriStatus('Cleared', '');
+	gsRequestFrames(1500);
 }
 
 async function loadHdriTextureFromUrl(url, format = hdriFormatFromName(url)) {
@@ -11209,14 +12795,31 @@ async function loadHdriTextureFromUrl(url, format = hdriFormatFromName(url)) {
  *   remembered as the user's default; see applySceneEnvironmentHdri)
  * Resolves true when this HDRI is now active.
  */
-async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file = null, format = null, fromScene = null } = {}) {
+/**
+ * The draw loop stops when nothing is moving, and a blank flat page parks
+ * WebGL entirely. Environment changes update Three.js immediately, but the
+ * canvas stays on the last frame until something else (a chat reply) calls
+ * gsRequestFrames. Wake a draw here. A sky chosen on an empty flat page
+ * also opens the 3D view, or the HDRI stays behind the parked canvas.
+ */
+function presentEnvironmentChange({ revealSky = false } = {}) {
+	if (revealSky && webglCoveredByFlatPage() && !sceneHasCode() && !(scene2dRuntime && scene2dRuntime.api && scene2dRuntime.api.hasContent)) {
+		setSceneModePreference('3d', { persist: false });
+	}
+	gsRequestFrames(2500);
+}
+
+async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file = null, format = null, fromScene = null, show = true } = {}) {
 	if (!url) return false;
+	// Unpark before the download so PMREM samples a full-size renderer and
+	// the solid colour is already on screen while the file arrives.
+	if (show) presentEnvironmentChange({ revealSky: true });
 	const seq = ++hdriApplySeq;
 	const fmt = format || (file ? hdriFormatFromName(file.name) : hdriFormatFromName(url));
 	setHdriStatus('Loading…', 'pending');
 	try {
 		const tex = await loadHdriTextureFromUrl(url, fmt);
-		if (seq !== hdriApplySeq) { tex.dispose(); return false; } // a newer HDRI (or Clear) won
+		if (seq !== hdriApplySeq) { tex.dispose(); return 'superseded'; } // a newer HDRI (or Clear) won
 		tex.mapping = THREE.EquirectangularReflectionMapping;
 		const isHdr = fmt === 'hdr' || fmt === 'exr';
 		tex.colorSpace = isHdr ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
@@ -11236,6 +12839,10 @@ async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file =
 		hdriLocalFile = objectUrl ? file : null;
 		hdriCurrentUrl = objectUrl ? null : url;
 		hdriSceneDesc = fromScene || null;
+		hdriPresetId = objectUrl ? null : presetIdFromUrl(url);
+		applyHdriIntensityRotation();
+		syncHdriLookControls();
+		syncHdriPresetButtons();
 		if (persist && !fromScene && /^https?:\/\//i.test(url)) {
 			hdriPersistUrl = url;
 			try { localStorage.setItem(HDRI_URL_STORAGE_KEY, url); } catch { /* ignore */ }
@@ -11247,9 +12854,10 @@ async function applyHdriFromUrl(url, { persist = false, objectUrl = null, file =
 		setHdriStatus(fromScene ? 'Loaded from the scene (kept with it when shared)'
 			: hdriLocalFile ? 'Loaded (local file — uploaded with Community scenes)'
 			: hdriPersistUrl ? 'Loaded (URL kept for reload)' : 'Loaded', 'ok');
+		presentEnvironmentChange({ revealSky: !!show });
 		return true;
 	} catch (err) {
-		if (seq !== hdriApplySeq) return false;
+		if (seq !== hdriApplySeq) return 'superseded';
 		console.error('HDRI load failed:', err);
 		setHdriStatus('Error: ' + (err && err.message ? err.message : err), 'error');
 		return false;
@@ -11325,7 +12933,7 @@ function restoreUserHdri() {
 	try { saved = localStorage.getItem(HDRI_URL_STORAGE_KEY); } catch { /* ignore */ }
 	if (saved && /^https?:\/\//i.test(saved)) {
 		if (dchatHdriUrl) dchatHdriUrl.value = saved;
-		return applyHdriFromUrl(saved, { persist: true });
+		return applyHdriFromUrl(saved, { persist: true, show: false });
 	}
 	hdriApplySeq += 1;
 	disposeHdriTextures({ revokeBlob: true });
@@ -11333,7 +12941,11 @@ function restoreUserHdri() {
 	hdriCurrentUrl = null;
 	hdriFormat = null;
 	hdriLocalFile = null;
+	hdriPresetId = null;
+	applyHdriIntensityRotation();
+	syncHdriLookControls();
 	applyEnvironmentMode();
+	syncHdriPresetButtons();
 	setHdriStatus('', '');
 	return Promise.resolve(true);
 }
@@ -11357,11 +12969,15 @@ function applySceneEnvironmentHdri(data) {
 	if (hdriEquirect && hdriCurrentUrl === url) {
 		// Already showing it; just follow the scene's background choice.
 		hdriSceneDesc = hdriSceneDesc || desc;
+		hdriPresetId = presetIdFromUrl(url);
+		applyHdriIntensityRotation();
+		syncHdriPresetButtons();
 		applyEnvironmentMode();
 		return Promise.resolve('');
 	}
 	if (dchatHdriUrl && desc.kind === 'url') dchatHdriUrl.value = url;
-	return applyHdriFromUrl(url, { format: desc.format, fromScene: desc }).then((ok) => {
+	return applyHdriFromUrl(url, { format: desc.format, fromScene: desc, show: false }).then((ok) => {
+		// 'superseded' means a newer setHDRI or Clear won; don't undo that load.
 		if (ok) return '';
 		if (dchatHdriBg) dchatHdriBg.checked = prevBackground;
 		hdriUseAsBackground = prevBackground;
@@ -11370,6 +12986,264 @@ function applySceneEnvironmentHdri(data) {
 		return ' (its HDRI could not be loaded, so the default environment is used)';
 	});
 }
+
+function environmentShareSig() {
+	return sceneEnvironmentSignature(captureSceneEnvironment());
+}
+
+function defaultBgHex() {
+	return hslToHex(DEFAULT_BG_HSL.h, DEFAULT_BG_HSL.s, DEFAULT_BG_HSL.l);
+}
+
+/** Colour, fog, lights and exposure back to the app defaults. HDRI is left
+ *  alone — scene loads and Clear own that. */
+function resetSceneLookDefaults() {
+	vrBgHue = DEFAULT_BG_HSL.h;
+	vrBgSat = DEFAULT_BG_HSL.s;
+	vrBgLight = DEFAULT_BG_HSL.l;
+	scene.fog = null;
+	ambientLight.intensity = DEFAULT_AMBIENT;
+	directionalLight.intensity = DEFAULT_SUN;
+	directionalLight.color.set(0xffffff);
+	ambientLight.color.set(0xffffff);
+	applyExposure(DEFAULT_EXPOSURE);
+	applyEnvironmentMode();
+	renderDomEnv();
+	gsRequestFrames(1500);
+}
+
+function applyExposure(value) {
+	const v = Math.min(8, Math.max(0, Number(value)));
+	const next = Number.isFinite(v) ? v : DEFAULT_EXPOSURE;
+	if (next !== DEFAULT_EXPOSURE && renderer.toneMapping === THREE.NoToneMapping) {
+		renderer.toneMapping = THREE.ACESFilmicToneMapping;
+		exposureOwnsToneMapping = true;
+	} else if (next === DEFAULT_EXPOSURE && exposureOwnsToneMapping) {
+		renderer.toneMapping = THREE.NoToneMapping;
+		exposureOwnsToneMapping = false;
+	}
+	renderer.toneMappingExposure = next;
+}
+
+function setBackgroundHex(hex) {
+	const c = new THREE.Color(hex);
+	const hsl = { h: 0, s: 0, l: 0 };
+	c.getHSL(hsl);
+	vrBgHue = hsl.h * 360;
+	vrBgSat = hsl.s;
+	vrBgLight = hsl.l;
+	applyEnvironmentMode();
+	renderDomEnv();
+	gsRequestFrames(1500);
+}
+
+function readFogRecord() {
+	if (!scene.fog) return null;
+	const color = '#' + scene.fog.color.getHexString();
+	if (scene.fog.isFogExp2) return { type: 'exp2', color, density: scene.fog.density };
+	return { type: 'linear', color, near: scene.fog.near, far: scene.fog.far };
+}
+
+function applyFogRecord(fog) {
+	if (!fog) { scene.fog = null; return; }
+	const color = new THREE.Color(fog.color);
+	if (fog.type === 'exp2') scene.fog = new THREE.FogExp2(color, fog.density);
+	else scene.fog = new THREE.Fog(color, fog.near, fog.far);
+}
+
+function applyLightsFromEnv(env) {
+	ambientLight.intensity = env && env.ambient != null ? env.ambient : DEFAULT_AMBIENT;
+	directionalLight.intensity = env && env.sun != null ? env.sun : DEFAULT_SUN;
+	applyExposure(env && env.exposure != null ? env.exposure : DEFAULT_EXPOSURE);
+}
+
+function applyHdriIntensityRotation() {
+	const intensity = Number.isFinite(hdriIntensity) ? hdriIntensity : 1;
+	const rad = ((Number(hdriRotationDeg) || 0) * Math.PI) / 180;
+	scene.environmentIntensity = intensity;
+	scene.backgroundIntensity = intensity;
+	if (scene.environmentRotation) scene.environmentRotation.y = rad;
+	if (scene.backgroundRotation) scene.backgroundRotation.y = rad;
+}
+
+function syncHdriLookControls() {
+	if (dchatHdriIntensity) dchatHdriIntensity.value = String(hdriIntensity);
+	if (dchatHdriRotation) dchatHdriRotation.value = String(hdriRotationDeg);
+}
+
+function syncHdriPresetButtons() {
+	if (!dchatHdriPresets) return;
+	for (const btn of dchatHdriPresets.querySelectorAll('[data-hdri-preset]')) {
+		const on = btn.dataset.hdriPreset === hdriPresetId;
+		btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+		btn.classList.toggle('accent', on);
+	}
+}
+
+/** What buildSceneData stores. Null when colour, fog, lights, exposure and
+ *  the HDRI look are still the app defaults (the HDRI URL is separate). */
+function captureSceneEnvironment() {
+	const raw = {};
+	const hex = hslToHex(vrBgHue, vrBgSat, vrBgLight);
+	if (hex !== defaultBgHex()) raw.color = hex;
+	if (hdriPresetId) raw.preset = hdriPresetId;
+	if (hdriEquirect && Math.abs(hdriIntensity - 1) > 1e-3) raw.intensity = hdriIntensity;
+	if (hdriEquirect && Math.abs(hdriRotationDeg) > 1e-3) raw.rotation = hdriRotationDeg;
+	const fog = readFogRecord();
+	if (fog) raw.fog = fog;
+	if (Math.abs(ambientLight.intensity - DEFAULT_AMBIENT) > 1e-3) raw.ambient = ambientLight.intensity;
+	if (Math.abs(directionalLight.intensity - DEFAULT_SUN) > 1e-3) raw.sun = directionalLight.intensity;
+	if (Math.abs(renderer.toneMappingExposure - DEFAULT_EXPOSURE) > 1e-3) raw.exposure = renderer.toneMappingExposure;
+	return normalizeSceneEnvironment(raw);
+}
+
+/**
+ * A loaded scene brings its atmosphere. Colour, fog, lights and exposure
+ * reset to the app defaults when the scene doesn't set them, so a night
+ * scene doesn't leak into the next one. HDRI still follows
+ * applySceneEnvironmentHdri (a scene URL, or the viewer's own saved URL).
+ */
+function applySceneEnvironment(data) {
+	const env = normalizeSceneEnvironment(data && data.environment);
+	if (env && env.color) setBackgroundHex(env.color);
+	else resetSceneLookDefaults();
+	applyFogRecord(env && env.fog);
+	applyLightsFromEnv(env);
+	hdriIntensity = env && env.intensity != null ? env.intensity : 1;
+	hdriRotationDeg = env && env.rotation != null ? env.rotation : 0;
+	syncHdriLookControls();
+	return applySceneEnvironmentHdri(data).then((note) => {
+		if (env && env.preset) hdriPresetId = env.preset;
+		else if (hdriCurrentUrl) hdriPresetId = presetIdFromUrl(hdriCurrentUrl);
+		applyHdriIntensityRotation();
+		syncHdriPresetButtons();
+		return note;
+	});
+}
+
+function environmentSnapshot() {
+	const hex = hslToHex(vrBgHue, vrBgSat, vrBgLight);
+	let hdri = null;
+	if (hdriEquirect && (hdriCurrentUrl || hdriLocalFile)) {
+		hdri = {
+			preset: hdriPresetId,
+			url: hdriCurrentUrl,
+			format: hdriFormat,
+			background: !!hdriUseAsBackground,
+			intensity: hdriIntensity,
+			rotation: hdriRotationDeg,
+			name: hdriLocalFile ? hdriLocalFile.name : null
+		};
+	}
+	return {
+		color: hex,
+		hdri,
+		fog: readFogRecord(),
+		ambient: ambientLight.intensity,
+		sun: directionalLight.intensity,
+		exposure: renderer.toneMappingExposure,
+		presets: HDRI_PRESETS.map((p) => ({ id: p.id, label: p.label, mood: p.mood }))
+	};
+}
+
+function noteEnvironmentChanged() {
+	try { agentLink?.noteSceneChanged?.(); } catch { /* agent link may not be up yet */ }
+}
+
+const GSEnvironment = {
+	setColor(color) {
+		const hex = normalizeHex(color);
+		if (!hex) throw new Error("GS.environment.setColor expects a colour like '#0b1530'");
+		setBackgroundHex(hex);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	async setHDRI(presetIdOrUrl, opts = {}) {
+		const src = resolveHdriSource(presetIdOrUrl);
+		if (!src) throw new Error("GS.environment.setHDRI expects a preset id (day, sunset, night, night-park) or an https URL");
+		const options = opts && typeof opts === 'object' ? opts : {};
+		const background = options.background !== false;
+		if (dchatHdriBg) dchatHdriBg.checked = background;
+		hdriUseAsBackground = background;
+		if (options.intensity != null && Number.isFinite(Number(options.intensity))) {
+			hdriIntensity = Math.min(8, Math.max(0, Number(options.intensity)));
+		}
+		if (options.rotation != null && Number.isFinite(Number(options.rotation))) {
+			let d = ((Number(options.rotation) % 360) + 360) % 360;
+			if (d > 180) d -= 360;
+			hdriRotationDeg = Math.round(d * 1000) / 1000;
+		}
+		syncHdriLookControls();
+		if (dchatHdriUrl) dchatHdriUrl.value = src.url;
+		const same = hdriEquirect && hdriCurrentUrl === src.url;
+		if (!same) {
+			const fromScene = options.persist ? null : {
+				kind: 'url', url: src.url, format: src.format || hdriFormatFromName(src.url), background
+			};
+			const ok = await applyHdriFromUrl(src.url, {
+				persist: !!options.persist,
+				fromScene,
+				format: src.format || undefined
+			});
+			if (!ok) throw new Error('GS.environment.setHDRI could not load ' + (src.label || src.url));
+		} else {
+			if (!options.persist) {
+				hdriSceneDesc = { kind: 'url', url: src.url, format: src.format || hdriFormat, background };
+			}
+			hdriPresetId = src.preset;
+			applyHdriIntensityRotation();
+			applyEnvironmentMode();
+			syncHdriPresetButtons();
+			presentEnvironmentChange({ revealSky: true });
+		}
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	clearHDRI() {
+		clearHdriEnvironment();
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	setFog(fog) {
+		if (fog == null) applyFogRecord(null);
+		else {
+			const next = normalizeFog(fog);
+			if (!next) throw new Error('GS.environment.setFog expects { color, near, far }, { color, density }, or null');
+			applyFogRecord(next);
+		}
+		gsRequestFrames(1500);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	setLights(opts = {}) {
+		const o = opts && typeof opts === 'object' ? opts : {};
+		if (o.ambient != null && Number.isFinite(Number(o.ambient))) ambientLight.intensity = Math.min(20, Math.max(0, Number(o.ambient)));
+		const sun = o.sun != null ? o.sun : o.key;
+		if (sun != null && Number.isFinite(Number(sun))) directionalLight.intensity = Math.min(20, Math.max(0, Number(sun)));
+		if (o.exposure != null) applyExposure(o.exposure);
+		gsRequestFrames(1500);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	setExposure(value) {
+		if (!Number.isFinite(Number(value))) throw new Error('GS.environment.setExposure expects a number');
+		applyExposure(value);
+		gsRequestFrames(1500);
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	/** App defaults: solid background colour, no HDRI, default lights. */
+	reset() {
+		resetSceneLookDefaults();
+		clearHdriEnvironment();
+		noteEnvironmentChanged();
+		return this.get();
+	},
+	get() { return environmentSnapshot(); }
+};
+window.GS = window.GS || {};
+window.GS.environment = GSEnvironment;
+window.GS.camera = GSCamera;
 
 // ============================================================================
 // GS version badge + picker (Meta Settings tab)
@@ -11505,11 +13379,40 @@ function initGsVersionPicker() {
 }
 
 function initHdriControls() {
+	if (dchatHdriPresets) {
+		for (const preset of HDRI_PRESETS) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'dchat-btn secondary';
+			btn.dataset.hdriPreset = preset.id;
+			btn.textContent = preset.label;
+			btn.title = preset.credit;
+			btn.setAttribute('aria-pressed', 'false');
+			btn.addEventListener('click', () => {
+				GSEnvironment.setHDRI(preset.id, { persist: true }).catch((err) => {
+					setHdriStatus(err.message || String(err), 'error');
+				});
+			});
+			dchatHdriPresets.appendChild(btn);
+		}
+	}
+	const onLook = () => {
+		const intensity = Number(dchatHdriIntensity && dchatHdriIntensity.value);
+		const rotation = Number(dchatHdriRotation && dchatHdriRotation.value);
+		if (Number.isFinite(intensity)) hdriIntensity = Math.min(8, Math.max(0, intensity));
+		if (Number.isFinite(rotation)) hdriRotationDeg = rotation;
+		applyHdriIntensityRotation();
+		gsRequestFrames(1500);
+		noteEnvironmentChanged();
+	};
+	if (dchatHdriIntensity) dchatHdriIntensity.addEventListener('input', onLook);
+	if (dchatHdriRotation) dchatHdriRotation.addEventListener('input', onLook);
 	if (dchatHdriBg) {
 		hdriUseAsBackground = dchatHdriBg.checked;
 		dchatHdriBg.addEventListener('change', () => {
 			hdriUseAsBackground = dchatHdriBg.checked;
 			applyEnvironmentMode();
+			gsRequestFrames(1500);
 		});
 	}
 	if (dchatHdriPick && dchatHdriFile) {
@@ -11556,17 +13459,13 @@ if (dchatCodeEditor && dchatCodeHighlight) {
 // Environment tab: the "Select Color" bar (native color input overlaid
 // on the active-color preview). AR / VR / Exit VR are in the top bar, not here.
 dchatColorPicker.addEventListener('input', () => {
-	const hex = dchatColorPicker.value;
-	const c = new THREE.Color(hex);
-	const hsl = { h: 0, s: 0, l: 0 };
-	c.getHSL(hsl);
-	vrBgHue = hsl.h * 360;
-	vrBgSat = hsl.s;
-	vrBgLight = hsl.l;
-	applyEnvironmentMode();
-	renderDomEnv();
+	setBackgroundHex(dchatColorPicker.value);
+	noteEnvironmentChanged();
 });
 dchatResetCameraBtn.addEventListener('click', resetCameraView);
+// Same confirm and clear as before (scenes:clear → clearSceneContent). The
+// button lives on the Environment tab now, not in the Scenes button list.
+document.getElementById('dchat-clear-scene-btn')?.addEventListener('click', () => handleMenuAction('scenes:clear'));
 
 // Scenes / Community tabs: shared button specs (SCENES_BUTTONS,
 // COMMUNITY_BUTTONS) mounted once as HTML buttons - their content never
@@ -11742,8 +13641,9 @@ renderer.xr.addEventListener('sessionstart', () => {
 	renderXrModeToggle();
 	// Flat 2D has no headset page. Entering VR shows the same canvas on a
 	// panel at eye level; the game state stays.
-	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window');
+	if (sceneEnv.dim === '2d' && scene2dView !== 'window') setScene2dView('window', { auto: true });
 	else if (sceneEnv.dim === '2d' && scene2dSurface) placeScene2dPanel(scene2dSurface);
+	startupSupportHandle?.close('vr');
 	if (sceneEnv.dim === '2.5d') {
 		if (scene2dLive) place25dBoardDiorama();
 		else place25dDiorama();
@@ -12257,6 +14157,97 @@ if (rememberTheme) {
 
 
 bootSharedScene();
+maybeShowStartupSupport();
+
+// Support modal on a normal app open. Share links (/e/, /s/, ?scene=) and an
+// already-running VR session skip it so the scene itself is what you see.
+function youtubeEmbedSrc(url) {
+	const raw = String(url || '').trim();
+	if (!raw) return '';
+	let id = '';
+	try {
+		const u = new URL(raw, 'https://www.youtube.com');
+		const host = u.hostname.replace(/^www\./, '');
+		if (host === 'youtu.be') id = u.pathname.split('/').filter(Boolean)[0] || '';
+		else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+			if (u.pathname.startsWith('/embed/') || u.pathname.startsWith('/shorts/')) id = u.pathname.split('/')[2] || '';
+			else id = u.searchParams.get('v') || '';
+		}
+	} catch { /* not a URL */ }
+	if (!id) {
+		const m = raw.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{6,})/);
+		id = m ? m[1] : '';
+	}
+	id = id.replace(/[^\w-]/g, '').slice(0, 20);
+	return id ? `https://www.youtube-nocookie.com/embed/${id}` : '';
+}
+
+function maybeShowStartupSupport() {
+	try { localStorage.removeItem('gs.startupSupport.dismiss'); } catch { /* storage blocked */ }
+	if (navigator.webdriver) return;
+	if (parseShareRoute().sceneId) return;
+	if (displayOnlyMode) return;
+	if (renderer.xr?.isPresenting || mobileXRMode) return;
+	if (!document.getElementById('gs-startup-support-style')) {
+		const style = document.createElement('style');
+		style.id = 'gs-startup-support-style';
+		style.textContent = `
+			#gs-startup-support .gs-modal-card { width: min(520px, 100%); }
+			.gs-startup-lead { margin: 0; color: rgba(255,255,255,0.88); }
+			.gs-startup-video { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+			.gs-startup-video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+			.gs-startup-kofi {
+				display: flex; align-items: center; justify-content: center;
+				min-height: 44px; padding: 0 18px; border-radius: 10px; text-decoration: none;
+				background: linear-gradient(135deg, #4f46e5, #6d28d9);
+				border: 1px solid var(--dchat-accent-border, #818cf8);
+				color: #fff; font: 600 15px/1 var(--dchat-font, -apple-system, BlinkMacSystemFont, sans-serif);
+			}
+			@media (max-width: 640px) {
+				#gs-startup-support .gs-modal-card { padding: 16px; gap: 12px; }
+			}
+		`;
+		document.head.appendChild(style);
+	}
+	const embed = youtubeEmbedSrc(STARTUP_YOUTUBE_URL);
+	const body = document.createElement('div');
+	body.style.display = 'flex';
+	body.style.flexDirection = 'column';
+	body.style.gap = '12px';
+	const lead = document.createElement('p');
+	lead.className = 'gs-startup-lead';
+	lead.textContent = embed
+		? 'GS is free. Here is a short look at how it works, and a way to support it if you want to.'
+		: 'GS is free. If it is useful to you, you can support it on Ko-fi.';
+	body.append(lead);
+	if (embed) {
+		const frame = document.createElement('div');
+		frame.className = 'gs-startup-video';
+		const iframe = document.createElement('iframe');
+		iframe.src = embed;
+		iframe.title = 'GS on YouTube';
+		iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+		iframe.allowFullscreen = true;
+		iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+		frame.append(iframe);
+		body.append(frame);
+	}
+	const kofi = document.createElement('a');
+	kofi.className = 'gs-startup-kofi';
+	kofi.href = STARTUP_KOFI_URL;
+	kofi.target = '_blank';
+	kofi.rel = 'noopener noreferrer';
+	kofi.textContent = 'Support on Ko-fi';
+	body.append(kofi);
+	startupSupportHandle = openGsModal({
+		id: 'gs-startup-support',
+		title: 'Welcome to GS',
+		body,
+		closeOnBackdrop: true,
+		actions: [],
+		onClose: () => { startupSupportHandle = null; }
+	});
+}
 
 // Snapshot system objects so we can distinguish user-created objects later
 snapshotSystemObjects();
@@ -12275,6 +14266,8 @@ initModelImport({
 	isImmersive: () => !!(renderer.xr.isPresenting || mobileXRMode === 'ar'),
 	getArGizmoActive: () => !!(arGizmoVisible || arGizmoDragging),
 	isTextEntry,
+	keyMovesCamera: (code) => keyMovesActiveCamera(code),
+	onModelsChanged: () => renderDomSceneList(),
 	importSceneFile: (file) => loadSceneFile(file)
 });
 
@@ -12419,6 +14412,7 @@ window.gsPerf = {
 			rendered: this.rendered,
 			anims: window._vrAnimations.length,
 			flat: webglCoveredByFlatPage(),
+			voice: voiceEngine,
 		};
 	}
 };
@@ -12462,17 +14456,15 @@ function onRenderFrame(time) {
 	// A hidden tab, or the flat 2D page covering the canvas: do not draw.
 	// XR keeps this function at full rate (renderLoopBusy stays true).
 	if (!renderer.xr.isPresenting && (document.visibilityState === 'hidden' || webglCoveredByFlatPage())) {
-		if (document.visibilityState !== 'hidden') pumpVad();
 		window.gsPerf._end(_gsPerfT0);
 		scheduleRenderStop();
 		return;
 	}
 	if (sceneEnv.dim === '2.5d' && renderer.xr.isPresenting) update25dCamera();
+	// Whisper's meter runs here only during an immersive session. In the
+	// window it has its own animation frame, and only while it is listening.
+	if (renderer.xr.isPresenting && voiceEngine === 'whisper' && micMode === 'always' && micListening) pumpVad();
 
-	// Voice-activity detection for always-on mic. Driven here (not via
-	// window.requestAnimationFrame, which is paused during immersive sessions) so
-	// transcription segmentation works in MR as well as the windowed view.
-	pumpVad();
 	// Camera frames -> chat preview canvas / gsPassthroughTexture (here, not rAF
 	// or requestVideoFrameCallback, which stop inside an immersive session).
 	gsCamPipeline.tick();
@@ -12649,7 +14641,8 @@ function onRenderFrame(time) {
 		// applied after scene code so a block cannot yank it into 3D.
 		if (sceneEnv.dim !== '2.5d') {
 			leave25dCamera();
-			if (cameraControls.update(dt)) _wakeUntil = Math.max(_wakeUntil, performance.now() + 250);
+			if (refocusAnim) tickRefocusAnimation(dt);
+			else if (cameraControls.update(dt)) _wakeUntil = Math.max(_wakeUntil, performance.now() + 250);
 		}
 	}
 
@@ -12669,7 +14662,7 @@ function onRenderFrame(time) {
 	}
 	// A custom camera mode (scene code) steers the windowed camera after the
 	// scene moved its player this frame, so a follow camera doesn't lag.
-	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d') customCameraModes.update(dt);
+	if (!renderer.xr.isPresenting && !mobileXRMode && sceneEnv.dim !== '2.5d' && !refocusAnim) customCameraModes.update(dt);
 
 	// Rotated origin: pull anything scene code added to `scene` this frame into
 	// the origin root, and repaint the Environment gizmo if the view turned.

@@ -36,7 +36,7 @@
 		/* Above the WebGL canvas (z-index auto) and below scene UI (980) and the chat (1000).
 		   Flat mode fills the visible viewport (100dvh) inside the safe area. The canvas
 		   box matches that size exactly; the bitmap is not stretched with object-fit. */
-		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: #111; pointer-events: none; box-sizing: border-box; }
+		#gs-2d-root { position: fixed; inset: 0; z-index: 10; display: none; background: var(--gs-env-color, #5a5f68); pointer-events: none; box-sizing: border-box; }
 		#gs-2d-root.gs-2d-flat {
 			display: block;
 			pointer-events: auto;
@@ -49,7 +49,15 @@
 			min-width: 0;
 			min-height: 0;
 		}
-		#gs-2d-root.gs-2d-flat canvas { display: block; touch-action: none; background: #111; }
+		#gs-2d-root.gs-2d-flat canvas { display: block; touch-action: none; background: var(--gs-env-color, #5a5f68); }
+		/* A p5 sketch on the flat page fills that page. The blank gs['2d'] canvas stays underneath. */
+		#gs-2d-root .gs-p5-host.gs-p5-flat {
+			position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%;
+			overflow: hidden; pointer-events: auto;
+		}
+		#gs-2d-root .gs-p5-host.gs-p5-flat canvas {
+			width: 100% !important; height: 100% !important; display: block;
+		}
 		#gs-2d-root.gs-2d-window { display: block; position: fixed; left: 0; top: 0; width: 1280px; height: 720px; transform: translateX(-12000px); pointer-events: none; }
 		#gs-2d-root.gs-2d-window canvas { width: 100%; height: 100%; display: block; }
 		/* Same CSS box as the flat page, parked offscreen, so 2.5D maps that layout 1:1. */
@@ -278,6 +286,34 @@
 			opacity: 0.4 !important;
 			cursor: default;
 		}
+		/* Refocus stays in the top bar while the window is open, and floats
+		   at the bottom centre (clear of the corner joysticks and Show UI)
+		   when the window is hidden. */
+		#gs-refocus {
+			min-width: 44px;
+			font-weight: 700;
+		}
+		#gs-dock #gs-refocus::before { display: none; }
+		#gs-refocus.gs-refocus-float {
+			position: fixed;
+			z-index: 1400;
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			height: 40px;
+			padding: 0 14px;
+			border: 1px solid rgba(255, 255, 255, 0.22);
+			border-radius: 999px;
+			background: #4f46e5;
+			color: #fff;
+			font: 700 13px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+			box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+			cursor: pointer;
+			touch-action: manipulation;
+		}
+		html.gs-phone #gs-refocus.gs-refocus-float { height: 44px; font-size: 15px; padding: 0 16px; }
+		html.gs-kb #gs-refocus.gs-refocus-float,
+		body.gs-cardboard-active #gs-refocus.gs-refocus-float { display: none !important; }
 
 		#gs-dock #XRButton::before,
 		#gs-dock .gs-dock-btn::before,
@@ -883,6 +919,7 @@
 			max-width: 100%;
 			min-width: 0;
 			box-sizing: border-box;
+			position: relative;
 		}
 		#desktop-model-row label {
 			font-size: 12px; color: rgba(255, 255, 255, 0.72);
@@ -900,30 +937,40 @@
 		}
 		#desktop-model-select option { background: #1f2030; color: #fff; }
 		#desktop-model-select option:disabled { color: rgba(255, 255, 255, 0.35); }
-
-		#desktop-ollama-model-row {
-			align-items: center; gap: 8px;
-			padding: 0 12px 8px; flex-shrink: 0;
-			width: 100%;
-			max-width: 100%;
-			min-width: 0;
-			box-sizing: border-box;
+		#gs-token-wrap { position: static; flex: 0 0 auto; }
+		#gs-token-pill {
+			border: 1px solid rgba(255, 255, 255, 0.28);
+			background: rgba(255, 255, 255, 0.08);
+			color: #fff;
+			border-radius: 999px;
+			font-size: 12px;
+			line-height: 1.2;
+			padding: 6px 10px;
+			white-space: nowrap;
+			cursor: pointer;
 		}
-		#desktop-ollama-model-row label {
-			font-size: 12px; color: rgba(255, 255, 255, 0.72);
-			flex-shrink: 0;
+		#gs-token-pill[data-state="empty"] { color: #fecaca; border-color: rgba(248, 113, 113, 0.7); }
+		#gs-token-pop {
+			position: absolute;
+			z-index: 5;
+			top: calc(100% + 6px);
+			right: 8px;
+			left: auto;
+			width: 240px;
+			max-width: calc(100% - 16px);
+			padding: 10px 12px;
+			border-radius: 12px;
+			background: #1c1d2b;
+			color: #fff;
+			border: 1px solid rgba(255, 255, 255, 0.16);
+			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+			font-size: 12px;
 		}
-		#desktop-ollama-model-select {
-			flex: 1 1 0;
-			min-width: 0;
-			max-width: 100%;
-			width: 100%;
-			box-sizing: border-box;
-			background: rgba(255, 255, 255, 0.08); color: #fff;
-			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.5)); border-radius: 6px;
-			font-size: 12px; padding: 4px 6px;
-		}
-		#desktop-ollama-model-select option { background: #1f2030; color: #fff; }
+		#gs-token-pop[hidden] { display: none; }
+		#gs-token-pop p { margin: 0 0 8px; color: rgba(255, 255, 255, 0.7); }
+		#gs-token-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+		#gs-token-pop li { display: flex; justify-content: space-between; gap: 12px; }
+		#gs-token-pop .out { color: #fecaca; }
 
 		#desktop-agent-row {
 			display: flex; flex-direction: column; gap: 6px;
@@ -962,6 +1009,24 @@
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		.gs-agent-mcp { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
+		.gs-agent-mcp-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+		.gs-agent-mcp-actions > button,
+		.gs-agent-mcp-more summary,
+		.gs-agent-mcp-more button {
+			background: rgba(255, 255, 255, 0.1); color: #fff;
+			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.35));
+			border-radius: 6px; font-size: 12px; font-weight: 700; padding: 6px 10px; cursor: pointer;
+		}
+		.gs-agent-mcp-download { background: linear-gradient(135deg, #4f46e5, #6d28d9) !important; border-color: #818cf8 !important; }
+		.gs-agent-mcp-more { position: relative; }
+		.gs-agent-mcp-more summary { list-style: none; }
+		.gs-agent-mcp-more summary::-webkit-details-marker { display: none; }
+		.gs-agent-mcp-more[open] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+		.gs-agent-mcp-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		html.gs-phone .gs-agent-mcp-actions > button,
+		html.gs-phone .gs-agent-mcp-more summary,
+		html.gs-phone .gs-agent-mcp-more button { min-height: 44px; flex: 1 1 calc(50% - 6px); }
 		#dchat-theme-agent-note {
 			margin: 0 0 8px; font-size: 12px; line-height: 1.35; color: rgba(255, 255, 255, 0.78);
 		}
@@ -1127,6 +1192,13 @@
 			padding: 4px 4px;
 		}
 
+		.dchat-msg.streaming .dchat-msg-text::after,
+		.dchat-theme-msg.streaming .dchat-msg-text::after {
+			content: '▍';
+			opacity: 0.7;
+			margin-left: 1px;
+		}
+
 		/* --- Environment tab (AR/VR background toggle + color + brightness) --- */
 		#dchat-env {
 			overflow-y: auto;
@@ -1153,6 +1225,13 @@
 		}
 		.dchat-origin-fields .dchat-origin-snap { justify-content: flex-start; cursor: pointer; user-select: none; }
 		#dchat-origin-readout { margin-top: 8px; font-size: 12px; color: rgba(255, 255, 255, 0.7); }
+		/* Same full-width secondary button as Reset origin / Reset Camera View.
+		   Phones already lift every .dchat-btn to 44px. */
+		#dchat-clear-scene .dchat-btn {
+			width: 100%;
+			box-sizing: border-box;
+			white-space: normal;
+		}
 		html.gs-phone #dchat-origin-gizmo { width: 200px; height: 200px; }
 		html.gs-phone .dchat-origin-fields input[type="number"] { width: 88px; }
 
@@ -1216,6 +1295,12 @@
 			letter-spacing: 0.02em;
 			text-shadow: 0 0 4px rgba(0, 0, 0, 0.9), 0 1px 2px rgba(0, 0, 0, 0.85);
 		}
+		.dchat-hdri-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+		.dchat-hdri-presets .dchat-btn { flex: 1 1 auto; min-height: 36px; }
+		.dchat-hdri-presets .dchat-btn[aria-pressed="true"] { outline: 2px solid #fff; }
+		.dchat-hdri-look { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; font-size: 12px; color: rgba(255,255,255,0.75); }
+		.dchat-hdri-look label { display: flex; align-items: center; gap: 6px; }
+		.dchat-hdri-look input { width: 72px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg); color: var(--dchat-text); font-size: 12px; }
 
 		#dchat-color-picker {
 			position: absolute;
@@ -1723,13 +1808,18 @@
 			min-height: 36px;
 			max-height: 36px;
 			padding: 0 10px;
-			font-size: 12px;
+			font-size: clamp(11px, 2.8cqi, 13px);
 			line-height: 36px;
 			text-align: center;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 
 		#dchat-community {
-			overflow-y: auto;
+			overflow: hidden;
+			position: relative;
+			min-height: 0;
 		}
 		.dchat-community-loadhint {
 			margin: 6px 2px 0;
@@ -1745,23 +1835,243 @@
 		}
 		#dchat-community-list, #dchat-community-genres-list {
 			flex: 1 1 auto;
-			min-height: 120px;
-			overflow-y: auto;
-			display: grid;
-			grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-			gap: 14px;
-			align-content: start;
-			align-items: start;
-			grid-auto-rows: min-content;
+			min-height: 0;
 			margin-top: 10px;
+		}
+		#gs-store-bar {
+			flex: 0 0 auto;
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 8px;
+			min-width: 0;
+		}
+		#gs-store-search, #gs-store-when, #gs-store-order button {
+			box-sizing: border-box;
+			min-height: 40px;
+			border: 1px solid #6d7088;
+			background: #2c2e3e;
+			color: #fff;
+			font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		#gs-store-search, #gs-store-when { border-radius: 10px; font-weight: 400; }
+		#gs-store-search {
+			flex: 1 1 9rem;
+			min-width: 0;
+			padding: 8px 12px;
+		}
+		#gs-store-order {
+			display: flex;
+			flex: 1 1 14rem;
+			min-width: 0;
+			border-radius: 10px;
+			overflow: hidden;
+		}
+		#gs-store-order button {
+			flex: 1 1 50%;
+			min-width: 0;
+			padding: 8px 10px;
+			border-radius: 0;
+			cursor: pointer;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		#gs-store-order button + button { border-left: 0; }
+		#gs-store-order button.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
+		#gs-store-when { flex: 0 1 auto; max-width: 100%; padding: 8px 10px; }
+		#gs-store-chips {
+			flex: 1 1 100%;
+			display: flex;
+			gap: 6px;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scrollbar-width: none;
+			padding-bottom: 2px;
+		}
+		#gs-store-chips::-webkit-scrollbar { display: none; }
+		.gs-store-chip {
+			flex: 0 0 auto;
+			border: 1px solid #6d7088;
+			background: #2c2e3e;
+			color: #f4f4f8;
+			border-radius: 999px;
+			padding: 6px 12px;
+			font: 650 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			cursor: pointer;
+		}
+		.gs-store-chip.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
+		#dchat-community-list.gs-store {
+			overflow: auto;
+			overflow-x: hidden;
+			container-type: inline-size;
+			container-name: gsstore;
+			scroll-snap-type: none;
+			margin-top: 4px;
+		}
+		.gs-store-home, .gs-store-grid-wrap, .gs-store-detail {
+			width: min(100%, 1120px);
+			margin-inline: auto;
+			box-sizing: border-box;
+			display: flex;
+			flex-direction: column;
+			gap: clamp(12px, 2.2cqi, 22px);
+			padding: 4px 2px 20px;
+		}
+		.gs-store-hero {
+			display: flex;
+			flex-direction: column;
+			gap: 12px;
+			background: #1a1c28;
+			border: 1px solid #3a3d52;
+			border-radius: clamp(12px, 2cqi, 18px);
+			overflow: hidden;
+		}
+		.gs-store-hero-art { width: 100%; max-height: min(46cqb, 46dvh, 380px); cursor: pointer; }
+		.gs-store-hero-copy {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			padding: 0 14px 14px;
+			min-width: 0;
+		}
+		.gs-store-kicker {
+			margin: 0;
+			font: 700 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			letter-spacing: 0.06em;
+			text-transform: uppercase;
+			color: #9eb6ff;
+		}
+		.gs-store-hero-title, .gs-store-detail-title {
+			margin: 0;
+			font-size: clamp(1.2rem, 4.4cqi, 1.85rem);
+			line-height: 1.2;
+			color: #f7f7fb;
+			overflow-wrap: anywhere;
+		}
+		.gs-store-byline, .gs-store-created { margin: 0; color: #c8cad8; font-size: clamp(0.85rem, 2.2cqi, 0.95rem); }
+		.gs-store-created { color: #9eb6ff; }
+		.gs-store-blurb {
+			margin: 0;
+			color: #d5d7e4;
+			font-size: 14px;
+			line-height: 1.4;
+			display: -webkit-box;
+			-webkit-line-clamp: 3;
+			-webkit-box-orient: vertical;
+			overflow: hidden;
+		}
+		.gs-store-hero-actions, .gs-store-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+		.gs-store-play { min-height: 44px; padding: 0 22px; font-size: 1.02rem; }
+		.gs-store-shelf-head {
+			display: flex;
+			align-items: baseline;
+			justify-content: space-between;
+			gap: 8px;
+			min-width: 0;
+		}
+		.gs-store-shelf-head h2, .gs-store-shelf-head h3 {
+			margin: 0;
+			font-size: clamp(1rem, 3cqi, 1.2rem);
+			color: #f4f4f8;
+		}
+		.gs-store-seeall, .gs-store-back {
+			align-self: flex-start;
+			border: 0;
+			background: transparent;
+			color: #9eb6ff;
+			font: 650 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			cursor: pointer;
+			padding: 4px 0;
+		}
+		.gs-store-shelf-row {
+			display: flex;
+			gap: 10px;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scroll-snap-type: x proximity;
+			padding: 2px 2px 8px;
+			scrollbar-width: thin;
+		}
+		.gs-store-tile {
+			flex: 0 0 clamp(128px, 38cqi, 176px);
+			scroll-snap-align: start;
+			display: flex;
+			flex-direction: column;
+			align-items: stretch;
+			gap: 6px;
+			padding: 0;
+			border: 0;
+			background: transparent;
+			color: inherit;
+			text-align: left;
+			cursor: pointer;
+			min-width: 0;
+		}
+		.gs-store-tile-art, .gs-store-tile .dchat-community-thumb { border-radius: 12px; }
+		.gs-store-tile-name {
+			font: 700 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			color: #f7f7fb;
+			overflow: hidden;
+			display: -webkit-box;
+			-webkit-line-clamp: 2;
+			-webkit-box-orient: vertical;
+		}
+		.gs-store-tile-meta, .gs-store-tile-when {
+			font-size: 12px;
+			color: #b7b9c8;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.gs-store-tile-when { color: #9eb6ff; }
+		.gs-store-grid {
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
+			gap: clamp(10px, 2cqi, 16px);
+		}
+		.gs-store-grid .gs-store-tile { width: 100%; flex: none; }
+		.gs-store-count { color: #b7b9c8; font-size: 13px; flex: 0 0 auto; }
+		.gs-store-detail-layout { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+		.gs-store-detail-art { width: 100%; max-height: min(56cqb, 52dvh, 460px); border-radius: 14px; }
+		.gs-store-detail-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+		.gs-store-genre-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+		.gs-store-genre-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 10rem; min-width: 0; font-size: 12px; color: #c8cad8; }
+		.gs-store-genre-field .gs-genre-select { width: 100%; box-sizing: border-box; min-height: 40px; border-radius: 10px; border: 1px solid #6d7088; background: #2c2e3e; color: #fff; padding: 6px 10px; }
+		.gs-store-suggest { font-size: 12px; color: #9eb6ff; }
+		.gs-store-actions { width: 100%; }
+		@container gsstore (max-width: 520px) {
+			.gs-store-play { width: 100%; }
+		}
+		@container gsstore (min-width: 640px) {
+			.gs-store-hero { flex-direction: row; align-items: stretch; }
+			.gs-store-hero-art { flex: 1.15 1 54%; width: 54%; max-width: 62%; max-height: none; }
+			.gs-store-hero-copy { flex: 0.85 1 220px; padding: 16px 16px 16px 4px; justify-content: center; }
+			.gs-store-detail-layout {
+				display: grid;
+				grid-template-columns: minmax(0, 1.15fr) minmax(240px, 0.85fr);
+				align-items: start;
+				gap: clamp(12px, 2cqi, 22px);
+			}
+		}
+		#dchat-community-list.gs-comm-scroller,
+		#dchat-community-genres-list.gs-comm-scroller {
+			overflow-x: hidden;
+			overflow-y: auto;
+			scroll-snap-type: y proximity;
+			scroll-behavior: auto;
+			overscroll-behavior: contain;
+			container-type: size;
+			container-name: gscomm;
+			display: block;
 		}
 		#dchat-community-list::-webkit-scrollbar, #dchat-community-genres-list::-webkit-scrollbar { width: 8px; }
 		#dchat-community-list::-webkit-scrollbar-thumb, #dchat-community-genres-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 4px; }
 		#dchat-community-list > .dchat-scene-empty, #dchat-community-genres-list > .dchat-scene-empty {
 			grid-column: 1 / -1;
 		}
-		@media (max-width: 600px) {
-			#dchat-community-list, #dchat-community-genres-list { grid-template-columns: 1fr; }
+		.dchat-community-section.active {
+			overflow: hidden;
 		}
 
 		#dchat-current-scene {
@@ -1790,6 +2100,38 @@
 		}
 
 		.dchat-scene-item.active { background: rgba(99, 102, 241, 0.15); }
+
+		#dchat-imported-models {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			margin-top: 12px;
+		}
+		.dchat-imported-row {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			background: rgba(255, 255, 255, 0.04);
+			border-radius: 10px;
+			padding: 8px;
+		}
+		.dchat-imported-meta {
+			flex: 1;
+			min-width: 0;
+			display: flex;
+			flex-direction: column;
+			gap: 2px;
+		}
+		.dchat-imported-delete {
+			flex: 0 0 auto;
+			min-width: 72px;
+			min-height: 44px;
+			padding: 0 14px;
+		}
+		html.gs-phone .dchat-imported-delete {
+			min-width: 44px;
+			min-height: 44px;
+		}
 
 		.dchat-scene-thumb {
 			width: 36px;
@@ -2673,12 +3015,371 @@
 			gap: 6px;
 		}
 		.dchat-community-scene-actions-row .dchat-btn {
-			flex: 1 1 auto;
+			flex: 1 1 5.5rem;
 			text-align: center;
 			min-width: 0;
+			max-width: 100%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 		.dchat-community-scene-actions-row .dchat-community-update-btn {
 			flex: 1 1 100%;
+		}
+
+		/* One scene at a time. Solid fills only: backdrop-filter heats phones. */
+		#dchat-community-list > .gs-comm-pager,
+		#dchat-community-genres-list > .gs-comm-pager {
+			background: #1a1c28;
+			border: 1px solid #3a3d52;
+			border-radius: 14px;
+			overflow: hidden;
+			transform: none;
+			box-shadow: none;
+		}
+		#dchat-community-list > .gs-comm-pager:hover,
+		#dchat-community-genres-list > .gs-comm-pager:hover,
+		#dchat-community-list > .gs-comm-pager:focus-within,
+		#dchat-community-genres-list > .gs-comm-pager:focus-within,
+		#dchat-community-list > .gs-comm-pager.active,
+		#dchat-community-genres-list > .gs-comm-pager.active {
+			transform: none;
+			background: #1a1c28;
+			border-color: #9eb6ff;
+			box-shadow: none;
+		}
+		.gs-comm-stage {
+			position: relative;
+			width: min(100%, calc(min(52cqb, 46dvh, 420px) * 16 / 9));
+			max-width: 100%;
+			aspect-ratio: 16 / 9;
+			max-height: min(52cqb, 46dvh, 420px);
+			min-height: 0;
+			margin-inline: auto;
+			background: #101218;
+			cursor: pointer;
+			border-radius: clamp(8px, 1.6cqi, 14px);
+		}
+		.gs-comm-badge {
+			position: absolute;
+			top: 10px;
+			left: 10px;
+			z-index: 1;
+			padding: 4px 10px;
+			border-radius: 999px;
+			font: 700 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			letter-spacing: 0.04em;
+			color: #101218;
+		}
+		.gs-comm-badge-2d { background: #7dcea0; }
+		.gs-comm-badge-25d { background: #f0c674; }
+		.gs-comm-badge-3d { background: #9eb6ff; }
+		.gs-comm-nav {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: clamp(6px, 1.4cqi, 12px);
+			padding: clamp(6px, 1.2cqi, 12px);
+			background: #222433;
+			border-radius: clamp(8px, 1.4cqi, 12px);
+			max-width: 100%;
+		}
+		.gs-comm-nav-btn {
+			flex: 0 1 auto;
+			min-width: clamp(4.2rem, 16cqi, 6rem);
+			min-height: 44px;
+		}
+		.gs-comm-indicator {
+			flex: 1 1 auto;
+			min-width: 0;
+			text-align: center;
+			font: 700 clamp(0.85rem, 2.6cqi, 1.05rem)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			color: #f4f4f8;
+			white-space: nowrap;
+		}
+		.gs-comm-body { background: #1a1c28; }
+		#dchat-community-list .gs-comm-title,
+		#dchat-community-genres-list .gs-comm-title {
+			margin: 0;
+			font-size: clamp(1.05rem, 4.2cqi, 1.75rem);
+			line-height: 1.25;
+			color: #f7f7fb;
+			display: block;
+			-webkit-line-clamp: unset;
+			white-space: normal;
+			overflow-wrap: anywhere;
+			max-width: 100%;
+		}
+		.gs-comm-author {
+			margin: 0;
+			font-size: clamp(0.8rem, 2.2cqi, 0.95rem);
+			color: #c8cad8;
+		}
+		#dchat-community-list .gs-comm-pager .dchat-community-desc,
+		#dchat-community-genres-list .gs-comm-pager .dchat-community-desc,
+		#dchat-community-list .gs-comm-pager .dchat-community-desc.is-readonly,
+		#dchat-community-genres-list .gs-comm-pager .dchat-community-desc.is-readonly,
+		#dchat-community-list .gs-comm-pager .dchat-community-desc:read-only,
+		#dchat-community-genres-list .gs-comm-pager .dchat-community-desc:read-only {
+			max-height: none;
+			overflow: hidden;
+			background: #222433;
+			border-color: #3a3d52;
+		}
+		.gs-comm-play {
+			flex: 1 1 8rem;
+			min-height: 44px;
+			font-size: clamp(0.9rem, 2.2cqi, 1.05rem);
+		}
+		.gs-comm-comments {
+			display: flex;
+			flex-direction: column;
+			gap: clamp(6px, 1.2cqi, 12px);
+			margin-top: clamp(2px, 0.6cqi, 8px);
+			padding-top: clamp(8px, 1.4cqi, 14px);
+			border-top: 1px solid #3a3d52;
+			background: #1a1c28;
+			min-width: 0;
+			max-width: 100%;
+		}
+		.gs-comm-comments-title {
+			margin: 0;
+			font-size: 15px;
+			color: #f4f4f8;
+		}
+		.gs-comm-comments-list {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+		}
+		.gs-comm-comments-status {
+			margin: 0;
+			font-size: 13px;
+			color: #b7b9c8;
+		}
+		.gs-comm-comment {
+			background: #222433;
+			border: 1px solid #3a3d52;
+			border-radius: 10px;
+			padding: 8px 10px;
+		}
+		.gs-comm-comment-who {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			flex-wrap: wrap;
+			margin-bottom: 4px;
+		}
+		.gs-comm-comment-who strong { color: #f4f4f8; font-size: 13px; }
+		.gs-comm-comment-who time { color: #b7b9c8; font-size: 12px; }
+		.gs-comm-comment-delete { min-height: 32px; margin-left: auto; }
+		.gs-comm-comment-text {
+			margin: 0;
+			white-space: pre-wrap;
+			word-break: break-word;
+			color: #f4f4f8;
+			font: 400 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		.gs-comm-comment-form {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			position: relative;
+		}
+		.gs-comm-comment-form input[type="text"],
+		.gs-comm-comment-form textarea {
+			box-sizing: border-box;
+			width: 100%;
+			border: 1px solid #6d7088;
+			border-radius: 8px;
+			background: #2c2e3e;
+			color: #fff;
+			font: 400 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			padding: 8px 10px;
+			min-height: 44px;
+		}
+		.gs-comm-comment-form textarea { min-height: 72px; resize: vertical; }
+		.gs-comm-comment-submit { min-height: 44px; align-self: flex-start; }
+		.gs-comm-hp {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			padding: 0;
+			margin: -1px;
+			overflow: hidden;
+			clip: rect(0, 0, 0, 0);
+			clip-path: inset(50%);
+			white-space: nowrap;
+			border: 0;
+		}
+		#dchat-community-list > .gs-comm-slide,
+		#dchat-community-genres-list > .gs-comm-slide {
+			width: 100%;
+			max-width: 100%;
+			height: auto;
+			min-height: 100%;
+			max-height: none;
+			box-sizing: border-box;
+			overflow: visible;
+			scroll-snap-align: start;
+			scroll-snap-stop: always;
+			background: #1a1c28;
+			margin: 0;
+			padding: 0;
+		}
+		#dchat-community-list > .gs-comm-slide.dchat-community-scene:hover,
+		#dchat-community-genres-list > .gs-comm-slide.dchat-community-scene:hover,
+		#dchat-community-list > .gs-comm-slide.dchat-community-scene:focus-within,
+		#dchat-community-genres-list > .gs-comm-slide.dchat-community-scene:focus-within,
+		#dchat-community-list > .gs-comm-slide.dchat-community-scene.active,
+		#dchat-community-genres-list > .gs-comm-slide.dchat-community-scene.active {
+			transform: none;
+			background: #1a1c28;
+		}
+		.gs-comm-slide-inner {
+			height: auto;
+			min-height: 100%;
+			width: 100%;
+			max-width: 100%;
+			display: flex;
+			flex-direction: column;
+			align-items: stretch;
+			box-sizing: border-box;
+			padding: clamp(8px, 2cqi, 20px);
+			gap: clamp(8px, 1.6cqi, 16px);
+			overflow: visible;
+		}
+		.gs-comm-slide .gs-comm-stage {
+			flex: 0 0 auto;
+			align-self: center;
+		}
+		.gs-comm-main {
+			flex: 1 1 auto;
+			min-height: 0;
+			min-width: 0;
+			max-width: 100%;
+			display: flex;
+			flex-direction: column;
+			gap: clamp(8px, 1.4cqi, 14px);
+			overflow: visible;
+		}
+		.gs-comm-genre-wrap,
+		.dchat-community-desc-wrap,
+		.gs-comm-actions,
+		.gs-comm-comment-form,
+		.gs-comm-comment-form input,
+		.gs-comm-comment-form textarea {
+			min-width: 0;
+			max-width: 100%;
+		}
+		@container gscomm (max-width: 420px) {
+			.gs-comm-nav-btn { min-width: 3.4rem; padding-inline: 8px; }
+		}
+		@container gscomm (max-width: 520px) {
+			.gs-comm-play { flex-basis: 100%; }
+		}
+		@container gscomm (min-width: 640px) {
+			.gs-comm-slide-inner {
+				display: grid;
+				grid-template-columns: auto minmax(0, 1fr);
+				align-items: start;
+			}
+			.gs-comm-slide .gs-comm-stage {
+				grid-column: 1;
+				align-self: start;
+				width: min(46cqw, calc(min(88cqb, 68dvh, 520px) * 16 / 9));
+				max-width: 100%;
+				max-height: min(88cqb, 68dvh, 520px);
+				margin-inline: 0;
+			}
+			.gs-comm-main { grid-column: 2; }
+		}
+		@container gscomm (min-width: 1100px) {
+			.gs-comm-slide-inner {
+				max-width: 1280px;
+				margin-inline: auto;
+			}
+		}
+		@container gscomm (max-height: 480px) and (min-width: 560px) {
+			.gs-comm-slide-inner {
+				display: grid;
+				grid-template-columns: auto minmax(0, 1fr);
+				align-items: start;
+			}
+			.gs-comm-slide .gs-comm-stage {
+				grid-column: 1;
+				align-self: start;
+				width: min(44cqw, calc(min(86cqb, 240px) * 16 / 9));
+				max-width: 100%;
+				max-height: min(86cqb, 240px);
+				margin-inline: 0;
+			}
+			.gs-comm-main { grid-column: 2; }
+		}
+		.gs-comm-nav, .gs-comm-actions, .gs-comm-play, .gs-comm-comments-open {
+			flex-shrink: 0;
+		}
+		.gs-comm-comments-inline {
+			display: flex;
+			flex-direction: column;
+			overflow: visible;
+			height: auto;
+		}
+		.gs-comm-comments-list {
+			overflow: visible;
+			max-height: none;
+			min-height: 0;
+		}
+		.gs-comm-slide .gs-comm-comment-form textarea {
+			resize: none;
+			overflow: hidden;
+		}
+		.gs-comm-comments-open { display: none; }
+		.gs-comm-sheet {
+			position: absolute;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			z-index: 6;
+			max-height: min(78%, 640px);
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			box-sizing: border-box;
+			padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+			background: #1a1c28;
+			border-top: 1px solid #3a3d52;
+			color: #f4f4f8;
+		}
+		.gs-comm-sheet-bar {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 8px;
+			flex-shrink: 0;
+		}
+		.gs-comm-sheet-bar strong {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.gs-comm-sheet-body {
+			flex: 1 1 auto;
+			min-height: 0;
+			display: flex;
+			flex-direction: column;
+			overflow: hidden;
+		}
+		@media (max-height: 520px) {
+			.dchat-community-loadhint { display: none; }
+			#dchat-community { padding: 8px; gap: 6px; }
+			#dchat-community-buttons { max-height: 40px; }
+			#dchat-community-buttons .dchat-btn { height: 32px; min-height: 32px; max-height: 32px; line-height: 32px; }
+			#dchat-community-subtabs { padding-bottom: 4px; }
+		}
+		@media (max-width: 700px) {
+			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comment-submit { min-height: 44px; }
 		}
 
 		/* Nested sub-tabs (Chat Scene|Theme, Community Scenes|Themes|Genres) */
@@ -2693,7 +3394,11 @@
 			padding: 0 0 10px;
 		}
 		.dchat-subtab {
-			flex: 1;
+			flex: 1 1 0;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 			border: 1px solid #6d7088;
 			background: #3a3c4e;
 			color: #ffffff;
@@ -2725,7 +3430,8 @@
 		#gs-chatbots-pair { padding: 0 12px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
 		#gs-chatbots-pair:disabled { opacity: 0.7; }
 		#gs-chatbots-pair-status { font-size: 12px; color: rgba(255,255,255,0.8); }
-		#gs-chatbots-pair-code { font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
+		#gs-chatbots-pair-code { flex: 1 1 100%; font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
+		#gs-chatbots-mcp-get { flex: 1 1 100%; }
 		#gs-chatbots-use-agent-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-model-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-target,
@@ -2755,6 +3461,21 @@
 		#gs-chatbots-input { flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: vertical; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: #fff; padding: 8px 10px; font: 16px/1.35 inherit; }
 		#gs-chatbots-send { min-height: 44px; min-width: 72px; border-radius: 8px; border: 1px solid var(--dchat-accent-border, #818cf8); background: linear-gradient(135deg, #4f46e5, #6d28d9); color: #fff; font-weight: 700; }
 		#gs-chatbots-send:disabled { opacity: 0.5; }
+		#gs-chatbots-mcp, #dchat-chat-section-mcp { overflow: auto; padding: 8px 10px 12px; gap: 8px; }
+		.gs-mcp-note, .gs-mcp-empty, .gs-mcp-status { margin: 0; font-size: 12px; line-height: 1.4; color: rgba(255,255,255,0.65); }
+		.gs-mcp-status.error { color: #fca5a5; }
+		.gs-mcp-add { display: flex; flex-wrap: wrap; gap: 6px; }
+		.gs-mcp-add input, .gs-mcp-add select { min-height: 36px; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.35)); background: rgba(255,255,255,0.08); color: #fff; padding: 6px 8px; font: 14px/1.3 inherit; }
+		.gs-mcp-add input[name="url"] { flex: 1 1 180px; min-width: 0; }
+		.gs-mcp-server { border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+		.gs-mcp-server-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
+		.gs-mcp-url { color: rgba(255,255,255,0.55); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		.gs-mcp-actions { display: flex; gap: 6px; }
+		.gs-mcp-tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+		.gs-mcp-tools li { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.35; }
+		.dchat-mcp-call { margin: 4px 10px; border: 1px solid rgba(129,140,248,0.45); border-radius: 8px; background: rgba(79,70,229,0.12); color: #e0e7ff; font-size: 12px; }
+		.dchat-mcp-call summary { cursor: pointer; padding: 6px 8px; }
+		.dchat-mcp-call pre { margin: 0; padding: 6px 8px 8px; white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; color: #fff; }
 		.dchat-community-section,
 		.dchat-chat-section { display: none; flex-direction: column; flex: 1; min-height: 0; }
 		.dchat-community-section.active,
@@ -2985,32 +3706,63 @@
 			border-radius: 10px;
 			background: rgba(0, 0, 0, 0.35);
 			overflow: hidden;
+			/* One size for the textarea caret and the highlight behind it.
+			   A later phone rule raises this; both layers read it. */
+			--gs-code-font-size: 12px;
+			--gs-code-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 		}
 		.dchat-code-editor-wrap:focus-within {
 			border-color: rgba(99, 102, 241, 0.55);
 			background: rgba(0, 0, 0, 0.45);
 		}
-		.dchat-code-highlight {
-			position: absolute;
-			inset: 0;
+		/* The caret is drawn by the textarea. The coloured text is the <pre>
+		   underneath. Same font, padding, nowrap, and scrollbar gutter, or a
+		   long line wraps in only one layer and the caret sits in empty space. */
+		.dchat-code-highlight,
+		#dchat-code-editor {
+			box-sizing: border-box;
 			margin: 0;
 			padding: 10px 12px;
-			overflow: hidden;
-			pointer-events: none;
+			border: none;
 			white-space: pre;
 			word-wrap: normal;
 			overflow-wrap: normal;
+			word-break: normal;
 			tab-size: 2;
-			font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-			font-size: 12px;
+			font-family: var(--gs-code-font);
+			font-size: var(--gs-code-font-size);
+			font-weight: 400;
+			font-style: normal;
 			line-height: 1.45;
+			letter-spacing: 0;
+			word-spacing: 0;
+			font-variant-ligatures: none;
+			font-feature-settings: "liga" 0, "calt" 0;
+			text-indent: 0;
+			text-transform: none;
+			overflow: auto;
+			scrollbar-width: thin;
+			scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+		}
+		.dchat-code-highlight {
+			position: absolute;
+			inset: 0;
+			pointer-events: none;
 			color: #e2e8f0;
-			box-sizing: border-box;
+			/* Invisible gutter: same thickness as the textarea scrollbar so the
+			   scrollports match, without painting a second thumb on top. */
+			scrollbar-color: transparent transparent;
 		}
 		.dchat-code-highlight code {
 			font: inherit;
+			letter-spacing: inherit;
 			color: inherit;
 			display: block;
+			white-space: inherit;
+			word-break: inherit;
+			overflow-wrap: inherit;
+			width: max-content;
+			min-width: 100%;
 		}
 		.dchat-code-highlight .tok-keyword { color: #c4b5fd; }
 		.dchat-code-highlight .tok-string { color: #86efac; }
@@ -3025,21 +3777,13 @@
 			width: 100%;
 			height: 100%;
 			min-height: 0;
-			box-sizing: border-box;
 			resize: none;
-			border: none;
 			border-radius: 0;
 			background: transparent;
 			color: transparent;
 			caret-color: #e2e8f0;
 			-webkit-text-fill-color: transparent;
-			font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-			font-size: 12px;
-			line-height: 1.45;
-			padding: 10px 12px;
 			outline: none;
-			tab-size: 2;
-			overflow: auto;
 		}
 		#dchat-code-editor::placeholder {
 			color: rgba(255, 255, 255, 0.72);
@@ -3055,10 +3799,11 @@
 		@media (max-width: 720px) {
 			#desktop-chat-input,
 			#desktop-chat select,
-			#desktop-chat textarea,
-			#dchat-code-editor {
+			#desktop-chat textarea {
 				font-size: 16px;
 			}
+			/* Same size on the highlight, or the caret drifts on a narrow panel. */
+			.dchat-code-editor-wrap { --gs-code-font-size: 16px; }
 			.dchat-resize.edge-n { top: 0; }
 			.dchat-resize.edge-s { bottom: 0; }
 			.dchat-resize.edge-e { right: 0; }
@@ -3068,7 +3813,9 @@
 			.dchat-resize.corner-sw { bottom: 0; left: 0; }
 			.dchat-resize.corner-se { bottom: 0; right: 0; }
 		}
-		#dchat-code-editor::-webkit-scrollbar { width: 8px; }
+		.dchat-code-highlight::-webkit-scrollbar,
+		#dchat-code-editor::-webkit-scrollbar { width: 8px; height: 8px; }
+		.dchat-code-highlight::-webkit-scrollbar-thumb { background: transparent; }
 		#dchat-code-editor::-webkit-scrollbar-thumb {
 			background: rgba(255, 255, 255, 0.15);
 			border-radius: 4px;
@@ -3126,6 +3873,7 @@
 		html.gs-phone #desktop-chat input,
 		html.gs-phone #desktop-chat select,
 		html.gs-phone #desktop-chat textarea { font-size: 16px; } /* no iOS focus zoom */
+		html.gs-phone .dchat-code-editor-wrap { --gs-code-font-size: 16px; }
 		/* Header: the decorative title gives way; bigger minimize / expand
 		   buttons. No extra left padding — the old page-level Hide UI
 		   button that sat over the start of the header is gone. */
@@ -3172,7 +3920,9 @@
 		html.gs-phone #dchat-prompt-editor { font-size: 16px; min-height: 140px; }
 		html.gs-phone #dchat-prompt-actions .dchat-btn { min-height: 44px; }
 		html.gs-phone #dchat-custom-prompt-pill { min-height: 44px; }
-		html.gs-phone #desktop-model-row { padding: 6px 12px; }
+		html.gs-phone #desktop-model-row { padding: 6px 12px; flex-wrap: wrap; }
+		html.gs-phone #gs-token-pill { min-height: 44px; font-size: 14px; }
+		html.gs-phone #gs-token-pop { left: 8px; right: 8px; width: auto; max-width: none; }
 		/* Chat input: attach / camera / mic / history go behind a "More" (+)
 		   button, so the compose row is just [+] [message] [Send]. */
 		#desktop-chat-more { display: none; }
@@ -3259,7 +4009,6 @@
 		html.gs-kb-chat #dchat-chat-subtabs,
 		html.gs-kb-chat #dchat-community-subtabs,
 		html.gs-kb-chat #desktop-model-row,
-		html.gs-kb-chat #desktop-ollama-model-row,
 		html.gs-kb-chat #desktop-agent-row,
 		html.gs-kb-chat #desktop-chat-tools-row,
 		html.gs-kb-chat #dchat-code-hint,
@@ -3608,6 +4357,18 @@
 				<button type="button" id="gs-chatbots-pair">Pair agent</button>
 				<span id="gs-chatbots-pair-status"></span>
 				<div id="gs-chatbots-pair-code" hidden></div>
+				<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
+					<div class="gs-agent-mcp-actions">
+						<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
+						<details class="gs-agent-mcp-more">
+							<summary>More</summary>
+							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
+							<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
+							<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
+						</details>
+					</div>
+					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+				</div>
 				<label id="gs-chatbots-use-agent-label" for="gs-chatbots-use-agent">
 					<input type="checkbox" id="gs-chatbots-use-agent" />
 					Use external agent for chatbots
@@ -3615,7 +4376,12 @@
 				<label id="gs-chatbots-model-label" for="gs-chatbots-model">Model
 					<select id="gs-chatbots-model" aria-label="Chatbot model"></select>
 				</label>
+				<label id="gs-chatbots-use-mcp-label" for="gs-chatbots-use-mcp">
+					<input type="checkbox" id="gs-chatbots-use-mcp" />
+					Use MCP tools
+				</label>
 			</div>
+			<div id="gs-chatbots-mcp"></div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
 			<form id="gs-chatbots-form">
@@ -3630,17 +4396,21 @@
 				<button type="button" class="dchat-subtab active" data-chat-section="scene">Scene</button>
 				<button type="button" class="dchat-subtab" data-chat-section="theme">Theme</button>
 				<button type="button" class="dchat-subtab" data-chat-section="prompt" title="View and edit the Scene chat prompt">Prompt</button>
+				<button type="button" class="dchat-subtab" data-chat-section="mcp" title="Remote MCP servers and their tools">MCP</button>
 			</div>
 			<!-- Model and pairing sit above Scene / Theme / Prompt so the Theme
 			     tab shows the same status as Scene. One menu, not a second. -->
 			<div id="desktop-model-row">
 				<label for="desktop-model-select">Model:</label>
 				<select id="desktop-model-select"></select>
+				<div id="gs-token-wrap">
+					<button type="button" id="gs-token-pill" aria-expanded="false" aria-controls="gs-token-pop">Tokens…</button>
+					<div id="gs-token-pop" hidden role="dialog" aria-label="Community token budget">
+						<p>Tokens left for community chat, from the budgets on this server.</p>
+						<ul id="gs-token-list"></ul>
+					</div>
+				</div>
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
-			</div>
-			<div id="desktop-ollama-model-row" style="display:none;">
-				<label for="desktop-ollama-model-select">Local model:</label>
-				<select id="desktop-ollama-model-select"></select>
 			</div>
 			<div id="desktop-agent-row">
 				<div id="desktop-agent-head">
@@ -3655,6 +4425,18 @@
 				<div id="desktop-agent-code" hidden>
 					<div id="desktop-agent-code-value"></div>
 					<div id="desktop-agent-expiry"></div>
+				</div>
+				<div id="desktop-agent-mcp" class="gs-agent-mcp" hidden>
+					<div class="gs-agent-mcp-actions">
+						<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
+						<details class="gs-agent-mcp-more">
+							<summary>More</summary>
+							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
+							<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
+							<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
+						</details>
+					</div>
+					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
 				</div>
 				<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 			</div>
@@ -3677,6 +4459,10 @@
 						<button id="desktop-send-button">Send</button>
 					</div>
 				</div>
+			</div>
+
+			<div id="dchat-chat-section-mcp" class="dchat-chat-section">
+				<div id="gs-mcp-panel"></div>
 			</div>
 
 			<div id="dchat-chat-section-prompt" class="dchat-chat-section">
@@ -3769,7 +4555,12 @@
 				<div id="dchat-hdri">
 					<div class="dchat-section-label" style="margin-bottom:8px">360 / HDRI Environment</div>
 					<div style="font-size:12px;color:rgba(255,255,255,0.72);margin-bottom:8px">
-						Equirectangular image for lighting and optional background (.hdr, .exr, .jpg, .png).
+						Equirectangular image for lighting and optional background (.hdr, .exr, .jpg, .png). Presets are CC0 HDRIs from Poly Haven.
+					</div>
+					<div id="dchat-hdri-presets" class="dchat-hdri-presets" role="group" aria-label="HDRI presets"></div>
+					<div class="dchat-hdri-look">
+						<label>Intensity <input type="number" id="dchat-hdri-intensity" min="0" max="4" step="0.05" value="1" aria-label="HDRI intensity" /></label>
+						<label>Rotation <input type="number" id="dchat-hdri-rotation" min="-180" max="180" step="1" value="0" aria-label="HDRI rotation in degrees" /></label>
 					</div>
 					<input type="file" id="dchat-hdri-file" accept=".hdr,.exr,.jpg,.jpeg,.png,.webp,image/*,application/octet-stream" hidden />
 					<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px">
@@ -3845,6 +4636,10 @@
 					<div id="dchat-origin-readout" aria-live="polite">Not rotated</div>
 					<button type="button" id="dchat-origin-reset" class="dchat-btn secondary" style="width:100%;margin-top:8px">Reset origin</button>
 				</div>
+				<div id="dchat-clear-scene">
+					<div class="dchat-section-label" style="margin-bottom:8px">Scene</div>
+					<button type="button" id="dchat-clear-scene-btn" class="dchat-btn secondary" data-action="scenes:clear">Clear All From Scene</button>
+				</div>
 			</div>
 		</div>
 
@@ -3871,7 +4666,7 @@
 				<div id="dchat-code-hint">Generated VR program (active scene + chat blocks). Apply (or Live) hot reloads only the blocks you changed and keeps positions, scores and other state; Full reset rebuilds everything from scratch.</div>
 				<div class="dchat-code-editor-wrap">
 					<pre class="dchat-code-highlight" aria-hidden="true"><code id="dchat-code-highlight"></code></pre>
-					<textarea id="dchat-code-editor" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="// vr-exec blocks appear here after chat generates them…"></textarea>
+					<textarea id="dchat-code-editor" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="// vr-exec blocks appear here after chat generates them…"></textarea>
 				</div>
 			</div>
 		</div>
@@ -3879,14 +4674,26 @@
 		<div id="dchat-panel-community" class="dchat-panel">
 			<div id="dchat-community" style="display:flex;flex-direction:column;flex:1;min-height:0">
 				<div id="dchat-community-subtabs">
-					<button type="button" class="dchat-subtab active" data-community-section="scenes">Scenes</button>
-					<button type="button" class="dchat-subtab" data-community-section="genres">Genres</button>
+					<button type="button" class="dchat-subtab active" data-community-section="scenes">Store</button>
 					<button type="button" class="dchat-subtab" data-community-section="themes">Themes</button>
 				</div>
 
 				<div id="dchat-community-section-scenes" class="dchat-community-section active">
 					<div id="dchat-community-buttons"></div>
-					<p class="dchat-community-loadhint">Loading a scene replaces the current one, chat history included.</p>
+					<div id="gs-store-bar">
+						<input id="gs-store-search" type="search" placeholder="Search scenes" aria-label="Search scenes" autocomplete="off" />
+						<div id="gs-store-order" role="group" aria-label="Sort by creation time">
+							<button type="button" data-order="newest" class="active" aria-pressed="true">Newest first</button>
+							<button type="button" data-order="oldest" aria-pressed="false">Oldest first</button>
+						</div>
+						<select id="gs-store-when" aria-label="Created">
+							<option value="">Any time</option>
+							<option value="week">This week</option>
+							<option value="month">This month</option>
+							<option value="year">This year</option>
+						</select>
+						<div id="gs-store-chips" role="tablist" aria-label="Genres"></div>
+					</div>
 					<div id="dchat-community-list"></div>
 				</div>
 
@@ -4035,6 +4842,7 @@
 				<div class="dchat-controls-help gs-tech-mode-desc">
 					Shows advanced setup (permissions outside normal browser operation, developer tools), outlined in green. Saved in this browser.
 				</div>
+				<p id="gs-voice-engine" class="dchat-controls-help"></p>
 				<div class="dchat-controls-help" data-gs-technical>
 					These steps go outside normal browser use; only follow them if you know you need them.
 				</div>
@@ -4140,11 +4948,14 @@
 	<!--
 		GS dependencies (see the Dependencies tab). This classic script runs
 		before main.js and injects the <script> tag for every library that is
-		switched on (ammo.js and p5.js are off by default; THREE.js is built in).
-		Local copies are tried first,
-		then a pinned CDN copy. Scene code gets libraries with gsRequire():
+		switched on (ammo.js, p5.js, TTS and Tripo AI are off by default;
+		THREE.js is built in). Local copies are tried first,
+		then a pinned CDN copy. TTS (meSpeak) and Tripo AI stay lazy: they load
+		on first use, not at startup. Scene code gets libraries with gsRequire():
 		  const Ammo = await gsRequire('ammo');  // initialised ammo.js (Bullet physics)
 		  const p5 = await gsRequire('p5');      // p5.js constructor (instance mode)
+		  const tts = await gsRequire('tts');    // GS.tts (meSpeak, when forced or needed)
+		  const tripo = await gsRequire('tripo'); // GS.tripo, when Tripo AI is on
 		main.js adds the other page helpers scene code can use:
 		  gsCreateCanvasSurface({ context: '2d' | 'webgl2' })  // canvas on a panel in the scene
 		  await gsCreateP5Surface((p) => { ... })               // p5 sketch on a panel
@@ -4174,6 +4985,18 @@
 				src: 'https://cdn.jsdelivr.net/npm/p5@1.11.13/lib/p5.min.js',
 				fallbackSrc: 'https://unpkg.com/p5@1.11.13/lib/p5.min.js',
 				homepage: 'https://p5js.org'
+			},
+			{
+				id: 'tts', name: 'In-browser TTS', version: 'meSpeak 2.0.7 \u00b7 GPL-3.0', defaultEnabled: false, lazy: true,
+				description: 'Offline speech for browsers without speechSynthesis. GS.tts.speak(text, { voice, rate }) uses the browser voice when it exists, and meSpeak (eSpeak, about 1.6 MB) otherwise. Turn this on to force meSpeak. The files load on the first spoken line.',
+				src: './vendor_modules/mespeak/mespeak.js',
+				homepage: 'https://www.masswerk.at/mespeak/'
+			},
+			{
+				id: 'tripo', name: 'Tripo AI', version: 'text and image to 3D', defaultEnabled: false, lazy: true, kind: 'api',
+				description: 'When this is on, GS.tripo.textTo3D(prompt), imageTo3D(url), rig(model) and animate(rigged, name) run here. The API key never reaches the page. Results are cached and new jobs are rate-limited.',
+				src: 'proxied through /api/model-gen',
+				homepage: 'https://www.tripo3d.ai/'
 			}
 		];
 		var byId = {};
@@ -4234,6 +5057,11 @@
 			var d = byId[id];
 			if (!d) return Promise.reject(new Error('Unknown dependency "' + id + '"'));
 			if (d.builtIn) return Promise.resolve();
+			if (d.kind === 'api') {
+				setStatus(id, enabled[id] ? 'loaded' : 'idle');
+				loading[id] = Promise.resolve();
+				return loading[id];
+			}
 			if (loading[id]) return loading[id];
 			setStatus(id, 'loading');
 			loading[id] = injectScript(d.src).catch(function (err) {
@@ -4263,6 +5091,22 @@
 				ready[id] = modules.three ? Promise.resolve(modules.three) : import('three').then(function (m) { return (modules.three = m); });
 				return ready[id];
 			}
+			if (d.kind === 'api') {
+				ready[id] = Promise.resolve().then(function () {
+					var provide = window.__gsProvideDep && window.__gsProvideDep[id];
+					if (typeof provide !== 'function') throw new Error(d.name + ' is not available yet');
+					setStatus(id, 'loaded');
+					return provide();
+				}).then(function (lib) {
+					modules[id] = lib;
+					return lib;
+				}, function (err) {
+					delete ready[id];
+					setStatus(id, 'error');
+					throw err;
+				});
+				return ready[id];
+			}
 			ready[id] = loadScript(id).then(function () {
 				if (id === 'ammo') {
 					var factory = window.Ammo;
@@ -4275,6 +5119,11 @@
 				if (id === 'p5') {
 					if (typeof window.p5 !== 'function') throw new Error('p5.js loaded but window.p5 is missing');
 					return window.p5;
+				}
+				if (id === 'tts') {
+					var boot = window.__gsBootTts;
+					if (typeof boot !== 'function') throw new Error('TTS is not ready');
+					return boot();
 				}
 				return undefined;
 			}).then(function (lib) {
@@ -4311,19 +5160,25 @@
 				enabled[id] = !!on;
 				explicit[id] = true;
 				persist();
+				if (d.kind === 'api') setStatus(id, on ? 'loaded' : 'idle');
 				emit();
-				if (on) loadScript(id).catch(function (err) { console.error('[GS]', err); });
+				if (on && !d.lazy && d.kind !== 'api') loadScript(id).catch(function (err) { console.error('[GS]', err); });
 			},
 			load: loadScript,
 			require: gsRequire,
+			setStatus: setStatus,
 			onChange: function (fn) { listeners.push(fn); }
 		};
 		window.gsRequire = gsRequire;
 
 		LIST.forEach(function (d) {
-			// p5.js is large. It loads when a sketch calls gsRequire('p5') or
-			// the user turns the checkbox on, not on every visit.
-			if (!d.builtIn && enabled[d.id] && d.id !== 'p5') loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
+			if (d.kind === 'api') {
+				if (enabled[d.id]) setStatus(d.id, 'loaded');
+				return;
+			}
+			// p5.js and meSpeak are large. They load when scene code asks, or
+			// (p5 only) when the user turns the checkbox on. Not on every visit.
+			if (!d.builtIn && enabled[d.id] && !d.lazy && d.id !== 'p5') loadScript(d.id).catch(function (err) { console.error('[GS]', err); });
 		});
 	})();
 	</script>

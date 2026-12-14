@@ -1,31 +1,20 @@
-# Mic (speech-to-text) suite
+# Mic (speech-to-text)
 
-Headless Chrome with a fake microphone (`--use-fake-device-for-media-stream`,
-`--use-file-for-fake-audio-capture=<wav>`), puppeteer-core 24.43.1, and IWER
-(Meta Quest 3) for the VR part. **`/api/chat` is always stubbed** (CDP Fetch,
-scoped to `<BASE origin>/api/*`), so no test ever reaches a real model.
+Web Speech API is the primary engine. Whisper Tiny (transformers.js) is the
+fallback when `SpeechRecognition` is missing or fails with `network` /
+`service-not-allowed`.
 
-Setup: `npm install` (or symlink `node_modules` to `../vr-windows/node_modules`),
-`python3 make-fixtures.py` (noise / continuous / beep WAVs), then serve
-`site-source` with fake keys:
+`webspeech.mjs` mocks `SpeechRecognition` and asserts that a final phrase is
+sent, `no-speech` restarts, `not-allowed` stops, and no Whisper or Hugging
+Face request is made. A second page removes the API.
 
-    CLAUDE_API_KEY=fake OPENAI_API_KEY=fake PORT=3493 node server.js
-    BASE=https://localhost:3493 node test.mjs   # desktop + phone (~5 min, downloads Whisper once)
-    BASE=https://localhost:3493 node vr.mjs     # IWER Quest 3
+`test.mjs` is the restored Whisper suite. `common.mjs` hides
+`SpeechRecognition` so Chrome takes the fallback, then checks download
+progress, listening, transcription, VAD, and permission errors. It needs the
+fixtures from `make-fixtures.py` and a local GS server:
 
-Screenshots go to `$SHOT_DIR` (default `/workspace/gs-mic-shots`). The Whisper
-model is cached in `$MIC_PROFILE` (default `/tmp/gs-mic-test-profile`); the
-first desktop scenario always uses a fresh profile to exercise the download.
+    python3 make-fixtures.py
+    BASE=http://127.0.0.1:3694 node test.mjs
 
-`test.mjs`: fresh profile + speech (loading % → listening → transcribed and
-auto-sent), noisy room, noise only (nothing sent, idle recording rotated),
-beeps (no `[BEEP]`-style filler sent), continuous sound (cut at ~15 s),
-permission denied, no microphone, phone 390×844.
-
-`vr.mjs`: Enter VR asks for the mic only when `gs.micUsed` is set and the
-permission is still "prompt"; ray-click 🎤 in the VR menu (status line in the
-menu + HUD, speech sent); push-to-talk on A; blocked mic in VR shows the
-Quest "Settings › Apps › Browser" hint.
-
-Note: don't use Puppeteer's `setRequestInterception(true)` here — it stalls
-the Whisper Web Worker's ONNX wasm fetches (the model never reports ready).
+`vr.mjs` is the restored Quest push-to-talk harness (IWER). It also hides
+`SpeechRecognition`, so A/X uses Whisper.

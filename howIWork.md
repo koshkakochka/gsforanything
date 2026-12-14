@@ -61,6 +61,7 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 | `site-source/vrWindows.js` | The one VR window path: DOM element → `htmlInCanvas.js` paint → textured plane, plus ray hover/click/drag/scroll and text-field focus for the menu, keyboard and HUD windows. |
 | `site-source/htmlInCanvas.js` | Paints a live DOM subtree into a 2D canvas for the VR windows. Prefers the WICG HTML-in-Canvas API (`drawElementImage`) when the browser has it, and falls back to a DOM walker that samples the same node. |
 | `site-source/sceneGenre.js` | Community genre + sub-genre list, sanitizer, and the shared picker used by the Publish modal and every Community tile. The Genres tab filters the grid with All / Uncategorized / genre / sub-genre. Stored on scene metadata (Worker KV and Vercel); older scenes are uncategorized. |
+| `site-source/sceneEnvironment.js` | Atmosphere saved with a scene and the `GS.environment` helpers: background colour, HDRI presets (CC0 Poly Haven 1k), fog, default light intensities, tone-mapping exposure. |
 | `site-source/exporter.js` | Share tab + 3D export: collects user content (plus the scene code's directional/point/spot lights; not GS's default rig, ambient or hemisphere), GLB and self-contained .gltf (GLTFExporter, KHR_lights_punctual), binary FBX 7.4 writer, OBJ+MTL+textures .zip, Blender .zip (.glb + `open_in_blender.py`), the export dialog and the Share tab content. Share link reuses main.js `shareCurrentScene()` → the Community share modal / upload flow. In VR the Share tab is used as-is inside the menu window. |
 | `site-source/webglGuard.js` | Creates the one WebGLRenderer: if the browser refuses WebGL it shows a "3D graphics are unavailable" page; on context loss it waits for one restore, then stops with a Reload button instead of looping. |
 | `site-source/threejsAddons/ARButton.js` | Enter-session button; requests the immersive WebXR session with `local-floor` + `dom-overlay`. |
@@ -103,6 +104,16 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 5. **Auto-fix:** if a block throws, the app sends the failing code + error to
    `/api/fix-code` (a second Claude call with `FIX_CODE_PROMPT`) and retries up to
    3 times, reporting the outcome in chat.
+
+### Scene atmosphere (colour, HDRI, lights)
+
+Chat code sets the time of day with `GS.environment` (also `gs.environment`). It goes through the Environment tab, so Select Color, the HDRI preset buttons, the URL, intensity, rotation, and Use as background stay in sync.
+
+- `GS.environment.setColor('#0b1530')` — 3D clear colour, the VR sky when no HDRI is showing, and the flat 2D page background.
+- `await GS.environment.setHDRI('night', { intensity: 0.35, rotation: 0, background: true })` — a preset id or an https equirectangular URL. Presets (CC0, Poly Haven, 1k): `day`, `sunset`, `night`, `night-park`.
+- `GS.environment.clearHDRI()`, `setLights({ ambient, sun, exposure })`, `setFog({ color, near, far })` or `{ color, density }` or `null`, `setExposure(n)`, `get()`, `reset()`.
+
+Night is a dark navy plus the `night` or `night-park` preset and dimmer default lights. Sunset uses `sunset`. A scene file stores `environment` (colour, fog, lights, exposure, preset, intensity, rotation) and `environmentHdri` (the URL). Loading a scene that doesn't set one restores the default colour, fog, and lights; a previous scene's HDRI is dropped and the viewer's own saved URL comes back if they have one. External agents can call the `gs_environment` MCP tool, which posts the same `vr-exec`. `gs_scene` includes the current atmosphere.
 
 ### Environment, Dependencies & game controllers
 
@@ -329,15 +340,14 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
   that opens when the ray clicks a text field (and closes with **Done**) — used
   instead of the Quest system keyboard, which crashes the browser inside an
   immersive session. Text fields are not DOM-focused in VR for the same reason.
-- **Speech-to-text** (cross-platform, no API key): audio is captured with
-  `getUserMedia` + `MediaRecorder` and transcribed **locally in the browser** by
-  Whisper via transformers.js (loaded on demand from a CDN, cached after first
-  use). Two modes:
-  - **Always-on** (MIC button): a voice-activity detector segments speech and
-    auto-sends each finished utterance.
-  - **Push-to-talk** (A/X button): records while held, sends on release.
-  The VAD is pumped from the XR animation loop (not `requestAnimationFrame`, which
-  pauses during immersive sessions).
+- **Speech-to-text** prefers the browser Web Speech API
+  (`SpeechRecognition` / `webkitSpeechRecognition`): continuous recognition,
+  interim results, each final phrase sent to chat. If that API is missing
+  (Firefox, Quest Browser, most headsets) or it fails with `network` or
+  `service-not-allowed`, GS falls back to in-browser Whisper Tiny
+  (transformers.js, loaded only then) with MediaRecorder and a voice-activity
+  meter. Push-to-talk (A/X) uses whichever engine is active. The meter runs
+  only while Whisper is listening.
 
 ### HUD & UI management
 
@@ -361,7 +371,7 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
 ## Rendering loop
 
 `renderer.setAnimationLoop` runs every frame (in both windowed and immersive
-modes) and: computes frame `dt`, pumps the mic VAD, billboards panels, updates
+modes) and: computes frame `dt`, billboards panels, updates
 reticles/hover, polls controller buttons, applies locomotion or scrolling, runs
 any user animation callbacks in `window._vrAnimations`, and renders the scene.
 
@@ -383,6 +393,5 @@ any user animation callbacks in `window._vrAnimations`, and renders the scene.
 - Panel sizes/gaps: `*_PANEL_WIDTH/HEIGHT/GAP`.
 - Movement: `MOVE_SPEED`, `TURN_SPEED`; scrolling: `SCROLL_SPEED`,
   `THUMBSTICK_DEADZONE`.
-- Speech: `STT_MODEL` (`Xenova/whisper-tiny.en`), `STT_CDN`, `VAD_RMS_THRESHOLD`,
-  `VAD_SILENCE_MS`.
+- Speech: Web Speech API, language `navigator.language`. No model constant.
 - Model: `model: 'claude-sonnet-5'` in `server.js` (`callClaudeAPI`).

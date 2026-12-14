@@ -67,7 +67,7 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   await walk(); const moved = await state();
   ok(`${T} arrow keys in Orbit pan the pivot (rig stays at the origin)`, !near0(moved.pivot) && near0(moved.rig), JSON.stringify(r3(moved.pivot)));
   { const bp = await behaviouralPivot(); const s2 = await state(); ok(`${T} after panning, Orbit still rotates around its own pivot (camera aims at it)`, bp && s2.pivot.every((v, i) => Math.abs(v - bp[i]) < 0.03), `api=${JSON.stringify(r3(s2.pivot))} measured=${JSON.stringify(r3(bp || []))}`); }
-  await tab('scenes'); await p.click('[data-action="scenes:clear"]'); await sleep(800); await tab('chat');
+  await tab('env'); await p.click('[data-action="scenes:clear"]'); await sleep(800); await tab('chat');
   await pivotCase('after Clear scene');
   await walk();
   const input = await p.$('#scene-file-input'); await input.uploadFile(SCENE); await sleep(1500);

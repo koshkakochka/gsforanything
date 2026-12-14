@@ -34,6 +34,10 @@ export async function open({ wav = null, grant = true, fresh = false, iwer = nul
 	await p.setViewport(viewport);
 	if (iwer) await p.evaluateOnNewDocument(iwer + '\n;window.__xrDevice = new IWER.XRDevice(IWER.metaQuest3); window.__xrDevice.installRuntime({ forceInstall: true });');
 	await p.evaluateOnNewDocument(() => {
+		// Force the Whisper fallback. Chrome has SpeechRecognition; these
+		// scenarios are the no-API path (Firefox, Quest Browser).
+		Object.defineProperty(window, 'SpeechRecognition', { configurable: true, writable: true, value: undefined });
+		Object.defineProperty(window, 'webkitSpeechRecognition', { configurable: true, writable: true, value: undefined });
 		if (!sessionStorage.getItem('__micSeeded')) { sessionStorage.setItem('__micSeeded', '1'); localStorage.removeItem('gs.micUsed'); }
 		const T = (window.__micT = { gum: 0, gumOk: 0, gumErr: [], streams: [], recStarts: 0, recStops: 0 });
 		const md = navigator.mediaDevices; const o = md.getUserMedia.bind(md);

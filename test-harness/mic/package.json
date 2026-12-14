@@ -2,7 +2,7 @@
   "name": "gs-mic-test",
   "private": true,
   "type": "module",
-  "description": "Headless checks for the mic button: visible status, permission states, Whisper download progress, adaptive VAD, 15 s cap, filler filtering, and VR (IWER Quest 3).",
+  "description": "Headless checks for Web Speech always-on voice input, including a browser with no SpeechRecognition.",
   "dependencies": {
     "puppeteer-core": "24.43.1"
   }

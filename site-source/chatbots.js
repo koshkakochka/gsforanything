@@ -2,6 +2,9 @@
 // from POST /api/chatbots so the model key stays on the server. The Chatbots
 // tab is one subtab per bot plus a Group view of every message.
 
+import { callEnabledTool, enabledToolDefs, fillMcpCall, MCP_MAX_STEPS } from "./mcpChat.js";
+import { isAbortError, iterateNormalizedSse } from "./llmStream.js";
+
 const COLORS = ["#f472b6", "#38bdf8", "#a3e635", "#fbbf24", "#c4b5fd", "#fb7185", "#2dd4bf", "#fdba74"];
 const CHATBOT_MODEL_DEFAULT = "openai-sol";
 const GENERATED = ["Nova", "Pip", "Lumen", "Moss", "Quinn", "Wren", "Sable", "Indy"];
@@ -11,6 +14,20 @@ export function splitEmotion(raw) {
 	const match = text.match(/^\[(happy|sad|surprised|thinking|angry|neutral)\]\s*/i);
 	if (!match) return { emotion: "neutral", text };
 	return { emotion: match[1].toLowerCase(), text: text.slice(match[0].length).trim() };
+}
+
+// While the leading [emotion] tag is still arriving, hold it back so a speech
+// bubble does not flash the brackets. Once the tag closes, or the text is
+// clearly not a tag, the visible words can render.
+export function splitEmotionLive(raw) {
+	const text = String(raw || "");
+	const match = text.match(/^\[(happy|sad|surprised|thinking|angry|neutral)\]\s*/i);
+	if (match) return { emotion: match[1].toLowerCase(), text: text.slice(match[0].length), ready: true };
+	const trimmed = text.trimStart();
+	if (trimmed.startsWith("[") && !trimmed.includes("]") && !trimmed.includes("\n") && trimmed.length < 16) {
+		return { emotion: "neutral", text: "", ready: false };
+	}
+	return { emotion: "neutral", text: text.trim(), ready: true };
 }
 
 export function uniqueBotName(wanted, existing) {
@@ -35,6 +52,7 @@ export function groupTranscript(bots) {
 				ts: message.ts,
 				role: message.role,
 				text: message.text,
+				mcpCall: message.mcpCall,
 				botId: bot.id,
 				botName: bot.name,
 				color: bot.color,
@@ -60,6 +78,8 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	let seq = 0;
 	let view = "group";
 	let sending = false;
+	let chatbotAbort = null;
+	const chatbotSendQueue = [];
 
 	const subtabs = () => document.getElementById("gs-chatbots-subtabs");
 	const log = () => document.getElementById("gs-chatbots-log");
@@ -142,12 +162,20 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			who.textContent = row.role === "user" ? (view === "group" ? `You → ${row.botName}` : "You") : row.botName;
 			const body = document.createElement("div");
 			body.className = "gs-chatbot-text";
-			body.textContent = row.text;
+			if (row.mcpCall) {
+				const details = document.createElement("details");
+				fillMcpCall(details, row.mcpCall);
+				body.appendChild(details);
+			} else body.textContent = row.text;
 			item.append(who, body);
 			box.appendChild(item);
 		}
 		box.scrollTop = box.scrollHeight;
-		if (sendBtn()) sendBtn().disabled = sending || !ordered().length;
+		const btn = sendBtn();
+		if (btn) {
+			btn.disabled = !ordered().length && !sending;
+			btn.textContent = sending && chatbotAbort ? "Stop" : "Send";
+		}
 	}
 
 	function useAgent() {
@@ -159,23 +187,50 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		return chosen || CHATBOT_MODEL_DEFAULT;
 	}
 
-	async function askModel(bot) {
+	function botUsesMcp(bot) {
+		if (typeof bot?.mcp === "boolean") return bot.mcp;
+		return !!document.getElementById("gs-chatbots-use-mcp")?.checked;
+	}
+
+	async function askModel(bot, onDelta) {
 		const backend = bot.pinnedModel || selectedModel();
+		const blocked = window.gsTokenBlockMessage?.(backend);
+		if (blocked) throw new Error(blocked);
+		const signal = chatbotAbort?.signal;
 		const response = await fetch("/api/chatbots", {
 			method: "POST",
+			signal,
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({
 				model: backend,
 				systemPrompt: bot.systemPrompt,
-				messages: bot.messages.map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
+				stream: true,
+				messages: bot.messages.filter((message) => !message.pending && !message.streaming).map((message) => {
+					if (message.role === "tool") return { role: "tool", toolCallId: message.toolCallId, name: message.name, content: message.text, isError: !!message.mcpCall?.error };
+					if (message.toolCalls) return { role: "assistant", content: message.text || "", toolCalls: message.toolCalls };
+					return { role: message.role === "user" ? "user" : "assistant", content: message.text };
+				}),
+				tools: botUsesMcp(bot) ? enabledToolDefs() : [],
 			}),
 		});
-		const data = await response.json().catch(() => ({}));
-		if (!response.ok) throw new Error(data.error || "The chatbot did not answer.");
-		const reply = String(data.text || "").trim();
-		if (!reply) throw new Error("The chatbot returned nothing.");
-		if (data.model) bot.model = data.model;
-		return reply;
+		let text = "";
+		const toolCalls = [];
+		let modelName = "";
+		for await (const event of iterateNormalizedSse(response, signal)) {
+			if (event.type === "delta" && event.text) {
+				text += event.text;
+				if (onDelta) onDelta(text);
+			} else if (event.type === "tool_call" && event.name && event.arguments && typeof event.arguments === "object") {
+				toolCalls.push({ id: event.id || event.name, name: event.name, arguments: event.arguments });
+			} else if (event.type === "error") {
+				throw new Error(event.message || "The chatbot did not answer.");
+			} else if (event.type === "done" && event.model) modelName = event.model;
+		}
+		const reply = text.trim();
+		if (!reply && !toolCalls.length) throw new Error("The chatbot returned nothing.");
+		if (modelName) bot.model = modelName;
+		else bot.model = backend;
+		return { text: reply, toolCalls };
 	}
 
 	async function askAgent(bot) {
@@ -187,7 +242,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			id: bot.id,
 			name: bot.name,
 			systemPrompt: bot.systemPrompt,
-			messages: bot.messages.map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
+			messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 		};
 		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Do not include vr-exec.`;
 		const raw = await link.waitForAssistant("user", text, 20000, { channel: "chatbot" });
@@ -203,25 +258,137 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		}
 	}
 
-	async function ask(bot, text) {
-		bot.messages.push({ role: "user", text, ts: Date.now() });
+	function speakAloud(text, bot) {
+		const tts = window.GS && window.GS.tts;
+		const line = String(text || "").trim();
+		if (!tts || !line) return;
+		tts.speak(line, { voice: bot.voice || undefined, rate: bot.rate || 1 }).catch((err) => {
+			console.warn("[chatbots] tts", err);
+		});
+	}
+
+	function pushBotMessage(bot, entry) {
+		const idx = bot.messages.findIndex((message) => message.pending);
+		if (idx === -1) bot.messages.push(entry);
+		else bot.messages.splice(idx, 0, entry);
+	}
+
+	async function ask(bot, text, pendingMessage) {
+		if (pendingMessage) pendingMessage.pending = false;
+		else pushBotMessage(bot, { role: "user", text, ts: Date.now() });
 		render();
 		emit(bot, "thinking", { text });
+		if (bot.speak) window.GS?.tts?.stop?.();
+		const ownedAbort = !chatbotAbort;
+		if (ownedAbort) chatbotAbort = new AbortController();
+		bot.abort = chatbotAbort;
 		let reply = "";
-		if (useAgent()) {
-			try {
-				reply = await askAgent(bot);
-			} catch (err) {
-				const fallback = await askModel(bot);
-				reply = `${err.message || "The external agent did not reply."} Answering with the chatbot model instead.\n${fallback}`;
+		let live = null;
+		let streamed = "";
+		const takeDelta = (full) => {
+			const parsed = splitEmotionLive(full);
+			if (!parsed.ready || !parsed.text) return;
+			const visible = parsed.text;
+			const prev = live?.text || "";
+			if (!live) {
+				live = { role: "assistant", text: visible, ts: Date.now(), emotion: parsed.emotion, streaming: true };
+				pushBotMessage(bot, live);
+			} else {
+				live.text = visible;
+				live.emotion = parsed.emotion;
 			}
-		} else {
-			reply = await askModel(bot);
+			streamed = visible;
+			const detail = {
+				text: visible,
+				delta: visible.startsWith(prev) ? visible.slice(prev.length) : visible,
+				emotion: parsed.emotion,
+				raw: full,
+			};
+			emit(bot, "token", detail);
+			emit(bot, "stream", detail);
+			render();
+		};
+		try {
+			if (useAgent()) {
+				try {
+					reply = await askAgent(bot);
+				} catch (err) {
+					if (isAbortError(err) || chatbotAbort?.signal.aborted) throw err;
+					const fallback = await askModel(bot, takeDelta);
+					reply = `${err.message || "The external agent did not reply."} Answering with the chatbot model instead.\n${fallback.text || ""}`;
+					if (live) {
+						live.streaming = false;
+						live = null;
+					}
+				}
+			} else if (botUsesMcp(bot)) {
+				let steps = 0;
+				let turn = await askModel(bot, takeDelta);
+				while (turn.toolCalls?.length && steps < MCP_MAX_STEPS) {
+					steps++;
+					if (live) {
+						live.text = turn.text || live.text;
+						live.toolCalls = turn.toolCalls;
+						live.streaming = false;
+						live = null;
+					} else {
+						pushBotMessage(bot, { role: "assistant", text: turn.text || "", toolCalls: turn.toolCalls, ts: Date.now() });
+					}
+					for (const call of turn.toolCalls) {
+						let resultText = "";
+						let isError = false;
+						try {
+							const ran = await callEnabledTool(call.name, call.arguments);
+							resultText = ran.text || "";
+							isError = !!ran.isError;
+						} catch (err) {
+							resultText = err.message || "The tool call failed.";
+							isError = true;
+						}
+						pushBotMessage(bot, {
+							role: "tool",
+							text: resultText,
+							toolCallId: call.id,
+							name: call.name,
+							ts: Date.now(),
+							mcpCall: { name: call.name, args: call.arguments, result: resultText, error: isError },
+						});
+						render();
+					}
+					if (steps >= MCP_MAX_STEPS) {
+						reply = turn.text || "Stopped after too many tool calls.";
+						break;
+					}
+					turn = await askModel(bot, takeDelta);
+				}
+				if (!reply) reply = turn.text || "";
+			} else {
+				reply = (await askModel(bot, takeDelta)).text;
+			}
+			const parsed = splitEmotion(reply);
+			if (live) {
+				live.text = parsed.text || reply;
+				live.emotion = parsed.emotion;
+				live.streaming = false;
+			} else if (!(streamed && streamed === (parsed.text || reply))) {
+				pushBotMessage(bot, { role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
+			}
+			emit(bot, "reply", { text: parsed.text || reply, emotion: parsed.emotion, raw: reply });
+			if (bot.speak) speakAloud(parsed.text || reply, bot);
+			return parsed.text || reply;
+		} catch (err) {
+			if (isAbortError(err) || bot.abort?.signal.aborted) {
+				if (live) live.streaming = false;
+				else if (!streamed) pushBotMessage(bot, { role: "assistant", text: "Stopped.", ts: Date.now() });
+				return streamed || "";
+			}
+			throw err;
+		} finally {
+			if (bot.abort === chatbotAbort) bot.abort = null;
+			if (ownedAbort) chatbotAbort = null;
+			render();
+			window.gsRefreshTokenBudget?.();
 		}
-		const parsed = splitEmotion(reply);
-		bot.messages.push({ role: "assistant", text: parsed.text || reply, ts: Date.now(), emotion: parsed.emotion });
-		emit(bot, "reply", { text: parsed.text || reply, emotion: parsed.emotion, raw: reply });
-		return parsed.text || reply;
 	}
 
 	async function sendTo(bot, text) {
@@ -240,7 +407,11 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			pinnedModel: opts.model ? String(opts.model).slice(0, 80) : "",
 			systemPrompt: String(opts.systemPrompt || opts.prompt || "You are a character in this GS scene. Stay in character and answer in a few sentences.").slice(0, 4000),
 			messages: [],
-			listeners: { reply: new Set(), thinking: new Set() },
+			mcp: typeof opts.mcp === "boolean" ? opts.mcp : undefined,
+			listeners: { reply: new Set(), thinking: new Set(), token: new Set(), stream: new Set() },
+			speak: opts.speak === true,
+			voice: opts.voice ? String(opts.voice).slice(0, 80) : "",
+			rate: Number.isFinite(Number(opts.rate)) && Number(opts.rate) > 0 ? Number(opts.rate) : 1,
 			entity: null,
 		};
 		const handle = {
@@ -250,7 +421,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			send(text) { return sendTo(bot, String(text || "")); },
 			say(text) { return sendTo(bot, String(text || "")); },
 			on(event, fn) {
-				if ((event === "reply" || event === "thinking") && typeof fn === "function") bot.listeners[event].add(fn);
+				if ((event === "reply" || event === "thinking" || event === "token" || event === "stream") && typeof fn === "function") bot.listeners[event].add(fn);
 				return handle;
 			},
 			attach(object) {
@@ -295,29 +466,68 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		clear,
 	};
 
-	const composer = form();
-	if (composer) {
-		composer.addEventListener("submit", async (event) => {
-			event.preventDefault();
-			const field = input();
-			const text = String(field?.value || "").trim();
-			if (!text || sending) return;
-			const chosen = view === "group" ? (target()?.value || "*") : view;
-			const recipients = chosen === "*" ? ordered() : [bots.get(chosen)].filter(Boolean);
-			if (!recipients.length) return;
-			sending = true;
-			if (field) field.value = "";
-			render();
+	function stopChatbotStreams() {
+		chatbotAbort?.abort();
+		for (const bot of bots.values()) bot.abort?.abort();
+	}
+
+	async function runChatbotSend(text, recipients, pendingByBot) {
+		sending = true;
+		const ownedAbort = !chatbotAbort;
+		if (ownedAbort) chatbotAbort = new AbortController();
+		render();
+		try {
 			for (const bot of recipients) {
+				if (chatbotAbort?.signal.aborted) break;
 				try {
-					await ask(bot, text);
+					await ask(bot, text, pendingByBot ? pendingByBot.get(bot) : null);
 				} catch (err) {
-					bot.messages.push({ role: "assistant", text: err.message || "The chatbot failed.", ts: Date.now() });
+					if (isAbortError(err) || chatbotAbort?.signal.aborted) break;
+					pushBotMessage(bot, { role: "assistant", text: err.message || "The chatbot failed.", ts: Date.now() });
 				}
 				render();
 			}
+		} finally {
+			if (ownedAbort) chatbotAbort = null;
 			sending = false;
-			render();
+		}
+		const next = chatbotSendQueue.shift();
+		if (next) {
+			await runChatbotSend(next.text, next.recipients, next.pendingByBot);
+			return;
+		}
+		render();
+	}
+
+	sendBtn()?.addEventListener("click", (event) => {
+		if (!chatbotAbort && !ordered().some((bot) => bot.abort)) return;
+		event.preventDefault();
+		stopChatbotStreams();
+	});
+
+	const composer = form();
+	if (composer) {
+		composer.addEventListener("submit", (event) => {
+			event.preventDefault();
+			const field = input();
+			const text = String(field?.value || "").trim();
+			if (!text) return;
+			const chosen = view === "group" ? (target()?.value || "*") : view;
+			const recipients = chosen === "*" ? ordered() : [bots.get(chosen)].filter(Boolean);
+			if (!recipients.length) return;
+			if (field) field.value = "";
+			if (sending) {
+				const pendingByBot = new Map();
+				for (const bot of recipients) {
+					const message = { role: "user", text, ts: Date.now(), pending: true };
+					bot.messages.push(message);
+					pendingByBot.set(bot, message);
+				}
+				chatbotSendQueue.push({ text, recipients, pendingByBot });
+				render();
+				return;
+			}
+			void runChatbotSend(text, recipients, null);
 		});
 	}
 	input()?.addEventListener("keydown", (event) => {
@@ -333,6 +543,13 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		if (connect && !connect.hidden) connect.click();
 		else if (newer && !newer.hidden) newer.click();
 	});
+	const mcpBox = document.getElementById("gs-chatbots-use-mcp");
+	if (mcpBox) {
+		try { mcpBox.checked = localStorage.getItem("gs.chatbots.mcp") === "1"; } catch { /* storage blocked */ }
+		mcpBox.addEventListener("change", () => {
+			try { localStorage.setItem("gs.chatbots.mcp", mcpBox.checked ? "1" : "0"); } catch { /* storage blocked */ }
+		});
+	}
 	const useBox = document.getElementById("gs-chatbots-use-agent");
 	const modelSel = document.getElementById("gs-chatbots-model");
 	if (useBox) {
@@ -345,19 +562,26 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	}
 	if (modelSel) {
 		fetch("/api/backends").then((res) => res.json()).then((data) => {
-			const saved = (() => { try { return localStorage.getItem("gs.chatbots.model") || ""; } catch { return ""; } })();
+			const savedRaw = (() => { try { return localStorage.getItem("gs.chatbots.model") || ""; } catch { return ""; } })();
+			const saved = savedRaw === "ollama" ? "" : savedRaw;
 			modelSel.innerHTML = "";
 			let first = "";
 			for (const [id, info] of Object.entries(data.backends || {})) {
+				if (id === "ollama" || info?.provider === "ollama") continue;
 				const opt = document.createElement("option");
 				opt.value = id;
+				opt.dataset.gsLabel = info.label || id;
 				opt.textContent = info.available ? (info.label || id) : `${info.label || id} — no API key`;
 				opt.disabled = !info.available;
 				if (!first && info.available) first = id;
 				modelSel.appendChild(opt);
 			}
-			const usable = (id) => [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
-			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || data.default || ""));
+			const usable = (id) => id && id !== "ollama" && [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
+			const fallbackDefault = (data.default === "ollama" ? "" : data.default) || "";
+			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || fallbackDefault || ""));
+			if (savedRaw === "ollama" && modelSel.value) {
+				try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }
+			}
 		}).catch(() => {});
 		modelSel.addEventListener("change", () => {
 			try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }

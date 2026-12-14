@@ -31,6 +31,7 @@ export async function readRepoMcpFile(name) {
 
 export function attachPrimaryMcp(app, hub, options = {}) {
 	const store = options.store || memoryMcpStore();
+	const streams = options.streams || new Map();
 	const allow = options.allow || createRateLimiter({ windowMs: 60_000, max: 120 });
 	app.use("/primaryMCP", async (req, res, next) => {
 		try {
@@ -48,10 +49,12 @@ export function attachPrimaryMcp(app, hub, options = {}) {
 			const outcome = await handlePrimaryMcp({
 				method: req.method,
 				path: url.pathname,
+				search: url.search,
 				headers,
 				body,
 				rawLength,
 				origin,
+				streams,
 				ip: headers["cf-connecting-ip"] || req.ip || "",
 				hub,
 				store,

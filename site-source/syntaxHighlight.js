@@ -151,12 +151,17 @@ export function mountCodeHighlight(textarea, codeEl, opts = {}) {
 
 	textarea.addEventListener('input', onInput);
 	textarea.addEventListener('scroll', syncScroll);
+	// A panel resize can show or hide a scrollbar. Copy scroll again so the
+	// highlight does not stay a gutter-width away from the caret.
+	const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncScroll) : null;
+	ro?.observe(textarea);
 	refresh();
 
 	return {
 		refresh,
 		destroy() {
 			if (raf) cancelAnimationFrame(raf);
+			ro?.disconnect();
 			textarea.removeEventListener('input', onInput);
 			textarea.removeEventListener('scroll', syncScroll);
 		}

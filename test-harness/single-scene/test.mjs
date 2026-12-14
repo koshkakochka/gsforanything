@@ -92,9 +92,10 @@ async function loadFromCommunity(p, id, { wait = true } = {}) {
     if (found) break; await sleep(150);
   }
   const clicked = await p.evaluate((id) => {
+    window.__gsCommunityShowScene?.(id);
     const rows = [...document.querySelectorAll('#dchat-community-list .dchat-scene-item')];
     const row = rows.find(r => (r.querySelector('.dchat-scene-name')?.title || '').includes(`(${id})`));
-    const btn = row && [...row.querySelectorAll('button')].find(x => x.textContent.trim() === 'Load');
+    const btn = row && [...row.querySelectorAll('button')].find(x => x.textContent.trim() === 'Play');
     if (btn) btn.click(); return !!btn;
   }, id);
   if (wait) await sleep(2500);
@@ -247,7 +248,7 @@ for (const [hostName, base] of HOSTS) {
 
   // ---------- Clear scene = blank scene + fresh chat ----------
   await send(v, 'make deltaBox please');
-  await v.evaluate(() => document.querySelector('#dchat-scenes-buttons [data-action="scenes:clear"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await v.evaluate(() => document.querySelector('#dchat-clear-scene [data-action="scenes:clear"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
   await sleep(300);
   // Clear asks with GS's in-app confirm (gsDialog.js, 0.988), not window.confirm.
   const clearAsk = await v.evaluate(() => window.gsDialogs?.current()?.message || '');

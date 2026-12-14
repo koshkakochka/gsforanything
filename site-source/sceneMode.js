@@ -99,6 +99,37 @@ export function normalizeScene2dView(value) {
 	return value === 'window' ? 'window' : 'flat';
 }
 
+/**
+ * View settings written with a scene (mode, 2D presentation, explicit choice).
+ * Records saved before this have no `sceneModeChosen` and return null, so
+ * load keeps the auto-switch. Never writes the viewer's global default.
+ * @returns {{ mode: '2d'|'2.5d'|'3d', preference: 'auto'|'2d'|'2.5d'|'3d', view: 'flat'|'window', chosen: boolean } | null}
+ */
+export function rememberedSceneView(data) {
+	if (!data || typeof data !== 'object' || typeof data.sceneModeChosen !== 'boolean') return null;
+	const mode = playbackSceneMode(data.sceneMode);
+	const preference = data.sceneModePreference === 'auto' || data.sceneModePreference === '2d' || data.sceneModePreference === '2.5d' || data.sceneModePreference === '3d'
+		? data.sceneModePreference
+		: mode;
+	return {
+		mode,
+		preference,
+		view: data.scene2dView === 'window' ? 'window' : 'flat',
+		chosen: data.sceneModeChosen === true,
+	};
+}
+
+/** Stable string for "did the view change since this scene was shared?" */
+export function sceneViewSignature(view) {
+	if (!view) return null;
+	return JSON.stringify({
+		mode: view.mode,
+		preference: view.preference,
+		view: view.view,
+		chosen: view.chosen === true,
+	});
+}
+
 /** True when a vr-exec block reads the 2D surface, including gs["2d"]. */
 export function codeRequestsScene2d(code) {
 	return /gs\s*\[\s*['"]2d['"]\s*\]/.test(String(code || ''));

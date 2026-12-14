@@ -4,6 +4,8 @@
 // and runs vr-exec blocks. Cloud-model replies can be mirrored into the
 // same transcript so the tool can read the chat while a provider is selected.
 
+import { localMcpConfig, mcpbZip, personalizeMcpServer } from "./mcpBundle.js";
+
 const STORAGE_KEY = "gs.agentSession.v1";
 
 function authHeaders(token, json) {
@@ -46,11 +48,46 @@ export function describeAgentRow(state, now = Date.now()) {
 		showDisconnect: paired,
 		showConnect: !state.session,
 		showNew: !!state.session,
+		showMcp: !!state.session,
 		status,
 		help,
 		expiry,
 		code,
 	};
+}
+
+export const MCP_CONFIG_HELP = "Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. Claude Desktop, Cursor, and Claude Code start it with command node and that file as the argument. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.";
+
+export function mcpServerEntry(origin, access) {
+	const base = String(origin || "").replace(/\/+$/, "");
+	const entry = { type: "http", url: `${base}/primaryMCP` };
+	if (access?.token && access?.sessionId) {
+		entry.headers = {
+			Authorization: `Bearer ${access.token}`,
+			"X-GS-Session-Id": access.sessionId,
+		};
+	}
+	return entry;
+}
+
+export function mcpClientConfig(origin, access, transport = "http") {
+	const http = mcpServerEntry(origin, access);
+	if (transport === "stdio") {
+		const args = ["-y", "mcp-remote", http.url];
+		if (http.headers) {
+			for (const [name, value] of Object.entries(http.headers)) args.push("--header", `${name}: ${value}`);
+		}
+		return { mcpServers: { gsforanything: { command: "npx", args } } };
+	}
+	return { mcpServers: { gsforanything: http } };
+}
+
+export function cursorMcpInstallUrl(entry) {
+	const bytes = new TextEncoder().encode(JSON.stringify(entry));
+	let bin = "";
+	for (const b of bytes) bin += String.fromCharCode(b);
+	const config = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+	return `cursor://anysphere.cursor-deeplink/mcp/install?name=gsforanything&config=${config}`;
 }
 
 export function createAgentLink(hooks) {
@@ -112,6 +149,7 @@ export function createAgentLink(hooks) {
 		else if (code) code.textContent = view.code;
 		if (expiry) expiry.textContent = view.expiry;
 		setHidden(code, !view.showCode);
+		for (const el of document.querySelectorAll(".gs-agent-mcp")) setHidden(el, !view.showMcp);
 		setHidden(connectBtn(), !view.showConnect);
 		setHidden(copyBtn(), !view.showCopy);
 		setHidden(newBtn(), !view.showNew);
@@ -423,6 +461,70 @@ export function createAgentLink(hooks) {
 	connectBtn()?.addEventListener("click", () => {
 		ensureSession().catch((err) => showRowError(err));
 	});
+	function downloadBlob(filename, blob) {
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = filename;
+		link.rel = "noopener";
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1500);
+	}
+
+	async function mcpAccess() {
+		await ensureSession();
+		const data = await request("POST", "/mcp", {});
+		if (!data?.token || !data.sessionId) throw new Error("Could not prepare an MCP server.");
+		return data;
+	}
+
+	async function personalizedServer(access) {
+		const res = await fetch("/mcp-download/gsforanything-mcp.template.mjs");
+		if (!res.ok) throw new Error("Could not load the MCP server.");
+		const template = await res.text();
+		return personalizeMcpServer(template, {
+			host: window.location.origin,
+			token: access.token,
+			sessionId: access.sessionId,
+		});
+	}
+
+	async function runMcpAction(kind) {
+		const access = await mcpAccess();
+		const origin = window.location.origin;
+		if (kind === "copy") {
+			await navigator.clipboard.writeText(JSON.stringify(localMcpConfig(), null, 2));
+			hooks.onStatus?.("Copied the node config. Put the real path in args.");
+			return;
+		}
+		if (kind === "remote") {
+			downloadBlob("gsforanything-mcp-remote.json", new Blob([JSON.stringify(mcpClientConfig(origin, access), null, 2) + "\n"], { type: "application/json" }));
+			hooks.onStatus?.("Downloaded the remote MCP config");
+			return;
+		}
+		const source = await personalizedServer(access);
+		if (kind === "mcpb") {
+			downloadBlob("gsforanything.mcpb", new Blob([mcpbZip(source)], { type: "application/octet-stream" }));
+			hooks.onStatus?.("Downloaded the Claude Desktop extension");
+			return;
+		}
+		downloadBlob("gsforanything-mcp.mjs", new Blob([source], { type: "text/javascript" }));
+		hooks.onStatus?.("Downloaded the MCP server");
+	}
+
+	document.addEventListener("click", (event) => {
+		const button = event.target?.closest?.(".gs-agent-mcp-download, .gs-agent-mcp-copy, .gs-agent-mcp-mcpb, .gs-agent-mcp-remote");
+		if (!button || button.disabled) return;
+		const kind = button.classList.contains("gs-agent-mcp-copy") ? "copy"
+			: button.classList.contains("gs-agent-mcp-mcpb") ? "mcpb"
+			: button.classList.contains("gs-agent-mcp-remote") ? "remote"
+			: "download";
+		button.disabled = true;
+		runMcpAction(kind).catch((err) => showRowError(err)).finally(() => { button.disabled = false; });
+	});
+
 	copyBtn()?.addEventListener("click", async () => {
 		if (!pairingCode) return;
 		try {

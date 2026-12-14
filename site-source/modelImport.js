@@ -17,10 +17,15 @@
 // 25 MB value limit once base64-wrapped) load in-session only, with a
 // non-blocking notice, and are not embedded in the scene code.
 //
-// Desktop: click a model to attach three.js TransformControls; W / E / R
-// (or the on-screen Move / Rotate / Scale buttons) switch mode; Esc
-// deselects. WebXR: point at a model and hold grip to move/rotate with the
-// controller; both grips scale; a thumbstick while holding also scales.
+// Desktop: click a model to attach three.js TransformControls. M moves,
+// R rotates, S scales (W and E still move and rotate). Delete or Backspace
+// asks "Delete this model?" and, on confirm, removes that model and its
+// gsImportModel block. Esc deselects. These shortcuts stay quiet while a
+// text field or the confirm dialog is focused, while no model is selected,
+// and in Fly mode (WASD flies the camera, so S must not scale). F still
+// refocuses the camera. WebXR: point at a model and hold grip to
+// move/rotate with the controller; both grips scale; a thumbstick while
+// holding also scales.
 //
 // Hooks from main.js: window.gsGetWorldContentParent, window.gsSessionCode,
 // window.camera / scene / renderer, window.THREE, and the init() options.
@@ -606,7 +611,7 @@ function buildCodeBlock(opts) {
 	const { id, name, format, data, files, transform } = opts;
 	const lines = [];
 	lines.push(`// Imported model: ${String(name).replace(/[\r\n]+/g, ' ')} (${format})`);
-	lines.push('// Edit transform below or use the Move / Rotate / Scale gizmo (click the model; W/E/R). In a headset, grip-grab the model (two hands or thumbstick to scale).');
+	lines.push('// Edit transform below or use the Move / Rotate / Scale gizmo (click the model; M move, R rotate, S scale; W and E still move and rotate). Delete or Backspace removes it after a confirm. In a headset, grip-grab the model (two hands or thumbstick to scale).');
 	lines.push('await gsImportModel({');
 	lines.push(`\tid: ${JSON.stringify(id)},`);
 	lines.push(`\tname: ${JSON.stringify(String(name))},`);
@@ -847,6 +852,7 @@ gsImportModel.list = () => [...models.values()].map((h) => ({
 	pointCloud: h.pointCloud,
 	numSplats: h.inner?.numSplats || 0,
 	sessionOnly: !!h.sessionOnly,
+	inScene: !!(h.root && h.root.parent),
 	transform: currentTransform(h.root),
 	position: h.root.position.toArray(),
 	quaternion: h.root.quaternion.toArray(),
@@ -971,13 +977,96 @@ function onPointerUp(e) {
 	else selectModel(null);
 }
 
+let deletePromptOpen = false;
+
+function dialogIsOpen() {
+	if (deletePromptOpen) return true;
+	try {
+		if (window.gsDialogs && typeof window.gsDialogs.current === 'function' && window.gsDialogs.current()) return true;
+	} catch { /* dialog helper not ready */ }
+	return false;
+}
+
+function shortcutBlocked(e) {
+	if (!e || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return true;
+	if (isTextField(e.target) || isTextField(document.activeElement)) return true;
+	if (dialogIsOpen()) return true;
+	return false;
+}
+
+// Fly uses WASD, so S must not also scale. Any key bound to the active
+// camera mode is left alone too (First person, remapped Fly).
+function cameraOwnsKey(code) {
+	if (window.gsControls && window.gsControls.mode === 'fly') return true;
+	if (typeof hooks.keyMovesCamera === 'function') {
+		try { if (hooks.keyMovesCamera(code)) return true; } catch { /* ignore */ }
+	}
+	return false;
+}
+
 function onKeyDown(e) {
-	if (isTextField(e.target)) return;
-	if (!selectedId) return;
-	if (e.code === 'KeyW') { setMode('translate'); e.preventDefault(); }
-	else if (e.code === 'KeyE') { setMode('rotate'); e.preventDefault(); }
-	else if (e.code === 'KeyR') { setMode('scale'); e.preventDefault(); }
-	else if (e.code === 'Escape') { selectModel(null); e.preventDefault(); }
+	if (shortcutBlocked(e)) return;
+	if (!selectedId || !models.has(selectedId)) return;
+	if (e.code === 'Escape') { selectModel(null); e.preventDefault(); return; }
+	if (cameraOwnsKey(e.code)) return;
+	if (e.code === 'KeyM' || e.code === 'KeyW') { setMode('translate'); e.preventDefault(); }
+	else if (e.code === 'KeyR' || e.code === 'KeyE') { setMode('rotate'); e.preventDefault(); }
+	else if (e.code === 'KeyS') { setMode('scale'); e.preventDefault(); }
+	else if (e.code === 'Delete' || e.code === 'Backspace') {
+		e.preventDefault();
+		void confirmDelete(selectedId);
+	}
+}
+
+/** Same path as the Scenes tab Delete button: confirm, then drop the mesh
+ *  and its gsImportModel block. */
+async function confirmDelete(id) {
+	if (!id || !models.has(id) || deletePromptOpen) return false;
+	deletePromptOpen = true;
+	let ok = false;
+	try {
+		if (typeof window.gsConfirm !== 'function') return false;
+		ok = await window.gsConfirm('Delete this model?', {
+			title: 'Delete model',
+			okLabel: 'Delete',
+			cancelLabel: 'Cancel',
+			danger: true
+		});
+	} catch (err) {
+		console.warn('[gs import] delete confirm failed', err);
+		ok = false;
+	} finally {
+		deletePromptOpen = false;
+	}
+	if (!ok || !models.has(id)) return false;
+	return deleteImportedModel(id);
+}
+
+function deleteImportedModel(id) {
+	if (!models.has(id)) return false;
+	// forget removes the mesh, disposes geometry/materials/textures, and
+	// strips the matching gsImportModel block from session and scene code.
+	forget(id, { persist: true });
+	if (typeof hooks.onModelsChanged === 'function') {
+		try { hooks.onModelsChanged(); } catch (err) { console.warn('[gs import] list refresh failed', err); }
+	}
+	if (typeof window.gsRequestFrames === 'function') window.gsRequestFrames(400);
+	return true;
+}
+
+function reconcileModels() {
+	// A detached model whose gsImportModel block is still in the scene is
+	// mid-reload (Clear / Re-run removes the mesh, then the block adds it
+	// back). Drop only models that are gone from both the scene and the code.
+	const codes = (typeof window.gsSessionCode?.all === 'function') ? window.gsSessionCode.all() : [];
+	for (const [id, handle] of [...models]) {
+		if (handle.root && handle.root.parent) continue;
+		const idLit = `id: ${JSON.stringify(id)}`;
+		const owned = codes.some((code) => typeof code === 'string' && code.includes('gsImportModel(') && code.includes(idLit));
+		if (owned) continue;
+		if (selectedId === id) selectModel(null);
+		models.delete(id);
+	}
 }
 
 function syncToolbar() {
@@ -1000,6 +1089,7 @@ function mountToolbar() {
 #gs-model-xform { display:none; position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:2400; background:rgba(24,24,36,0.92); color:#fff; border:1px solid rgba(255,255,255,0.16); border-radius:14px; padding:8px 10px; gap:8px; align-items:center; font:13px/1.3 -apple-system,BlinkMacSystemFont,sans-serif; box-shadow:0 8px 28px rgba(0,0,0,0.4); pointer-events:auto; }
 #gs-model-xform.visible { display:flex; }
 #gs-model-xform .gs-mxf-name { max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; padding:0 6px; }
+#gs-model-xform .gs-mxf-hint { font-size:11px; line-height:1.3; color:rgba(255,255,255,0.78); padding:0 6px; white-space:nowrap; }
 #gs-model-xform button { appearance:none; border:0; background:rgba(255,255,255,0.1); color:#fff; border-radius:9px; padding:7px 10px; font:inherit; cursor:pointer; }
 #gs-model-xform button.active { background:linear-gradient(135deg,#6366f1,#8b5cf6); }
 #gs-model-xform button:hover { background:rgba(255,255,255,0.18); }
@@ -1011,9 +1101,10 @@ function mountToolbar() {
 	toolbar.id = 'gs-model-xform';
 	toolbar.innerHTML = `
 		<span class="gs-mxf-name">Model</span>
-		<button type="button" data-mode="translate" title="Move (W)">Move</button>
-		<button type="button" data-mode="rotate" title="Rotate (E)">Rotate</button>
-		<button type="button" data-mode="scale" title="Scale (R)">Scale</button>
+		<span class="gs-mxf-hint">M move · R rotate · S scale</span>
+		<button type="button" data-mode="translate" title="Move (M, or W)">Move (M)</button>
+		<button type="button" data-mode="rotate" title="Rotate (R, or E)">Rotate (R)</button>
+		<button type="button" data-mode="scale" title="Scale (S)">Scale (S)</button>
 		<button type="button" data-deselect title="Deselect (Esc)">Done</button>
 	`;
 	toolbar.addEventListener('click', (e) => {
@@ -1127,6 +1218,7 @@ async function importUserFiles(fileList) {
 					onProgress: showProgress ? showImportProgress : null,
 					sessionOnly: true
 				});
+				if (typeof hooks.onModelsChanged === 'function') hooks.onModelsChanged();
 			}
 		} catch (err) {
 			lastError = err;
@@ -1305,6 +1397,9 @@ function api() {
 		select: selectModel,
 		get selectedId() { return selectedId; },
 		setMode,
+		confirmDelete,
+		deleteModel: deleteImportedModel,
+		reconcile: reconcileModels,
 		getMode: () => (transformCtrl ? transformCtrl.getMode() : 'translate'),
 		applyTransform,
 		persist: (id) => persistHandle(models.get(id)),

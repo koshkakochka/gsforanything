@@ -11,11 +11,13 @@ Cloud models and Ollama stay available in the Model menu. This skill does not us
 
 When a user message starts with `GS_SECURITY_REVIEW`, that is a community-scene security check, not a request to change the scene. Reply with `gs_security_verdict` only (`safe`, and `findings` of `{reason, lines, snippet}`). Do not include `vr-exec`. If you do not answer, GS blocks the load.
 
-When they ask to spin up a chatbot, call `gs_chatbot` (or send vr-exec `await GS.chatbots.create({ name, systemPrompt })`). The bot answers on the Chatbots tab. Do not write its lines yourself. Scene code can `GS.chatbots.get(name)`, `await bot.send(text)`, `bot.on('thinking', fn)`, `bot.on('reply', ({ text, emotion }) => ...)`, and `bot.attach(object)`. A leading `[happy]`, `[sad]`, `[surprised]`, `[thinking]`, `[angry]`, or `[neutral]` tag sets `emotion` and is stripped from the shown line. Replies follow the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off.
+When they ask for a time of day, weather, or mood (night, sunset, a dark alley, a bright noon), set the atmosphere in the same `vr-exec` block with `GS.environment`. `setColor('#0b1530')` is the background (3D, VR sky, and the flat 2D page). `await setHDRI(presetOrUrl, { intensity, rotation, background })` loads a preset or an https equirectangular image. Presets, CC0 1k HDRIs from Poly Haven: `day` (midday sky), `sunset` (warm Venice sunset), `night` (starry outdoor night), `night-park` (street lamps). Night is a dark navy such as `#0b1530`, `setHDRI('night', { intensity: 0.35 })`, and `setLights({ ambient: 0.08, sun: 0.12, exposure: 0.5 })`. Sunset uses `sunset` and a warm colour. `clearHDRI()`, `setFog({ color, near, far })` or `{ color, density }` or `null`, `get()`, and `reset()` are the rest. The same calls are `gs_environment` (it posts that vr-exec). `gs_scene` includes the current `environment`. This uses the Environment tab, so Select Color, the preset, the URL, and Use as background stay in sync, and the atmosphere is saved with the scene.
+
+When they ask to spin up a chatbot, call `gs_chatbot` (or send vr-exec `await GS.chatbots.create({ name, systemPrompt })`). The bot answers on the Chatbots tab. Do not write its lines yourself. Scene code can `GS.chatbots.get(name)`, `await bot.send(text)`, `bot.on('thinking', fn)`, `bot.on('reply', ({ text, emotion }) => ...)`, and `bot.attach(object)`. A leading `[happy]`, `[sad]`, `[surprised]`, `[thinking]`, `[angry]`, or `[neutral]` tag sets `emotion` and is stripped from the shown line. Replies follow the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. Pass `speak: true` to speak each reply with `GS.tts`. Spoken lines use `await GS.tts.speak(text, { voice, rate })` and `GS.tts.stop()`, not `speechSynthesis`. That uses the browser voice when it exists, and in-browser meSpeak otherwise (or whenever the TTS dependency is on).
 
 If Chatbots → Use external agent is on, a user message on `channel=chatbot` starts with `GS_CHATBOT_TURN` and carries the bot name, system prompt, history, and the new line. Watch with `gs_wait` `channel=chatbot` `waitFor=user`, then reply with `gs_chatbot_reply` and only the bot's next line. Do not include `vr-exec`.
 
-The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP). Dev is `https://dev.gsforanything.com/primaryMCP`. A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. `gs_pair` still needs the code from the GS window. Downloads and a short page are on that URL.
+The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP, also `https://dev.gsforanything.com/primaryMCP`). A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. No bearer token is required to connect. `gs_pair` still needs the code from the GS window. A client that already paired can send `Authorization: Bearer <agentToken>` and `X-GS-Session-Id` instead. Downloads and a short page are on that URL.
 
 ## Install
 
@@ -183,6 +185,8 @@ node gs-agent.mjs model-status mg_abc
 
 MCP tools: `gs_generate_model` (`prompt`, optional `provider`, `model`, `image`, `position`, `scale`, `targetSize`, `axis`) and `gs_model_status` (`id`). `targetSize` (meters) and `axis` (`height`, `width`, `depth`, or `max`) are the real-world size. The vr-exec `core.assets.generate3D` call scales the GLB and returns `dimensions`. When `fallback` is true, do not call the generator again; build the prop from primitives. The same prompt, provider, and model are cached, so a later `core.assets.generate3D` reuses the GLB and still scales it to `targetSize`.
 
+When the Dependencies note says Tripo AI is on, scene code can also call `const model = await GS.tripo.textTo3D(prompt, { onProgress, rig: true, animation: 'walk' })` or `GS.tripo.imageTo3D(url)`. `GS.tripo.rig(model)` adds a skeleton and `GS.tripo.animate(rigged, 'walk')` retargets a preset. The group has `animations` for `new THREE.AnimationMixer(group)`; update the mixer in `gs.onUpdate`. That returns a loaded group (`userData.glbUrl`) and does not scale it; `scene.add(model)` places it. The key stays on the server. If Tripo AI is off, do not call `GS.tripo`.
+
 `gs_send` posts a `user` line into the chat as a participant. GS shows it and does not forward it to a cloud model. Use `gs_reply` when you are answering.
 
 ## Theme tab
@@ -226,7 +230,7 @@ Each command prints JSON. `timedOut: true` means you should call `wait` again. L
 
 ## MCP tools
 
-`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, `gs_scene`, `gs_disconnect`.
+`gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, `gs_scene`, `gs_environment`, `gs_disconnect`.
 
 The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`. Add `"channel": "theme"` to wait, reply, send, transcript, or mirror when the turn belongs to the Theme tab. `gs_mirror` takes `userText` and `replyText`.
 
