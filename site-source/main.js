@@ -11476,7 +11476,10 @@ async function initModelSelect() {
 			return !!(info && !isOllamaMenuEntry(id, info) && info.available && !info.local);
 		};
 		const firstUsable = Object.keys(backends).find((id) => usableId(id));
-		const wanted = isOllamaMenuEntry(defaultBackend, backends[defaultBackend]) ? '' : defaultBackend;
+		// The menu does not remember a choice. Every load starts on External
+		// agent when that option is available; otherwise the server default.
+		const serverDefault = isOllamaMenuEntry(defaultBackend, backends[defaultBackend]) ? '' : defaultBackend;
+		const wanted = usableId('agent') ? 'agent' : serverDefault;
 		selectedBackend = usableId(wanted) ? wanted : (firstUsable || wanted);
 		if (desktopModelSelect.value !== selectedBackend) desktopModelSelect.value = selectedBackend;
 		if (!desktopModelSelect.value && firstUsable) {
