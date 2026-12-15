@@ -5366,6 +5366,9 @@ async function renameCommunityScene() {
 
 // --- Community themes (editor chrome) + theme restyle chat ---
 
+// Single default. First load and Reset Default both call applyTheme(DEFAULT_THEME).
+// The #desktop-chat custom properties in index.html mirror these so the first
+// paint matches; do not give the stylesheet a second palette.
 const DEFAULT_THEME = {
 	name: 'Default',
 	cssVars: {
@@ -5386,6 +5389,81 @@ const DEFAULT_THEME = {
 	},
 	customCSS: ''
 };
+
+// First-load stylesheet before it was unified with DEFAULT_THEME. A remembered
+// theme that is exactly one of these (desktop, or the old solid phone panel)
+// is migrated to DEFAULT_THEME. A theme that changes any other value is kept.
+const LEGACY_DEFAULT_THEMES = [
+	{
+		'--dchat-bg': 'rgba(22, 22, 32, 0.85)',
+		'--dchat-border': '#ffffff',
+		'--dchat-text': '#ffffff',
+		'--dchat-text-muted': 'rgba(255, 255, 255, 0.72)',
+		'--dchat-header-bg': 'rgba(22, 22, 32, 0.85)',
+		'--dchat-tabs-bg': 'rgba(22, 22, 32, 0.85)',
+		'--dchat-tab-color': 'rgba(255, 255, 255, 0.86)',
+		'--dchat-tab-active-bg': '#4f46e5',
+		'--dchat-tab-active-color': '#ffffff',
+		'--dchat-input-bg': 'rgba(255, 255, 255, 0.1)',
+		'--dchat-accent': '#6d28d9',
+		'--dchat-accent-2': '#4f46e5',
+		'--dchat-radius': '18px',
+		'--dchat-font': '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+	},
+	{
+		'--dchat-bg': '#161620',
+		'--dchat-border': '#ffffff',
+		'--dchat-text': '#ffffff',
+		'--dchat-text-muted': 'rgba(255, 255, 255, 0.72)',
+		'--dchat-header-bg': '#161620',
+		'--dchat-tabs-bg': '#161620',
+		'--dchat-tab-color': 'rgba(255, 255, 255, 0.86)',
+		'--dchat-tab-active-bg': '#4f46e5',
+		'--dchat-tab-active-color': '#ffffff',
+		'--dchat-input-bg': 'rgba(255, 255, 255, 0.1)',
+		'--dchat-accent': '#6d28d9',
+		'--dchat-accent-2': '#4f46e5',
+		'--dchat-radius': '18px',
+		'--dchat-font': '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+	}
+];
+
+function normalizeThemeToken(value) {
+	const raw = String(value || '').trim().toLowerCase().replace(/\s+/g, '');
+	const hex = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+	if (hex) {
+		let h = hex[1];
+		if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+		const r = parseInt(h.slice(0, 2), 16);
+		const g = parseInt(h.slice(2, 4), 16);
+		const b = parseInt(h.slice(4, 6), 16);
+		return `rgba(${r},${g},${b},1)`;
+	}
+	const rgb = raw.match(/^rgba?\(([^)]+)\)$/);
+	if (rgb) {
+		const parts = rgb[1].split(',');
+		const channels = parts.slice(0, 3).map((p) => Math.round(Number(p)));
+		if (channels.some((n) => !Number.isFinite(n))) return raw;
+		let a = parts.length > 3 ? Number(parts[3]) : 1;
+		if (!Number.isFinite(a)) a = 1;
+		a = Math.round(a * 1000) / 1000;
+		return `rgba(${channels[0]},${channels[1]},${channels[2]},${a})`;
+	}
+	return raw.replace(/["']/g, '');
+}
+
+function themeVarsMatch(stored, reference) {
+	if (!stored || typeof stored !== 'object') return false;
+	const keys = Object.keys(reference);
+	const extra = Object.keys(stored).filter((k) => !keys.includes(k) && String(stored[k] || '').trim());
+	if (extra.length) return false;
+	return keys.every((k) => normalizeThemeToken(stored[k]) === normalizeThemeToken(reference[k]));
+}
+
+function isLegacyDefaultTheme(theme) {
+	if (!theme || !theme.cssVars || String(theme.customCSS || '').trim()) return false;
+	return LEGACY_DEFAULT_THEMES.some((vars) => themeVarsMatch(theme.cssVars, vars));
+}
 
 function getThemeStyleEl() {
 	let el = document.getElementById('dchat-theme-style');
@@ -5474,7 +5552,10 @@ function loadCachedTheme() {
 		const raw = localStorage.getItem(THEME_CACHE_KEY);
 		if (!raw) return null;
 		const parsed = JSON.parse(raw);
-		if (parsed && parsed.cssVars && typeof parsed.cssVars === 'object') return parsed;
+		if (parsed && parsed.cssVars && typeof parsed.cssVars === 'object') {
+			if (isLegacyDefaultTheme(parsed)) return null;
+			return parsed;
+		}
 	} catch { /* ignore */ }
 	return null;
 }
@@ -14295,14 +14376,14 @@ applyEnvironmentMode();
 
 // Populate the community list (and auto-load /s/:id or /e/:id / ?scene= shares).
 // Runs after setImmersiveUiMode so display-only can hide the desktop chrome cleanly.
-// Theme restore is opt-in (Remember theme). Default: start from DEFAULT_THEME
-// and do not keep a previously saved theme around.
+// Theme restore is opt-in (Remember theme). With nothing saved, or a saved
+// theme that is only the old first-load palette, apply DEFAULT_THEME — the
+// same object Reset Default uses.
 if (rememberTheme) {
 	const cachedTheme = loadCachedTheme();
-	if (cachedTheme) applyTheme(cachedTheme);
-	else currentTheme = { ...DEFAULT_THEME, cssVars: { ...DEFAULT_THEME.cssVars } };
+	applyTheme(cachedTheme || DEFAULT_THEME);
 } else {
-	currentTheme = { ...DEFAULT_THEME, cssVars: { ...DEFAULT_THEME.cssVars } };
+	applyTheme(DEFAULT_THEME);
 	try { localStorage.removeItem(THEME_CACHE_KEY); } catch { /* ignore */ }
 }
 

@@ -429,10 +429,10 @@
 			--dchat-bg: rgba(22, 22, 32, 0.85);
 			--dchat-border: #ffffff;
 			--dchat-text: #ffffff;
-			--dchat-text-muted: rgba(255, 255, 255, 0.72);
+			--dchat-text-muted: rgba(255, 255, 255, 0.55);
 			--dchat-header-bg: rgba(22, 22, 32, 0.85);
 			--dchat-tabs-bg: rgba(22, 22, 32, 0.85);
-			--dchat-tab-color: rgba(255, 255, 255, 0.86);
+			--dchat-tab-color: rgba(255, 255, 255, 0.5);
 			--dchat-tab-active-bg: #4f46e5;
 			--dchat-tab-active-color: #ffffff;
 			--dchat-input-bg: rgba(255, 255, 255, 0.1);
@@ -3925,14 +3925,8 @@
 		html.gs-phone #desktop-chat-header {
 			padding: 6px 8px; min-height: 56px; box-sizing: border-box;
 		}
-		/* A translucent panel over the WebGL canvas is blended every refresh
-		   on iOS. Phones use a solid panel and skip the wide shadow. */
-		html.gs-phone #desktop-chat {
-			--dchat-bg: #161620;
-			--dchat-header-bg: #161620;
-			--dchat-tabs-bg: #161620;
-			box-shadow: none;
-		}
+		/* Panel colors come from DEFAULT_THEME. Phones only drop the wide shadow. */
+		html.gs-phone #desktop-chat { box-shadow: none; }
 		html.gs-phone #desktop-chat-title { display: none; }
 		html.gs-phone #desktop-chat-header-buttons { gap: 8px; margin-left: 24px; }
 		html.gs-phone #desktop-chat-header-buttons button { width: 44px; height: 44px; font-size: 16px; border-radius: 10px; }
