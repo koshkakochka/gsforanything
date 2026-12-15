@@ -3,7 +3,7 @@ import { XRButton } from './threejsAddons/XRButton.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
-import { createVrWindowManager, isHtmlTextField, VR_WINDOW_DISTANCE } from './vrWindows.js';
+import { createVrWindowManager, createVrHtmlPanelBinder, isHtmlTextField, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
@@ -29,6 +29,7 @@ import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
 import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
+import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -6002,6 +6003,9 @@ function createReticle() {
 
 const controllerRays = [];
 const reticles = [];
+const vrHtmlPanels = createVrHtmlPanelBinder(THREE);
+window.gsBindVrHtmlPanel = (mesh, opts) => vrHtmlPanels.bind(mesh, opts);
+window.__gsVrHtmlPanels = vrHtmlPanels;
 
 function setupXRControllers() {
 	for (let i = 0; i < 2; i++) {
@@ -6052,6 +6056,7 @@ function xrControllerIndex(controller) {
 // Trigger released: finish a canvas-surface press, or a VR window drag (a
 // press that did not move clicks where it started, see vrWindows.js).
 function onXRSelectEnd(event) {
+	if (vrHtmlPanels.tryRelease(event.target)) return;
 	const idx = xrControllerIndex(event.target);
 	if (idx >= 0 && _surfacePressed[idx]) {
 		const surface = _surfacePressed[idx];
@@ -6065,8 +6070,9 @@ function onXRSelectEnd(event) {
 }
 
 // Trigger pressed: a canvas surface the frame loop found in front of any
-// window, else the VR window under the ray. On a scroller it starts a drag;
-// anything else is clicked like a mouse click on the real element.
+// window, else a drag widget on a VR window. Anything else the ray hits
+// (a built-in VR window or a scene panel) is grabbed: a held trigger moves
+// it, and a quick press clicks on release.
 function onXRSelectStart(event) {
 	const controller = event.target;
 	const idx = xrControllerIndex(controller);
@@ -6076,18 +6082,16 @@ function onXRSelectStart(event) {
 		dispatchSurfacePointer(surface, uv, 'down', { pointerId: 10 + idx, pressed: true });
 		return;
 	}
-	if (!vrWindows) return;
-
-	tempMatrix.identity().extractRotation(controller.matrixWorld);
-	raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
-	raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
-	const hits = raycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false);
-	const hit = hits.find((h) => h.uv);
-	if (!hit) return;
-	const win = vrWindows.byMesh(hit.object);
-	if (!win) return;
-	if (idx >= 0 && win.beginDrag(idx, hit.uv)) return;
-	win.click(hit.uv);
+	if (vrWindows) {
+		tempMatrix.identity().extractRotation(controller.matrixWorld);
+		raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+		raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+		const hits = raycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false);
+		const hit = hits.find((h) => h.uv);
+		const win = hit && vrWindows.byMesh(hit.object);
+		if (win && idx >= 0 && win.beginDrag(idx, hit.uv)) return;
+	}
+	vrHtmlPanels.tryGrab(controller, idx);
 }
 const _selectTargets = [];
 
@@ -7448,6 +7452,12 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	} else {
 		updateStatus('Connected', 'connected');
 	}
+	try {
+		const notes = await applyGsSettingText(rawText);
+		for (const note of notes) {
+			displayMessages.push({ role: 'assistant', mcpCall: { name: GS_SETTING_TOOL_NAME, args: note.args, result: note.text, error: !note.ok } });
+		}
+	} catch (err) { console.error('gs-setting block failed:', err); }
 	renderSceneViewToggle();
 	presentSceneAfterCode();
 }
@@ -7572,7 +7582,7 @@ async function sendMessage(userMessage, queued) {
 			if (m.toolCalls) return { role: 'assistant', content: m.content, toolCalls: m.toolCalls };
 			return { role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) };
 		}));
-		const mcpTools = () => enabledToolDefs();
+		const mcpTools = () => sceneToolDefs(enabledToolDefs());
 		const signal = sceneAbort.signal;
 		async function* sceneEvents() {
 			if (selectedBackend === 'ollama') {
@@ -7602,6 +7612,7 @@ async function sendMessage(userMessage, queued) {
 		}
 
 		let steps = 0;
+		let usedGsSetting = false;
 		let finalRaw = '';
 		let finalBubble = null;
 		let finalBlocks = null;
@@ -7630,6 +7641,16 @@ async function sendMessage(userMessage, queued) {
 			return true;
 		};
 
+		const cutoffNote = (reason) => reason === 'max_tokens'
+			? 'The reply was cut off before the code block finished (the model hit its output limit), so it was not run.'
+			: 'The reply ended before the code block was closed, so it was not run.';
+		const sceneReplyDisplay = (text, reason) => {
+			const shown = liveSceneDisplay(text) || text;
+			if (!openVrExecPreview(text)) return shown;
+			return `${shown}\n\n${cutoffNote(reason)}`;
+		};
+		let turnStop = null;
+
 		while (steps <= MCP_MAX_STEPS) {
 			if (turnEpoch !== sceneEpoch || signal.aborted) break;
 			const shownBlocks = [];
@@ -7638,6 +7659,7 @@ async function sendMessage(userMessage, queued) {
 			let raw = '';
 			let execChain = Promise.resolve();
 			const toolCalls = [];
+			let stopReason = null;
 			const paint = () => {
 				if (!bubble) return;
 				bubble.content = liveSceneDisplay(bubble.raw);
@@ -7674,6 +7696,8 @@ async function sendMessage(userMessage, queued) {
 					if (fresh.length) await execChain;
 				} else if (event.type === 'tool_call' && event.name && event.arguments && typeof event.arguments === 'object') {
 					toolCalls.push({ id: event.id || event.name, name: event.name, arguments: event.arguments });
+				} else if (event.type === 'done') {
+					if (event.stopReason) stopReason = event.stopReason;
 				} else if (event.type === 'error') {
 					throw new Error(event.message || 'The model stream failed.');
 				}
@@ -7681,9 +7705,10 @@ async function sendMessage(userMessage, queued) {
 			await execChain;
 			presentSceneAfterCode();
 			streamCodePreview = null;
+			if (stopReason) turnStop = stopReason;
 			if (bubble) {
 				bubble.streaming = false;
-				bubble.content = liveSceneDisplay(bubble.raw);
+				bubble.content = sceneReplyDisplay(bubble.raw, stopReason);
 				bubble.executedBlocks = shownBlocks.slice();
 			}
 			sceneStreamLive = false;
@@ -7695,7 +7720,10 @@ async function sendMessage(userMessage, queued) {
 					let resultText = '';
 					let isError = false;
 					try {
-						const ran = await callEnabledTool(call.name, call.arguments);
+						const ran = call.name === GS_SETTING_TOOL_NAME
+							? await runSceneTool(call.arguments)
+							: await callEnabledTool(call.name, call.arguments);
+						if (call.name === GS_SETTING_TOOL_NAME) usedGsSetting = true;
 						resultText = ran.text || '';
 						isError = !!ran.isError;
 					} catch (err) {
@@ -7726,8 +7754,16 @@ async function sendMessage(userMessage, queued) {
 			return;
 		}
 		if (!finalRaw) finalRaw = 'No response';
+		if (!usedGsSetting && finalRaw) {
+			try {
+				const notes = await applyGsSettingText(finalRaw);
+				for (const note of notes) {
+					displayMessages.push({ role: 'assistant', mcpCall: { name: GS_SETTING_TOOL_NAME, args: note.args, result: note.text, error: !note.ok } });
+				}
+			} catch (err) { console.error('gs-setting block failed:', err); }
+		}
 		messages.push({ role: 'assistant', content: finalRaw });
-		const displayText = liveSceneDisplay(finalRaw) || finalRaw;
+		const displayText = sceneReplyDisplay(finalRaw, turnStop) || finalRaw;
 		if (!finalBubble) displayMessages.push({ role: 'assistant', content: displayText, executedBlocks: finalBlocks || [] });
 		else finalBubble.content = displayText;
 		GSContext.recordAssistantTurn({
@@ -7735,7 +7771,9 @@ async function sendMessage(userMessage, queued) {
 			codeBlockCount: (finalBlocks || []).length, executedBlocks: finalBlocks || []
 		});
 		if (fixCount) GSContext.reviseLastAssistantBlocks(finalBlocks || []);
-		if (execCount > 0) {
+		if (openVrExecPreview(finalRaw)) {
+			updateStatus(`Error: ${cutoffNote(turnStop)}`, 'error');
+		} else if (execCount > 0) {
 			const fixNote = fixCount > 0 ? ` (${fixCount} auto-fixed)` : '';
 			updateStatus(`Connected — ran ${execCount} block${execCount > 1 ? 's' : ''}${fixNote}`, 'connected');
 		} else updateStatus('Connected', 'connected');
@@ -7964,20 +8002,30 @@ const _locoMove = new THREE.Vector3();
 const _locoHead = new THREE.Vector3();
 const _LOCO_UP = new THREE.Vector3(0, 1, 0);
 
-function cycleLocomotionMode() {
-	locomotionMode = locomotionMode === 'off' ? 'planar'
-		: locomotionMode === 'planar' ? 'free' : 'off';
-	const label = locomotionMode === 'off' ? 'Locomotion off — thumbsticks scroll'
-		: locomotionMode === 'planar' ? 'Locomotion: First Person (left move/turn · right stick turn/height)'
+function setLocomotionMode(mode) {
+	if (mode !== 'off' && mode !== 'planar' && mode !== 'free') return null;
+	locomotionMode = mode;
+	// The desktop dropdown has no "off" option, so leave it on the last nav
+	// type when the VR grip cycles to off.
+	if (dchatNavType && mode !== 'off') dchatNavType.value = mode;
+	const label = mode === 'off' ? 'Locomotion off — thumbsticks scroll'
+		: mode === 'planar' ? 'Locomotion: First Person (left move/turn · right stick turn/height)'
 		: 'Locomotion: WASD/free-fly (left move/turn · right stick turn/height)';
-	updateStatus(label, locomotionMode === 'off' ? '' : 'connected');
-	// Keep the desktop dropdown in sync (it has no "off" option, so leave it
-	// showing whichever nav type was last active if the VR grip cycled to off).
-	if (dchatNavType && locomotionMode !== 'off') dchatNavType.value = locomotionMode;
+	updateStatus(label, mode === 'off' ? '' : 'connected');
+	renderDomEnv();
+	return mode;
+}
+window.gsLocomotion = {
+	get: () => locomotionMode,
+	set: setLocomotionMode,
+};
+
+function cycleLocomotionMode() {
+	setLocomotionMode(locomotionMode === 'off' ? 'planar' : locomotionMode === 'planar' ? 'free' : 'off');
 }
 
 dchatNavType?.addEventListener('change', () => {
-	locomotionMode = dchatNavType.value;
+	setLocomotionMode(dchatNavType.value);
 });
 
 const _locoUpLocal = new THREE.Vector3();
@@ -10991,6 +11039,7 @@ function buildGsSettingsNote() {
 		lines.push(`Origin rotation: the user turned the scene's frame (yaw ${r.yaw}°, pitch ${r.pitch}°, roll ${r.roll}°) in Environment. Keep writing in scene coordinates with scene.add(...) as usual (floor y = 0); the app rotates it. Convert world points (camera position, raycast hits) with gsOrigin.toLocal(v) before using them as positions.`);
 	}
 	lines.push("Game controllers (Xbox, PlayStation, other USB/Bluetooth pads): `gsGamepad.connected`, `gsGamepad.axis('leftX' | 'leftY' | 'rightX' | 'rightY')` (-1..1, deadzone applied, up is negative), `gsGamepad.button('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'View' | 'Menu' | 'LS' | 'RS' | 'Up' | 'Down' | 'Left' | 'Right')` (0..1), `gsGamepad.pressed(name)`, `gsGamepad.justPressed(name)` (true for one frame), `gsGamepad.onButton(name, fn)`, `gsGamepad.rumble(ms, strength)`. The sticks move the editor camera by default; set `gsGamepad.captureCamera = true` when the scene uses the sticks itself (a game character, a vehicle). Headset (WebXR) controllers are separate: `gsXrInput.presenting`, `gsXrInput.stick('left' | 'right')` → [x, y] (deadzone applied), `gsXrInput.hand(h).buttons` (0 trigger, 1 grip, 3 stick press, 4 A/X, 5 B/Y). Simplest: give every control a Custom Controls key param (defineCustomScheme / registerCameraMode params) with `gamepad` and `xr` bindings (generated from the key when omitted) and read `h.isDown(name)` / `h.value(name)`, so it works from the keyboard, a game controller, VR controllers, and on-screen touch controls (a joystick or D-pad plus action buttons, shown only on phones and tablets, clear of the chat and Refocus).");
+	try { lines.push(settingsPromptSection()); } catch (e) { console.error('settings catalog failed:', e); }
 	return lines.join('\n');
 }
 
@@ -11460,7 +11509,10 @@ async function initModelSelect() {
 			return !!(info && !isOllamaMenuEntry(id, info) && info.available && !info.local);
 		};
 		const firstUsable = Object.keys(backends).find((id) => usableId(id));
-		const wanted = isOllamaMenuEntry(defaultBackend, backends[defaultBackend]) ? '' : defaultBackend;
+		// The menu does not remember a choice. Every load starts on External
+		// agent when that option is available; otherwise the server default.
+		const serverDefault = isOllamaMenuEntry(defaultBackend, backends[defaultBackend]) ? '' : defaultBackend;
+		const wanted = usableId('agent') ? 'agent' : serverDefault;
 		selectedBackend = usableId(wanted) ? wanted : (firstUsable || wanted);
 		if (desktopModelSelect.value !== selectedBackend) desktopModelSelect.value = selectedBackend;
 		if (!desktopModelSelect.value && firstUsable) {
@@ -13683,6 +13735,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 	applyFoveation();
 	// 'local-floor' reference space: origin at the real floor, eye level
 	// is around y=1.6, so the menu sits just below eye level for comfort.
+	vrHtmlPanels.setPresenting(true);
 	layoutVrWindows();
 	resetPanelAnchor();
 	if (windowAnchorMode === 'follow') _anchorSnapNext = true; // start right in front of you
@@ -13712,6 +13765,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 });
 
 renderer.xr.addEventListener('sessionend', () => {
+	vrHtmlPanels.setPresenting(false);
 	endVrGizmoGrab();
 	resetPanelAnchor();
 	xrSessionMode = null;
@@ -13776,6 +13830,7 @@ function updatePanelAnchor(dt, xrCamera) {
 	if (windowAnchorMode !== 'follow') return;
 	// Don't slide a window out from under an active trigger drag.
 	if (vrWindows && vrWindows.anyDragging()) return;
+	if (vrHtmlPanels.anyGrabbed()) return;
 	xrCamera.getWorldPosition(_anchorHeadPos);
 	xrCamera.getWorldDirection(_anchorHeadDir);
 	const horiz = Math.hypot(_anchorHeadDir.x, _anchorHeadDir.z);
@@ -13957,13 +14012,34 @@ function syncVrMenuLight() {
 }
 window.gsMenuLight = vrMenuLight; // tests / debugging
 
+function placeVrWindow(win, x, y, z) {
+	if (!win || win.userPlaced || vrHtmlPanels.isGrabbed(win.mesh)) return;
+	win.mesh.position.set(x, y, z);
+}
+
 function layoutVrWindows() {
 	if (!vrWindows) return;
 	const z = -VR_WINDOW_DISTANCE;
-	vrMainWindow.mesh.position.set(0, VR_MENU_Y, z);
+	placeVrWindow(vrMainWindow, 0, VR_MENU_Y, z);
 	const kbTop = VR_MENU_Y - vrMainWindow.heightM / 2 - VR_KEYBOARD_GAP;
-	vrKeyboardWindow.mesh.position.set(0, kbTop - vrKeyboardWindow.heightM / 2, z);
-	vrHudWindow.mesh.position.set(0.36 - vrHudWindow.widthM / 2, 0.2, -VR_HUD_DISTANCE);
+	placeVrWindow(vrKeyboardWindow, 0, kbTop - vrKeyboardWindow.heightM / 2, z);
+	placeVrWindow(vrHudWindow, 0.36 - vrHudWindow.widthM / 2, 0.2, -VR_HUD_DISTANCE);
+}
+
+// Chat, keyboard, Hide/Show UI, and dialogs use the same grab as scene panels.
+function bindBuiltInVrPanel(win) {
+	vrHtmlPanels.bind(win.mesh, {
+		manageVisibility: false,
+		faceUser: false,
+		canGrab: () => {
+			const modal = vrDialogWindow && vrDialogWindow.mesh.visible;
+			return !(modal && win !== vrDialogWindow && win !== vrKeyboardWindow);
+		},
+		onRelease: ({ quick, uv, moved }) => {
+			if (quick) win.click(uv);
+			else if (moved >= VR_PANEL_CLICK_MOVE) win.userPlaced = true;
+		}
+	});
 }
 
 function initVrWindows() {
@@ -13982,6 +14058,7 @@ function initVrWindows() {
 		w.onResize = layoutVrWindows;
 		// Same menu layer / draw order as the rest of the XR UI (always on top).
 		registerMenuRoot(w.mesh);
+		bindBuiltInVrPanel(w);
 	}
 	renderVrKeyboard();
 	layoutVrWindows();
@@ -14007,6 +14084,7 @@ vrDialogAnchor.name = 'gsDialogAnchor';
 scene.add(vrDialogAnchor);
 const _dlgHead = new THREE.Vector3();
 const _dlgDir = new THREE.Vector3();
+const _kbHold = new THREE.Vector3();
 
 function placeVrDialog() {
 	const cam = renderer.xr.getCamera();
@@ -14025,16 +14103,29 @@ function vrDialogTyping() {
 }
 
 // Keyboard under the dialog while typing into it, back under the menu after.
+// A window the user has dragged keeps its world position across that reparent.
 function layoutVrDialogKeyboard() {
 	if (!vrKeyboardWindow) return;
 	const kb = vrKeyboardWindow.mesh;
+	const held = vrKeyboardWindow.userPlaced || vrHtmlPanels.isGrabbed(kb);
 	if (vrDialogTyping()) {
-		if (kb.parent !== vrDialogAnchor) vrDialogAnchor.add(kb);
+		if (kb.parent !== vrDialogAnchor) {
+			if (held) kb.getWorldPosition(_kbHold);
+			vrDialogAnchor.add(kb);
+			if (held) {
+				vrDialogAnchor.worldToLocal(_kbHold);
+				kb.position.copy(_kbHold);
+			}
+		}
 		vrKeyboardWindow.setVisible(true);
-		kb.position.set(0, -vrDialogWindow.heightM / 2 - VR_DIALOG_KB_GAP - vrKeyboardWindow.heightM / 2, 0.02);
+		if (!held) kb.position.set(0, -vrDialogWindow.heightM / 2 - VR_DIALOG_KB_GAP - vrKeyboardWindow.heightM / 2, 0.02);
 	} else if (kb.parent === vrDialogAnchor) {
+		if (held) kb.getWorldPosition(_kbHold);
 		panelAnchor.add(kb);
-		layoutVrWindows();
+		if (held) {
+			panelAnchor.worldToLocal(_kbHold);
+			kb.position.copy(_kbHold);
+		} else layoutVrWindows();
 	}
 }
 
@@ -14054,6 +14145,7 @@ function initVrDialogWindow() {
 	if (!vrWindows) return;
 	vrDialogWindow = vrWindows.createWindow({ name: 'dialog', source: dialogCard(), parent: vrDialogAnchor, distance: VR_DIALOG_DISTANCE });
 	registerMenuRoot(vrDialogWindow.mesh);
+	bindBuiltInVrPanel(vrDialogWindow);
 	// Each question has its own height, so this window's canvas changes size.
 	// three.js allocates a texture's GPU storage once (texStorage2D) and does not
 	// notice a resized canvas, which would leave the previous question showing;
@@ -14070,6 +14162,8 @@ function initVrDialogWindow() {
 		isImmersive: () => xrSessionActive(),
 		onShow: (card, d) => {
 			vrDialogWindow.setSource(card);
+			vrDialogWindow.userPlaced = false;
+			if (!vrHtmlPanels.isGrabbed(vrDialogWindow.mesh)) vrDialogWindow.mesh.position.set(0, 0, 0);
 			_vrDialogPlaceNext = true;
 			if (xrSessionActive()) placeVrDialog();
 			vrDialogWindow.setVisible(true);
@@ -14093,6 +14187,8 @@ function initVrDialogWindow() {
 		onShow: (card, d) => {
 			if (!card) return;
 			vrDialogWindow.setSource(card);
+			vrDialogWindow.userPlaced = false;
+			if (!vrHtmlPanels.isGrabbed(vrDialogWindow.mesh)) vrDialogWindow.mesh.position.set(0, 0, 0);
 			_vrDialogPlaceNext = true;
 			if (xrSessionActive()) placeVrDialog();
 			vrDialogWindow.setVisible(true);
@@ -14529,6 +14625,7 @@ function onRenderFrame(time) {
 
 
 	// Billboard effect: panels face the camera while staying upright
+	if (!renderer.xr.isPresenting) vrHtmlPanels.setPresenting(false);
 	if (renderer.xr.isPresenting) {
 		const xrCamera = renderer.xr.getCamera();
 		const cameraWorldPos = _cameraWorldPos;
@@ -14537,6 +14634,7 @@ function onRenderFrame(time) {
 		if (vrMenuLight.parent) placeVrMenuLight(); // menu height follows its content
 
 		// World windows face the camera while staying upright.
+		vrHtmlPanels.update(xrCamera);
 		vrMainWindow.mesh.lookAt(cameraWorldPos);
 		vrKeyboardWindow.mesh.lookAt(cameraWorldPos);
 		tickVrDialog(cameraWorldPos);
@@ -14814,3 +14912,7 @@ document.addEventListener('visibilitychange', () => {
 		gsRequestFrames(1000);
 	}
 });
+
+// Scene chat changes settings through this registry (gs_setting tool and
+// gs-setting blocks). New controls are registered in gsSettings.js.
+installGsSettings();

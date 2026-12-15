@@ -125,7 +125,8 @@ test('theme tab shows pairing status and a paired agent answers it', { timeout: 
 			status: document.getElementById('desktop-agent-status').textContent,
 			sceneHidden: !document.getElementById('dchat-chat-section-scene').classList.contains('active'),
 		}));
-		assert.equal(before.model, 'claude-sonnet-55');
+		assert.equal(before.model, 'agent');
+		await page.select('#desktop-model-select', 'claude-sonnet-55');
 		assert.match(before.status, /not connected/);
 		assert.equal(before.sceneHidden, true);
 

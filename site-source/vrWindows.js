@@ -5,9 +5,10 @@
  * styled by the same CSS) painted into a canvas texture by htmlInCanvas.js
  * and shown on a flat mesh. htmlInCanvas prefers the WICG HTML-in-Canvas
  * API (drawElementImage) and falls back to its DOM walker. The controller ray is mapped
- * back onto that element, so point, hover, click, drag-scroll, thumbstick
- * scroll and text-field targeting behave the same on every window. Text
- * fields are never DOM-focused in XR (that summons the Quest system keyboard,
+ * back onto that element, so point, hover, click, thumbstick
+ * scroll and text-field targeting behave the same on every window. A held
+ * trigger moves the window (the same grab as a scene panel); a quick press
+ * still clicks. Text fields are never DOM-focused in XR (that summons the Quest system keyboard,
  * which crashes the session); onTextFieldFocus hands them to the in-scene
  * VR keyboard instead.
  *
@@ -131,7 +132,8 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 			_hoverAt: [0, 0],
 			_hoverUv: [null, null],
 			drag: [null, null],
-			get visible() { return mesh.visible; }
+			get visible() { return mesh.visible; },
+			userPlaced: false
 		};
 		const markDirty = () => { win._dirty = true; };
 		win.markDirty = markDirty;
@@ -496,37 +498,21 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 			return field || el;
 		};
 
-		// Trigger on a scroller starts a drag; a press that doesn't move clicks
-		// on release. Returns false when the point isn't scrollable.
+		// A widget that needs its own drag (the Env tab's origin gizmo, marked
+		// data-gs-ray-drag) gets pointer events while the trigger is held.
+		// Anywhere else, a held trigger moves the window through
+		// createVrHtmlPanelBinder; a quick press clicks. Thumbstick still scrolls.
 		win.beginDrag = (hand, uv) => {
 			const p = win.pointFromUV(uv);
 			if (!p) return false;
 			const el = win.elementAt(p.x, p.y);
 			if (!el || blocked(el)) return false;
-			// Widgets that need a real drag (the Env tab's origin gizmo, marked
-			// data-gs-ray-drag) get pointer events that follow the ray while the
-			// trigger is held.
 			const dragTarget = el.closest('[data-gs-ray-drag]');
-			if (dragTarget && source.contains(dragTarget)) {
-				const pointerId = 20 + hand;
-				win.drag[hand] = { uv: { x: uv.x, y: uv.y }, pointerTarget: dragTarget, pointerId, moved: true };
-				dragTarget.dispatchEvent(rayPointer('pointerdown', p, pointerId, 0, 1));
-				markDirty();
-				return true;
-			}
-			const scroll = win.scrollableAt(el);
-			if (!scroll) return false;
-			win.drag[hand] = {
-				uv: { x: uv.x, y: uv.y },
-				scroller: scroll.el,
-				canX: scroll.canX,
-				canY: scroll.canY,
-				startX: p.localX,
-				startY: p.localY,
-				originLeft: scroll.el.scrollLeft,
-				originTop: scroll.el.scrollTop,
-				moved: false
-			};
+			if (!dragTarget || !source.contains(dragTarget)) return false;
+			const pointerId = 20 + hand;
+			win.drag[hand] = { uv: { x: uv.x, y: uv.y }, pointerTarget: dragTarget, pointerId, moved: true };
+			dragTarget.dispatchEvent(rayPointer('pointerdown', p, pointerId, 0, 1));
+			markDirty();
 			return true;
 		};
 
@@ -606,5 +592,143 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 		byName(name) { return windows.find((w) => w.name === name) || null; },
 		tickAll(now = performance.now()) { for (const w of windows) w.tick(false, now); },
 		anyDragging() { return windows.some((w) => w.drag[0] || w.drag[1]); }
+	};
+}
+
+// Scene HTML panels and GS's own VR windows. Scene panels stay hidden until
+// an immersive session; built-in windows keep their own visibility. A held
+// trigger drags the panel with the controller; a quick press clicks.
+const VR_PANEL_CLICK_MS = 800;
+export const VR_PANEL_CLICK_MOVE = 0.03;
+
+export function createVrHtmlPanelBinder(THREE) {
+	const panels = [];
+	const raycaster = new THREE.Raycaster();
+	// Built-in windows live on the menu layer, scene panels on the default
+	// layer. The list below is already only these panels.
+	raycaster.layers.enableAll();
+	const origin = new THREE.Vector3();
+	const dir = new THREE.Vector3();
+	const world = new THREE.Vector3();
+	const camPos = new THREE.Vector3();
+	let presenting = false;
+
+	function clickAt(element, uv) {
+		if (!element || !uv) return;
+		const root = element.getBoundingClientRect();
+		if (root.width < 2 || root.height < 2) return;
+		const x = root.left + Math.min(1, Math.max(0, uv.x)) * root.width;
+		const y = root.top + Math.min(1, Math.max(0, 1 - uv.y)) * root.height;
+		const stack = [element, ...element.querySelectorAll('button, a, label, input, summary, [role="button"]')];
+		for (let i = stack.length - 1; i >= 0; i--) {
+			const r = stack[i].getBoundingClientRect();
+			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+				stack[i].click();
+				return;
+			}
+		}
+	}
+
+	function shown(mesh) {
+		for (let o = mesh; o; o = o.parent) if (!o.visible) return false;
+		return true;
+	}
+
+	function hit(controller) {
+		const live = panels.filter((p) => p.mesh && shown(p.mesh) && (!p.canGrab || p.canGrab()));
+		if (!live.length) return null;
+		origin.setFromMatrixPosition(controller.matrixWorld);
+		dir.set(0, 0, -1).transformDirection(controller.matrixWorld);
+		raycaster.set(origin, dir);
+		const hits = raycaster.intersectObjects(live.map((p) => p.mesh), false);
+		const h = hits.find((item) => item.uv);
+		if (!h) return null;
+		const panel = live.find((p) => p.mesh === h.object);
+		return panel ? { panel, uv: h.uv, distance: h.distance } : null;
+	}
+
+	return {
+		// manageVisibility: scene panels hide until an immersive session.
+		// Built-in windows pass false and keep their own setVisible.
+		// faceUser: scene planes flip toward the camera. Built-in windows
+		// already face the user (lookAt in the frame loop, or head-locked).
+		// onRelease({ quick, uv, moved }) replaces the default HTML click.
+		bind(mesh, { element, manageVisibility = true, faceUser = true, onRelease, canGrab } = {}) {
+			if (!mesh) return () => {};
+			if (manageVisibility) mesh.visible = presenting;
+			const rec = {
+				mesh, element: element || null, grab: null,
+				manageVisibility: manageVisibility !== false,
+				faceUser: faceUser !== false,
+				onRelease, canGrab
+			};
+			panels.push(rec);
+			return () => {
+				const i = panels.indexOf(rec);
+				if (i >= 0) panels.splice(i, 1);
+			};
+		},
+		setPresenting(on) {
+			presenting = !!on;
+			for (const p of panels) {
+				if (!on) p.grab = null;
+				if (p.manageVisibility && p.mesh) p.mesh.visible = presenting;
+			}
+		},
+		// True when this trigger press grabbed a panel (closer than `blockedBy`).
+		tryGrab(controller, index, blockedBy = Infinity) {
+			const found = hit(controller);
+			if (!found || found.distance >= blockedBy || found.panel.grab) return false;
+			const mesh = found.panel.mesh;
+			mesh.getWorldPosition(world);
+			controller.worldToLocal(world);
+			found.panel.grab = {
+				controller, index, offset: world.clone(), uv: found.uv.clone(),
+				start: performance.now(), moved: 0,
+				startPosition: mesh.position.clone(),
+				startQuaternion: mesh.quaternion.clone()
+			};
+			return true;
+		},
+		tryRelease(controller) {
+			const rec = panels.find((p) => p.grab && p.grab.controller === controller);
+			if (!rec) return false;
+			const g = rec.grab;
+			rec.grab = null;
+			const quick = g.moved < VR_PANEL_CLICK_MOVE && performance.now() - g.start < VR_PANEL_CLICK_MS;
+			if (g.moved < VR_PANEL_CLICK_MOVE) {
+				rec.mesh.position.copy(g.startPosition);
+				rec.mesh.quaternion.copy(g.startQuaternion);
+			}
+			if (rec.onRelease) rec.onRelease({ quick, uv: g.uv, moved: g.moved });
+			else if (quick) clickAt(rec.element, g.uv);
+			return true;
+		},
+		isGrabbed(mesh) { return panels.some((p) => p.mesh === mesh && p.grab); },
+		anyGrabbed() { return panels.some((p) => p.grab); },
+		list() {
+			return panels.map((p) => ({
+				name: p.mesh ? p.mesh.name : '',
+				manageVisibility: p.manageVisibility
+			}));
+		},
+		update(camera) {
+			if (!camera) return;
+			camera.getWorldPosition(camPos);
+			for (const rec of panels) {
+				const g = rec.grab;
+				if (!g) continue;
+				world.copy(g.offset);
+				g.controller.localToWorld(world);
+				const parent = rec.mesh.parent;
+				if (parent) parent.worldToLocal(world);
+				g.moved += rec.mesh.position.distanceTo(world);
+				rec.mesh.position.copy(world);
+				if (rec.faceUser) {
+					rec.mesh.lookAt(camPos);
+					rec.mesh.rotateY(Math.PI);
+				}
+			}
+		}
 	};
 }

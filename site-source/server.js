@@ -348,6 +348,33 @@ core.ui.panel({
 });
 \`\`\`
 
+## The same UI in VR
+
+Required whenever the scene shows a HUD, menu, button, scoreboard, or dialog, including when you also use \`core.ui\`. The same HTML must float in front of the user in an immersive session. Paint it with the HTML-in-Canvas API and put that canvas on a plane:
+
+\`\`\`vr-exec
+const host = document.createElement('canvas');
+host.width = 512; host.height = 256;
+host.setAttribute('layoutsubtree', ''); host.setAttribute('content', 'drawable');
+const ui = document.createElement('div');
+ui.innerHTML = '<b id="score">Score: 0</b> <button id="plus">+1</button>';
+host.appendChild(ui); document.body.appendChild(host);
+const ctx = host.getContext('2d');
+const draw = ctx.drawElementImage || ctx.drawElement;
+const tex = new THREE.CanvasTexture(host);
+const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.6), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
+panel.position.set(0, 1.6, -1.5); panel.name = 'vrUiPanel'; scene.add(panel);
+function paintVrUi() {
+  if (draw) draw.call(ctx, ui, 0, 0, host.width, host.height);
+  else { ctx.fillStyle = '#111'; ctx.fillRect(0, 0, host.width, host.height); ctx.fillStyle = '#fff'; ctx.font = '28px sans-serif'; ctx.fillText(ui.innerText, 24, 80); }
+  tex.needsUpdate = true;
+}
+paintVrUi();
+gsBindVrHtmlPanel(panel, { element: ui });
+\`\`\`
+
+Call \`gsBindVrHtmlPanel(mesh, { element })\` last. It hides the plane until an immersive session and, while a controller ray is on it, a held trigger moves it with that hand (same offset and distance, facing you) until release. A quick press still clicks the HTML element under the ray. Default rule: every VR UI element the scene creates must be movable this way unless the user says otherwise. Do not set \`visible\` yourself, and do not declare a variable named \`hud\`.
+
 ## Custom 3D assets
 
 When a game needs a unique prop, character, or weapon mesh, call \`core.assets.generate3D\` (also \`gs.assets.generate3D\`). It uses the generator and model selected in Meta Settings → 3D asset generator. Pass \`model\` only when the user names one. Tripo's current ids are \`v3.1-20260211\` (H3.1, default), \`v3.0-20250812\` (H3.0), \`P1-20260311\` (P1, low-poly), and \`P2-20260801\` (P2).
@@ -438,7 +465,7 @@ const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; 
 - Never stretch to fill a screen. 2D: lay out from \`gs['2d'].width\` / \`height\` (CSS pixels); never hard-code 1280×720; recompute in \`onResize\`. Portrait (height > width): stack UI vertically. Keep squares square with \`Math.min(width, height)\`. Fonts are a fraction of the shorter side (at least ~14px). Tap targets are at least 44 CSS px. Pointer coordinates are CSS pixels. \`setResolution(w, h)\` letterboxes a locked size uniformly. HTML overlays: \`flex\`, \`max-width\`, \`vw\`/\`dvh\`, \`aspect-ratio\`, \`env(safe-area-inset-*)\`. 3D: on resize set \`camera.aspect\` and \`renderer.setSize(w, h, false)\`.
 - vr-exec blocks run inside an async function (top-level \`await\` works) with these globals: \`THREE\`, \`scene\`, \`camera\`, \`renderer\`, \`document\`, \`hud\` (head-locked group, only on request) and \`gs\` (\`gs.state\`, \`gs.onUpdate(fn)\`, \`gs.on(target, event, fn)\`, \`gs.onDispose(fn)\`, \`gs.ui\`). The page also has \`gsRequire\`, \`gsCreateCanvasSurface\`, \`gsCreateP5Surface\`, \`gsPassthroughTexture\`, \`gsGamepad\`, \`gsControls\`, \`core.ui\` and \`core.assets\`.
 - Custom 3D props use \`await core.assets.generate3D({ prompt, name, position, targetSize, axis, scale, provider?, model?, image? })\` (also \`gs.assets\`). \`targetSize\` is meters and \`axis\` is \`'height'\`, \`'width'\`, \`'depth'\`, or \`'max'\` (a person ~1.7 m tall, a chair ~0.9 m tall, a car ~4.5 m on its longest side). 1 unit = 1 m in 3D, 2.5D, and VR. The call scales the model uniformly, sits its base on \`position\` (y 0 is the floor, the bounding-box min.y), and returns \`dimensions\` \`{ width, height, depth }\` plus \`scale\` (also \`mesh.userData.dimensions\`). Space the next object with width and depth. Omit \`targetSize\` to guess from the name, or 1 m. \`scale\` is an extra multiplier. \`model\` is optional and must be one published by the provider (Tripo: \`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). If the Meta Settings toggle is off or the provider is not configured, the call returns a primitive of that size and \`fallback: true\` — build from primitives in that case instead of calling it again.
-- Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`.
+- Screen UI uses \`core.ui\` (also \`gs.ui\`): \`hud({ items })\`, \`panel({ title, buttons })\`, \`toast({ text })\`, \`banner({ text })\`, \`dialogue(tree, opts)\`, \`mount(el)\`. It sits above the WebGL canvas with the chat open or minimized and is removed on scene clear or when the block is replaced. Dialogue nodes have \`speaker\`, optional \`tag\` / \`portrait\`, \`text\` (typewriter unless \`typewriter: false\`), and \`choices\` (\`label\`, \`next\`, \`set\`, \`onChoose\`, \`close\`). \`opts.onEnter\` / \`onChoice\` / \`onClose\` and \`flags\` (pass \`gs.state\`) carry state. Open it with \`dlg.open()\` from an NPC or button. Do not build screen UI by appending \`position:fixed\` nodes to \`document.body\` or \`#overlay-root\`. That same HTML must also float in XR: paint it with \`drawElementImage\` or \`drawElement\` on a \`layoutsubtree\` canvas (\`content="drawable"\`), show it as a \`THREE.CanvasTexture\` plane, then \`gsBindVrHtmlPanel(panel, { element })\` so the plane is hidden outside an immersive session and a held trigger drags it (a quick press still clicks). Every VR UI element is movable this way unless the user says otherwise. If neither draw method exists, draw the labels onto the canvas yourself.
 - y = 0 is the floor, eye level is about 1.6 m, and the user faces -z. Don't create your own camera controls (no OrbitControls etc.). The Refocus button frames the main objects. Mark them with \`userData.gsFocus = true\` or \`GS.camera.setFocus(object)\`. \`GS.camera.refocus()\` does it from code. Don't aim the camera yourself.
 - A new control scheme the user asks for: declare it with \`gsControls.defineCustomScheme({ id, name, description, cameraMode?, params: [{ name, label, type: 'key' | 'number' | 'boolean' | 'select', default, min, max, step, unit, options }] })\` and read the returned handle (\`h.isDown(keyParam)\`, \`h.values\`, \`h.onChange(fn)\`, \`h.onPress(keyParam, fn)\`). Its params appear as live settings in Controls → Custom Controls. Use key params instead of hard-coded keys; \`cameraMode: 'off'\` only if the scheme moves the camera itself. Every key param also works from a game controller and VR controllers: add \`gamepad\` ('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'DUp'… | 'LS-Up' | 'LS-Down' | 'LS-Left' | 'LS-Right' | 'RS-…' | 'LS-Press') and \`xr\` ('R-Trigger' | 'L-Trigger' | 'L-Squeeze' | 'R-Squeeze' | 'L-Stick-Up'… | 'R-Stick-…' | 'A' | 'B' | 'X' | 'Y') when the generated defaults (W/A/S/D → left stick, arrows → d-pad / right stick, Space → A (gamepad and VR), F → right trigger) don't fit, and use \`h.value(name)\` (0..1) for analog movement. The user can remap those gamepad / VR bindings in the panel, so read scheme actions only through \`h.isDown\` / \`h.value\` / \`h.onPress\` (not \`gsGamepad\` buttons) and show hints from \`h.bindings(name)\` ({ gamepad, xr, touch }). Touch is generated the same way (W A S D or arrows → joystick, a second direction set → D-pad, other keys → buttons). Phones and tablets show that joystick or D-pad and those buttons, only on a touch device, clear of the chat and Refocus. Do not draw your own. Optional \`touch\`: \`'Stick-Up' | 'Stick-Down' | 'Stick-Left' | 'Stick-Right' | 'DPad-Up' | 'DPad-Down' | 'DPad-Left' | 'DPad-Right' | 'Btn'\`. Move players in \`gs.onUpdate\` so they also move in VR.
 - When the scene's own code drives the camera (third-person / follow / chase / top-down game camera), register a camera mode instead of moving the camera unconditionally: \`const cam = gsControls.registerCameraMode({ id: 'tps', label: 'Custom 3rd Person Controls', description, params?, sticks?, activate(m), update(dt, m), deactivate(m) })\`. It adds a button next to Orbit / Map / Fly / First person / Off and activates right away; the user can switch to a built-in mode and back at any time. Move the camera only in \`update\` (runs every frame after \`gs.onUpdate\`, only while the mode is active), check \`cam.active\` in your own mouse / pointer-lock listeners, release pointer lock in \`deactivate\`. \`params\` work like defineCustomScheme's (read \`cam.isDown(name)\`, \`cam.values\`); \`cam.sticks()\` → { lx, ly, rx, ry } combines on-screen joysticks (\`sticks: true\`, also takes the VR thumbsticks from locomotion), game controller sticks and VR thumbsticks: use it for move / look (the pad and headset equivalent of mouse drag). Label it "Custom 3rd Person Controls" for a third-person camera, otherwise "Custom <kind> Controls".
@@ -501,32 +528,39 @@ Top-level \`await\` IS allowed because the function is async.
 2. Fix the root cause — don't just wrap in try/catch to silence it.
 3. If the code references variables from prior code blocks, access them via \`window.\` (e.g. \`window.myCube\`).
 4. If Three.js addon classes are needed but unavailable, replace with equivalent base Three.js code (e.g. replace TextGeometry with canvas texture text, replace CSG with manual geometry).
-5. Keep the original intent of the code intact.`;
+5. Keep the original intent of the code intact. Keep any \`gsBindVrHtmlPanel\` call; it is a real page helper.`;
 
 // Thinking tokens Fable 5.1 is allowed to spend before it must produce its
 // answer - see the comment below for why this has to be bounded.
 const FABLE_THINKING_BUDGET = 4096;
 
 // Shared function: call Claude API and return parsed response
+// Opus 5.5 always thinks, and max_tokens covers thinking plus the answer.
+// At the default effort a game spends the chat cap thinking, opens a
+// vr-exec block, and stops before the closing fence.
+function claudeSampling(model, maxTokens) {
+	const isFable = model === 'claude-fable-5-1';
+	const opus55 = model === 'claude-opus-5-5';
+	return {
+		// Fable 5.1: max_tokens is a shared cap over thinking + the actual
+		// answer. Adding the thinking budget on top leaves room for the answer.
+		max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : (opus55 ? Math.max(maxTokens, 32000) : maxTokens),
+		// Thinking is on by default on Sonnet 5; disable it to keep VR latency low.
+		...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
+		// Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
+		...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
+		// Opus 5.5 rejects thinking.type "disabled". Low effort keeps the
+		// reasoning short so the code block can finish inside the cap.
+		...(opus55 ? { output_config: { effort: 'low' } } : {})
+	};
+}
+
 function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claude-sonnet-5', tools) {
 	return new Promise((resolve, reject) => {
-		const isFable = model === 'claude-fable-5-1';
 		const claudeTools = toolsForProvider(tools, 'claude');
 		const postBody = JSON.stringify({
 			model,
-			// Fable 5.1: max_tokens is a shared cap over thinking + the actual
-			// answer. Left alone (adaptive thinking, unbounded within max_tokens),
-			// a harder prompt can spend the whole budget thinking and hit
-			// max_tokens before writing any answer text at all - the response
-			// still comes back 200 OK, just with no text block, which looked like
-			// the request "hanging" / getting no response. Explicitly bounding
-			// the thinking budget and adding it on top of max_tokens guarantees
-			// maxTokens' worth of room is always left for the answer itself.
-			max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
-			// Thinking is on by default on Sonnet 5; disable it to keep VR latency low.
-			...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
-			// Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
-			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
+			...claudeSampling(model, maxTokens),
 			system: systemPrompt,
 			messages: messagesForProvider(messages, 'claude'),
 			...(claudeTools.length ? { tools: claudeTools } : {})
@@ -776,7 +810,6 @@ async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, mod
 }
 
 async function fetchAnthropicStream(systemPrompt, messages, maxTokens, model, tools, signal) {
-	const isFable = model === 'claude-fable-5-1';
 	const claudeTools = toolsForProvider(tools, 'claude');
 	const res = await fetch('https://api.anthropic.com/v1/messages', {
 		method: 'POST',
@@ -784,10 +817,8 @@ async function fetchAnthropicStream(systemPrompt, messages, maxTokens, model, to
 		headers: { 'Content-Type': 'application/json', 'x-api-key': CLAUDE_API_KEY, 'anthropic-version': '2023-06-01' },
 		body: JSON.stringify({
 			model,
-			max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+			...claudeSampling(model, maxTokens),
 			stream: true,
-			...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
-			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
 			system: systemPrompt,
 			messages: messagesForProvider(messages, 'claude'),
 			...(claudeTools.length ? { tools: claudeTools } : {})

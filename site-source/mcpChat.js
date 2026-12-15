@@ -64,6 +64,59 @@ function updateServer(id, patch) {
 	saveServers(next);
 }
 
+function serverMatch(idOrUrl) {
+	const key = String(idOrUrl || '').trim();
+	if (!key) return [];
+	const lower = key.toLowerCase();
+	return loadServers().filter((row) => row.id === key || row.url === key || String(row.name || '').toLowerCase() === lower);
+}
+
+// The Chat → MCP form and the gs_setting tool both add a server through here,
+// so the list, the saved record, and the tool refresh stay the same.
+export function addMcpServer(input = {}) {
+	const nextUrl = String(input.url || '').trim();
+	let parsed = null;
+	try { parsed = new URL(nextUrl); } catch { /* filled below */ }
+	if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+		return { ok: false, error: 'Enter a full http or https URL.' };
+	}
+	const row = {
+		id: uid(),
+		name: clip(String(input.name || '').trim() || 'MCP', 60),
+		url: nextUrl,
+		enabled: input.enabled !== false,
+		auth: input.auth === 'bearer' || input.auth === 'header' ? input.auth : 'none',
+		headerName: clip(String(input.headerName || '').trim() || 'Authorization', 64),
+		token: String(input.token || ''),
+		tools: {},
+		status: 'Not checked yet',
+	};
+	const list = loadServers();
+	list.push(row);
+	saveServers(list);
+	void refreshServerTools(row.id);
+	return { ok: true, server: redactServer(row) };
+}
+
+export function removeMcpServer(idOrUrl) {
+	const hits = serverMatch(idOrUrl);
+	if (hits.length !== 1) {
+		return { ok: false, error: hits.length ? 'Several MCP servers match that name.' : 'No MCP server matches that.', matches: hits.map(redactServer) };
+	}
+	sessions.delete(hits[0].id);
+	saveServers(loadServers().filter((row) => row.id !== hits[0].id));
+	return { ok: true, server: redactServer(hits[0]) };
+}
+
+export function setMcpServerEnabled(idOrUrl, enabled) {
+	const hits = serverMatch(idOrUrl);
+	if (hits.length !== 1) {
+		return { ok: false, error: hits.length ? 'Several MCP servers match that name.' : 'No MCP server matches that.' };
+	}
+	updateServer(hits[0].id, { enabled: !!enabled });
+	return { ok: true, server: redactServer({ ...hits[0], enabled: !!enabled }) };
+}
+
 export function mcpToolKey(server, toolName) {
 	const slug = String(server?.name || 'mcp').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'mcp';
 	const tool = String(toolName || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
@@ -649,28 +702,14 @@ function renderInto(root) {
 	form.append(name, url, auth, headerName, token, add);
 	form.addEventListener('submit', (event) => {
 		event.preventDefault();
-		const nextUrl = url.value.trim();
-		let parsedUrl = null;
-		try { parsedUrl = new URL(nextUrl); } catch { /* filled below */ }
-		if (!parsedUrl || (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:')) {
-			url.focus();
-			return;
-		}
-		const list = loadServers();
-		list.push({
-			id: uid(),
-			name: clip(name.value.trim() || 'MCP', 60),
-			url: nextUrl,
-			enabled: true,
+		const added = addMcpServer({
+			name: name.value,
+			url: url.value,
 			auth: auth.value,
-			headerName: clip(headerName.value.trim() || 'Authorization', 64),
+			headerName: headerName.value,
 			token: token.value,
-			tools: {},
-			status: 'Not checked yet',
 		});
-		saveServers(list);
-		const added = list[list.length - 1];
-		void refreshServerTools(added.id);
+		if (!added.ok) url.focus();
 	});
 	root.appendChild(form);
 	if (!servers.length) {
@@ -682,16 +721,13 @@ function renderInto(root) {
 		const head = el('div', { class: 'gs-mcp-server-head' });
 		const toggle = el('input', { type: 'checkbox', 'aria-label': `Enable ${server.name || 'server'}` });
 		toggle.checked = !!server.enabled;
-		toggle.addEventListener('change', () => updateServer(server.id, { enabled: toggle.checked }));
+		toggle.addEventListener('change', () => setMcpServerEnabled(server.id, toggle.checked));
 		head.append(toggle, el('strong', { text: server.name || 'MCP' }), el('span', { class: 'gs-mcp-url', text: server.url || '' }));
 		const actions = el('div', { class: 'gs-mcp-actions' });
 		const refresh = el('button', { type: 'button', class: 'dchat-btn', text: 'Refresh tools' });
 		refresh.addEventListener('click', () => { void refreshServerTools(server.id); });
 		const remove = el('button', { type: 'button', class: 'dchat-btn', text: 'Remove' });
-		remove.addEventListener('click', () => {
-			sessions.delete(server.id);
-			saveServers(loadServers().filter((row) => row.id !== server.id));
-		});
+		remove.addEventListener('click', () => { removeMcpServer(server.id); });
 		actions.append(refresh, remove);
 		const status = el('p', { class: 'gs-mcp-status' + (server.statusError ? ' error' : ''), text: server.status || 'Not checked yet' });
 		card.append(head, actions, status);
