@@ -33,15 +33,15 @@ export function describeAgentRow(state, now = Date.now()) {
 	let status;
 	if (error) status = error;
 	else if (paired) status = `Connected: ${name}`;
-	else if (showCode) status = "Waiting for Claude Code, Grok Build, or GrokBot";
+	else if (showCode) status = "Waiting for an agent";
 	else status = "External agent: not connected";
 	let help;
 	if (error) help = error;
-	else if (paired && showCode) help = "New code below. The connected agent keeps working until another tool pairs with this code.";
-	else if (paired && state.backend === "agent") help = "This tool answers the chat and can change the scene. Cloud models stay in the list.";
-	else if (paired) help = "The tool can read Scene chat. Theme chat is answered by this agent. Select External agent to let it answer Scene chat too.";
-	else if (showCode) help = "Enter this code in the agent tool. Select External agent as the model so that tool answers.";
-	else help = "Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.";
+	else if (paired && showCode) help = "New code below. The connected agent keeps working.";
+	else if (paired && state.backend === "agent") help = "This tool answers the chat. Cloud models stay in the list.";
+	else if (paired) help = "Select External agent to let this tool answer Scene chat.";
+	else if (showCode) help = "Enter this code in the agent tool.";
+	else help = "Pair Claude Code, Grok, or GrokBot.";
 	return {
 		showCode,
 		showCopy: showCode,
@@ -100,10 +100,6 @@ export function createAgentLink(hooks) {
 	let pairingIssuedCursor = -1;
 	let chatWebhook = "";
 	let rowError = "";
-	let pairOpen = null;
-	let wasPaired = false;
-	const PAIR_OPEN_KEY = "gs.agentPairOpen";
-	const PAIR_SEEN_KEY = "gs.agentPairSeen";
 	let pollGeneration = 0;
 	let backend = "";
 	let capture = null;
@@ -140,45 +136,6 @@ export function createAgentLink(hooks) {
 		if (el) el.hidden = hidden;
 	}
 
-	function readPairFlag(key) {
-		try { return sessionStorage.getItem(key); } catch { return null; }
-	}
-
-	function writePairFlag(key, value) {
-		try { sessionStorage.setItem(key, value); } catch { /* storage blocked */ }
-	}
-
-	// Collapsed once an agent is connected, and on later visits. The first look
-	// at a new code stays open so it can be copied.
-	function syncPairOpen() {
-		if (pairOpen === null) {
-			const stored = readPairFlag(PAIR_OPEN_KEY);
-			const seen = readPairFlag(PAIR_SEEN_KEY) === "1";
-			if (stored === "0" || stored === "1") pairOpen = stored === "1";
-			else pairOpen = !paired && !seen;
-			writePairFlag(PAIR_SEEN_KEY, "1");
-		}
-		if (paired && !wasPaired) {
-			pairOpen = false;
-			writePairFlag(PAIR_OPEN_KEY, "0");
-		}
-		wasPaired = paired;
-	}
-
-	function agentSummary() {
-		if (rowError) return rowError;
-		if (paired && pairingCode) return `External agent: ${pairingCode} · Connected`;
-		if (paired) return `External agent: ${agentName || "External agent"} · Connected`;
-		if (pairingCode) return `External agent: ${pairingCode} · Waiting`;
-		return "External agent: not connected";
-	}
-
-	function setPairOpen(open) {
-		pairOpen = !!open;
-		writePairFlag(PAIR_OPEN_KEY, pairOpen ? "1" : "0");
-		render();
-	}
-
 	function render() {
 		const status = statusEl();
 		if (!status) return;
@@ -194,7 +151,6 @@ export function createAgentLink(hooks) {
 		if (expiry) expiry.textContent = view.expiry;
 		setHidden(code, !view.showCode);
 		for (const el of document.querySelectorAll(".gs-agent-mcp")) setHidden(el, !view.showMcp);
-		setHidden(document.getElementById("desktop-agent-mcp-extra"), !view.showMcp);
 		setHidden(document.getElementById("desktop-agent-mcp-help"), !view.showMcp);
 		setHidden(connectBtn(), !view.showConnect);
 		setHidden(copyBtn(), !view.showCopy);
@@ -221,13 +177,6 @@ export function createAgentLink(hooks) {
 		const hook = document.getElementById("desktop-agent-webhook");
 		if (hookRow) hookRow.hidden = !session;
 		if (hook && document.activeElement !== hook && hook.value !== chatWebhook) hook.value = chatWebhook;
-		syncPairOpen();
-		const summary = document.getElementById("desktop-agent-summary");
-		const toggle = document.getElementById("desktop-agent-toggle");
-		const row = document.getElementById("desktop-agent-row");
-		if (summary) summary.textContent = agentSummary();
-		if (row) row.classList.toggle("is-open", pairOpen);
-		if (toggle) toggle.setAttribute("aria-expanded", pairOpen ? "true" : "false");
 		hooks.onChrome?.();
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
@@ -519,10 +468,6 @@ export function createAgentLink(hooks) {
 
 	connectBtn()?.addEventListener("click", () => {
 		ensureSession().catch((err) => showRowError(err));
-	});
-	document.getElementById("desktop-agent-toggle")?.addEventListener("click", () => {
-		syncPairOpen();
-		setPairOpen(!pairOpen);
 	});
 	function downloadBlob(filename, blob) {
 		const url = URL.createObjectURL(blob);
