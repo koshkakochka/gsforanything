@@ -12169,10 +12169,6 @@ function restoreDesktopChatSize() {
 // moves the panel with the visible area instead of leaving the header above it.
 function fitDesktopChatToViewport() {
 	if (!desktopChat) return;
-	if (!isNarrowDesktopChat()) {
-		syncDesktopChatViewportVars(null, null);
-		return;
-	}
 	if (desktopChat.classList.contains('dragging') || desktopChat.classList.contains('resizing')) return;
 	// Keyboard up: CSS (html.gs-kb-chat) sizes the panel to the visible area;
 	// don't shrink its saved size, so it comes back when the keyboard closes.
@@ -12180,9 +12176,12 @@ function fitDesktopChatToViewport() {
 	const box = desktopChatVisibleBox();
 	if (box.right - box.left < 32 || box.bottom - box.top < 32) return;
 	const shift = desktopChatFixedShift();
+	// Full screen reads these on every size, including desktop. A phone URL
+	// bar or keyboard changes visualViewport and this runs again.
 	syncDesktopChatViewportVars(box, shift);
 	if (!desktopChat.getClientRects().length) return;
 	if (desktopChat.classList.contains('expanded')) return;
+	if (!isNarrowDesktopChat()) return;
 
 	const rect = desktopChat.getBoundingClientRect();
 	const next = clampRectToBox(rect, box);

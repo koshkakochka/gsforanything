@@ -885,31 +885,40 @@
 
 		.dchat-panel { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border-radius: 0 0 var(--dchat-radius) var(--dchat-radius); }
 		.dchat-panel.active { display: flex; }
+		/* Full screen: the visual viewport (URL bar and keyboard included), not
+		   100vh, which is taller than the area Safari actually shows. 100vh is
+		   the fallback when dvh and the measured vars are both unavailable.
+		   --dchat-vv-* are written by fitDesktopChatToViewport. */
 		#desktop-chat.expanded {
-			top: 12px !important;
-			left: 12px !important;
-			width: calc(100vw - 24px) !important;
-			height: calc(100vh - 24px) !important;
-			max-width: none;
-			max-height: none;
+			box-sizing: border-box;
+			top: var(--dchat-vv-top, max(8px, env(safe-area-inset-top, 0px))) !important;
+			left: var(--dchat-vv-left, max(8px, env(safe-area-inset-left, 0px))) !important;
+			right: auto !important;
+			width: calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) !important;
+			width: var(--dchat-vv-width, calc(100dvw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))) !important;
+			height: calc(100vh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+			height: var(--dchat-vv-height, calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))) !important;
+			max-width: none !important;
+			max-height: none !important;
+			min-width: 0 !important;
+			min-height: 0 !important;
+			overflow: hidden;
 		}
-
-		/* After the desktop expanded rule so these !important declarations win
-		   on phones. --dchat-vv-* are the visual viewport (URL bar included)
-		   plus safe-area, written by fitDesktopChatToViewport. Fallbacks keep
-		   the header below the status bar if that script has not run yet. */
-		@media (max-width: 720px) {
-			#desktop-chat.expanded {
-				top: var(--dchat-vv-top, max(8px, env(safe-area-inset-top, 0px))) !important;
-				left: var(--dchat-vv-left, max(8px, env(safe-area-inset-left, 0px))) !important;
-				right: auto !important;
-				width: var(--dchat-vv-width, calc(100dvw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))) !important;
-				height: var(--dchat-vv-height, calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))) !important;
-				max-width: none !important;
-				max-height: none !important;
-				min-width: 0 !important;
-				min-height: 0 !important;
-			}
+		#desktop-chat.expanded #desktop-chat-header,
+		#desktop-chat.expanded #desktop-model-row,
+		#desktop-chat.expanded #dchat-chat-subtabs,
+		#desktop-chat.expanded #desktop-agent-row,
+		#desktop-chat.expanded #desktop-chat-input-row {
+			flex: none;
+		}
+		#desktop-chat.expanded #dchat-chat-section-scene {
+			flex: 1 1 0;
+			min-height: 0;
+		}
+		#desktop-chat.expanded #desktop-chat-messages {
+			flex: 1 1 auto;
+			min-height: 0;
+			overflow-y: auto;
 		}
 
 		#desktop-model-row {
