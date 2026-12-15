@@ -604,6 +604,9 @@ export const VR_PANEL_CLICK_MOVE = 0.03;
 export function createVrHtmlPanelBinder(THREE) {
 	const panels = [];
 	const raycaster = new THREE.Raycaster();
+	// Built-in windows live on the menu layer, scene panels on the default
+	// layer. The list below is already only these panels.
+	raycaster.layers.enableAll();
 	const origin = new THREE.Vector3();
 	const dir = new THREE.Vector3();
 	const world = new THREE.Vector3();
