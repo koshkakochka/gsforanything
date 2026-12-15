@@ -3,7 +3,7 @@ import { XRButton } from './threejsAddons/XRButton.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
-import { createVrWindowManager, createVrHtmlPanelBinder, isHtmlTextField, VR_WINDOW_DISTANCE } from './vrWindows.js';
+import { createVrWindowManager, createVrHtmlPanelBinder, isHtmlTextField, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
@@ -6004,6 +6004,7 @@ const controllerRays = [];
 const reticles = [];
 const vrHtmlPanels = createVrHtmlPanelBinder(THREE);
 window.gsBindVrHtmlPanel = (mesh, opts) => vrHtmlPanels.bind(mesh, opts);
+window.__gsVrHtmlPanels = vrHtmlPanels;
 
 function setupXRControllers() {
 	for (let i = 0; i < 2; i++) {
@@ -6068,8 +6069,9 @@ function onXRSelectEnd(event) {
 }
 
 // Trigger pressed: a canvas surface the frame loop found in front of any
-// window, else the VR window under the ray. On a scroller it starts a drag;
-// anything else is clicked like a mouse click on the real element.
+// window, else a drag widget on a VR window. Anything else the ray hits
+// (a built-in VR window or a scene panel) is grabbed: a held trigger moves
+// it, and a quick press clicks on release.
 function onXRSelectStart(event) {
 	const controller = event.target;
 	const idx = xrControllerIndex(controller);
@@ -6079,19 +6081,16 @@ function onXRSelectStart(event) {
 		dispatchSurfacePointer(surface, uv, 'down', { pointerId: 10 + idx, pressed: true });
 		return;
 	}
-	if (!vrWindows) return;
-
-	tempMatrix.identity().extractRotation(controller.matrixWorld);
-	raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
-	raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
-	const hits = raycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false);
-	const hit = hits.find((h) => h.uv);
-	if (vrHtmlPanels.tryGrab(controller, idx, hit ? hit.distance : Infinity)) return;
-	if (!hit) return;
-	const win = vrWindows.byMesh(hit.object);
-	if (!win) return;
-	if (idx >= 0 && win.beginDrag(idx, hit.uv)) return;
-	win.click(hit.uv);
+	if (vrWindows) {
+		tempMatrix.identity().extractRotation(controller.matrixWorld);
+		raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+		raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+		const hits = raycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false);
+		const hit = hits.find((h) => h.uv);
+		const win = hit && vrWindows.byMesh(hit.object);
+		if (win && idx >= 0 && win.beginDrag(idx, hit.uv)) return;
+	}
+	vrHtmlPanels.tryGrab(controller, idx);
 }
 const _selectTargets = [];
 
@@ -13801,6 +13800,7 @@ function updatePanelAnchor(dt, xrCamera) {
 	if (windowAnchorMode !== 'follow') return;
 	// Don't slide a window out from under an active trigger drag.
 	if (vrWindows && vrWindows.anyDragging()) return;
+	if (vrHtmlPanels.anyGrabbed()) return;
 	xrCamera.getWorldPosition(_anchorHeadPos);
 	xrCamera.getWorldDirection(_anchorHeadDir);
 	const horiz = Math.hypot(_anchorHeadDir.x, _anchorHeadDir.z);
@@ -13982,13 +13982,34 @@ function syncVrMenuLight() {
 }
 window.gsMenuLight = vrMenuLight; // tests / debugging
 
+function placeVrWindow(win, x, y, z) {
+	if (!win || win.userPlaced || vrHtmlPanels.isGrabbed(win.mesh)) return;
+	win.mesh.position.set(x, y, z);
+}
+
 function layoutVrWindows() {
 	if (!vrWindows) return;
 	const z = -VR_WINDOW_DISTANCE;
-	vrMainWindow.mesh.position.set(0, VR_MENU_Y, z);
+	placeVrWindow(vrMainWindow, 0, VR_MENU_Y, z);
 	const kbTop = VR_MENU_Y - vrMainWindow.heightM / 2 - VR_KEYBOARD_GAP;
-	vrKeyboardWindow.mesh.position.set(0, kbTop - vrKeyboardWindow.heightM / 2, z);
-	vrHudWindow.mesh.position.set(0.36 - vrHudWindow.widthM / 2, 0.2, -VR_HUD_DISTANCE);
+	placeVrWindow(vrKeyboardWindow, 0, kbTop - vrKeyboardWindow.heightM / 2, z);
+	placeVrWindow(vrHudWindow, 0.36 - vrHudWindow.widthM / 2, 0.2, -VR_HUD_DISTANCE);
+}
+
+// Chat, keyboard, Hide/Show UI, and dialogs use the same grab as scene panels.
+function bindBuiltInVrPanel(win) {
+	vrHtmlPanels.bind(win.mesh, {
+		manageVisibility: false,
+		faceUser: false,
+		canGrab: () => {
+			const modal = vrDialogWindow && vrDialogWindow.mesh.visible;
+			return !(modal && win !== vrDialogWindow && win !== vrKeyboardWindow);
+		},
+		onRelease: ({ quick, uv, moved }) => {
+			if (quick) win.click(uv);
+			else if (moved >= VR_PANEL_CLICK_MOVE) win.userPlaced = true;
+		}
+	});
 }
 
 function initVrWindows() {
@@ -14007,6 +14028,7 @@ function initVrWindows() {
 		w.onResize = layoutVrWindows;
 		// Same menu layer / draw order as the rest of the XR UI (always on top).
 		registerMenuRoot(w.mesh);
+		bindBuiltInVrPanel(w);
 	}
 	renderVrKeyboard();
 	layoutVrWindows();
@@ -14032,6 +14054,7 @@ vrDialogAnchor.name = 'gsDialogAnchor';
 scene.add(vrDialogAnchor);
 const _dlgHead = new THREE.Vector3();
 const _dlgDir = new THREE.Vector3();
+const _kbHold = new THREE.Vector3();
 
 function placeVrDialog() {
 	const cam = renderer.xr.getCamera();
@@ -14050,16 +14073,29 @@ function vrDialogTyping() {
 }
 
 // Keyboard under the dialog while typing into it, back under the menu after.
+// A window the user has dragged keeps its world position across that reparent.
 function layoutVrDialogKeyboard() {
 	if (!vrKeyboardWindow) return;
 	const kb = vrKeyboardWindow.mesh;
+	const held = vrKeyboardWindow.userPlaced || vrHtmlPanels.isGrabbed(kb);
 	if (vrDialogTyping()) {
-		if (kb.parent !== vrDialogAnchor) vrDialogAnchor.add(kb);
+		if (kb.parent !== vrDialogAnchor) {
+			if (held) kb.getWorldPosition(_kbHold);
+			vrDialogAnchor.add(kb);
+			if (held) {
+				vrDialogAnchor.worldToLocal(_kbHold);
+				kb.position.copy(_kbHold);
+			}
+		}
 		vrKeyboardWindow.setVisible(true);
-		kb.position.set(0, -vrDialogWindow.heightM / 2 - VR_DIALOG_KB_GAP - vrKeyboardWindow.heightM / 2, 0.02);
+		if (!held) kb.position.set(0, -vrDialogWindow.heightM / 2 - VR_DIALOG_KB_GAP - vrKeyboardWindow.heightM / 2, 0.02);
 	} else if (kb.parent === vrDialogAnchor) {
+		if (held) kb.getWorldPosition(_kbHold);
 		panelAnchor.add(kb);
-		layoutVrWindows();
+		if (held) {
+			panelAnchor.worldToLocal(_kbHold);
+			kb.position.copy(_kbHold);
+		} else layoutVrWindows();
 	}
 }
 
@@ -14079,6 +14115,7 @@ function initVrDialogWindow() {
 	if (!vrWindows) return;
 	vrDialogWindow = vrWindows.createWindow({ name: 'dialog', source: dialogCard(), parent: vrDialogAnchor, distance: VR_DIALOG_DISTANCE });
 	registerMenuRoot(vrDialogWindow.mesh);
+	bindBuiltInVrPanel(vrDialogWindow);
 	// Each question has its own height, so this window's canvas changes size.
 	// three.js allocates a texture's GPU storage once (texStorage2D) and does not
 	// notice a resized canvas, which would leave the previous question showing;
@@ -14095,6 +14132,8 @@ function initVrDialogWindow() {
 		isImmersive: () => xrSessionActive(),
 		onShow: (card, d) => {
 			vrDialogWindow.setSource(card);
+			vrDialogWindow.userPlaced = false;
+			if (!vrHtmlPanels.isGrabbed(vrDialogWindow.mesh)) vrDialogWindow.mesh.position.set(0, 0, 0);
 			_vrDialogPlaceNext = true;
 			if (xrSessionActive()) placeVrDialog();
 			vrDialogWindow.setVisible(true);
@@ -14118,6 +14157,8 @@ function initVrDialogWindow() {
 		onShow: (card, d) => {
 			if (!card) return;
 			vrDialogWindow.setSource(card);
+			vrDialogWindow.userPlaced = false;
+			if (!vrHtmlPanels.isGrabbed(vrDialogWindow.mesh)) vrDialogWindow.mesh.position.set(0, 0, 0);
 			_vrDialogPlaceNext = true;
 			if (xrSessionActive()) placeVrDialog();
 			vrDialogWindow.setVisible(true);

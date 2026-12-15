@@ -358,15 +358,18 @@ const painted = await p.evaluate(() => {
 check('Headset texture shows the last line of code', painted.lit > 20, painted);
 check('Scrollbar indicator painted (thumb at the bottom, not at the top)', painted.thumb > 20 && painted.thumbTop < painted.thumb / 4, painted);
 await saveTex('vr-code-window-scrolled-to-bottom');
-// Trigger-drag scrolls back up (content follows the ray downwards).
+// Held trigger moves the menu. It does not scroll the code (the stick does).
+const menu0 = await p.evaluate(() => { const v = new THREE.Vector3(); __t.win('menu').mesh.getWorldPosition(v); return v.toArray(); });
 await p.evaluate(() => __t.aimAt('right', document.getElementById('dchat-code-editor'), 'menu', 0.5, 0.3));
 await frame(300);
 await p.evaluate(() => __t.trigger('right', 1)); await frame(300);
 for (const fy of [0.45, 0.6, 0.75, 0.9]) { await p.evaluate((f) => __t.aimAt('right', document.getElementById('dchat-code-editor'), 'menu', 0.5, f), fy); await frame(200); }
 await p.evaluate(() => __t.trigger('right', 0)); await frame(400);
 const c3 = await codeState();
-check('Trigger-drag on the code scrolls it (up)', c3.top < c2.top - 150, { before: c2.top, after: c3.top });
-check('Highlight layer follows the drag', Math.abs(c3.preTop - Math.min(c3.top, c3.preMax)) <= 1, { textarea: c3.top, pre: c3.preTop });
+const menu1 = await p.evaluate(() => { const v = new THREE.Vector3(); __t.win('menu').mesh.getWorldPosition(v); return v.toArray(); });
+const menuMoved = Math.hypot(menu1[0] - menu0[0], menu1[1] - menu0[1], menu1[2] - menu0[2]);
+check('Held trigger moves the VR menu instead of scrolling the code', menuMoved > 0.05 && Math.abs(c3.top - c2.top) < 5, { moved: +menuMoved.toFixed(3), before: c2.top, after: c3.top });
+check('Highlight layer stays with the code', Math.abs(c3.preTop - Math.min(c3.top, c3.preMax)) <= 1, { textarea: c3.top, pre: c3.preTop });
 const kbOpen = await p.evaluate(() => __t.win('keyboard').mesh.visible);
 check('A drag does not open the keyboard', !kbOpen);
 // Away from the windows the stick still moves the player.

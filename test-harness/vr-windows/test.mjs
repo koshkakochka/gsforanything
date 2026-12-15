@@ -182,21 +182,27 @@ if (followBtn) {
 // ---- lay-down: view upright after load ----
 check('View is upright (no lay-down pitch) in VR', await p.evaluate(() => { let o = camera.parent; let maxX = 0; while (o) { maxX = Math.max(maxX, Math.abs(o.rotation.x)); o = o.parent; } return maxX < 1e-6; }));
 
-// ---- ray: drag-scroll + thumbstick scroll on the chat log ----
+// ---- ray: held trigger moves the chat window; thumbstick still scrolls it ----
 await p.evaluate(() => document.querySelector('.dchat-tab[data-tab="chat"]')?.click());
 await frame(300);
 await p.evaluate(() => { const m = document.getElementById('desktop-chat-messages'); for (let i = 0; i < 40; i++) { const d = document.createElement('div'); d.className = 'dchat-msg assistant'; d.textContent = 'Line ' + i + ' of a long conversation used to test scrolling.'; m.appendChild(d); } m.scrollTop = m.scrollHeight; });
 await frame(500);
 const msgs = '#desktop-chat-messages';
 const top0 = await p.evaluate((s) => document.querySelector(s).scrollTop, msgs);
+const pos0 = await p.evaluate(() => { const v = new THREE.Vector3(); __t.win('menu').mesh.getWorldPosition(v); return v.toArray(); });
 await p.evaluate((s) => __t.aimAt('right', document.querySelector(s), 'menu'), msgs);
 await frame(400);
 await p.evaluate(() => __t.trigger('right', 1)); await frame(300);
-await p.evaluate(() => { const w = __t.win('menu'); const el = document.getElementById('desktop-chat-messages'); const pt = __t.pointFor(el, 'menu'); pt.y -= 0.18; __t.aim('right', pt); });
+await p.evaluate(() => { const el = document.getElementById('desktop-chat-messages'); const pt = __t.pointFor(el, 'menu'); pt.y -= 0.35; __t.aim('right', pt); });
 await frame(500);
 await p.evaluate(() => __t.trigger('right', 0)); await frame(300);
+const drag = await p.evaluate((s) => { const v = new THREE.Vector3(); __t.win('menu').mesh.getWorldPosition(v); return { pos: v.toArray(), top: document.querySelector(s).scrollTop, placed: __t.win('menu').userPlaced }; }, msgs);
+const menuMoved = Math.hypot(drag.pos[0] - pos0[0], drag.pos[1] - pos0[1], drag.pos[2] - pos0[2]);
+check('Held trigger moves the VR chat window', menuMoved > 0.05 && drag.placed, { moved: +menuMoved.toFixed(3), placed: drag.placed });
+check('Moving the chat window does not scroll it', Math.abs(drag.top - top0) < 5, { before: top0, after: drag.top });
+await p.evaluate((s) => { document.querySelector(s).scrollTop = 0; }, msgs);
+await frame(200);
 const top1 = await p.evaluate((s) => document.querySelector(s).scrollTop, msgs);
-check('Trigger-drag scrolls the chat log', top1 < top0 - 30, { before: top0, after: top1 });
 // Right grip cycles locomotion free -> off (thumbsticks then scroll).
 await p.evaluate(() => window.__xrDevice.controllers.right.updateButtonValue('squeeze', 1)); await frame(300);
 await p.evaluate(() => window.__xrDevice.controllers.right.updateButtonValue('squeeze', 0)); await frame(300);
