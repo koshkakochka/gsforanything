@@ -3,7 +3,7 @@ import { XRButton } from './threejsAddons/XRButton.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
-import { createVrWindowManager, isHtmlTextField, VR_WINDOW_DISTANCE } from './vrWindows.js';
+import { createVrWindowManager, createVrHtmlPanelBinder, isHtmlTextField, VR_WINDOW_DISTANCE } from './vrWindows.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
@@ -6002,6 +6002,8 @@ function createReticle() {
 
 const controllerRays = [];
 const reticles = [];
+const vrHtmlPanels = createVrHtmlPanelBinder(THREE);
+window.gsBindVrHtmlPanel = (mesh, opts) => vrHtmlPanels.bind(mesh, opts);
 
 function setupXRControllers() {
 	for (let i = 0; i < 2; i++) {
@@ -6052,6 +6054,7 @@ function xrControllerIndex(controller) {
 // Trigger released: finish a canvas-surface press, or a VR window drag (a
 // press that did not move clicks where it started, see vrWindows.js).
 function onXRSelectEnd(event) {
+	if (vrHtmlPanels.tryRelease(event.target)) return;
 	const idx = xrControllerIndex(event.target);
 	if (idx >= 0 && _surfacePressed[idx]) {
 		const surface = _surfacePressed[idx];
@@ -6083,6 +6086,7 @@ function onXRSelectStart(event) {
 	raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
 	const hits = raycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false);
 	const hit = hits.find((h) => h.uv);
+	if (vrHtmlPanels.tryGrab(controller, idx, hit ? hit.distance : Infinity)) return;
 	if (!hit) return;
 	const win = vrWindows.byMesh(hit.object);
 	if (!win) return;
@@ -13702,6 +13706,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 	applyFoveation();
 	// 'local-floor' reference space: origin at the real floor, eye level
 	// is around y=1.6, so the menu sits just below eye level for comfort.
+	vrHtmlPanels.setPresenting(true);
 	layoutVrWindows();
 	resetPanelAnchor();
 	if (windowAnchorMode === 'follow') _anchorSnapNext = true; // start right in front of you
@@ -13731,6 +13736,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 });
 
 renderer.xr.addEventListener('sessionend', () => {
+	vrHtmlPanels.setPresenting(false);
 	endVrGizmoGrab();
 	resetPanelAnchor();
 	xrSessionMode = null;
@@ -14556,6 +14562,7 @@ function onRenderFrame(time) {
 		if (vrMenuLight.parent) placeVrMenuLight(); // menu height follows its content
 
 		// World windows face the camera while staying upright.
+		vrHtmlPanels.update(xrCamera);
 		vrMainWindow.mesh.lookAt(cameraWorldPos);
 		vrKeyboardWindow.mesh.lookAt(cameraWorldPos);
 		tickVrDialog(cameraWorldPos);

@@ -608,3 +608,104 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 		anyDragging() { return windows.some((w) => w.drag[0] || w.drag[1]); }
 	};
 }
+
+// Scene HTML panels (scoreboards, menus, dialogs). Hidden until an immersive
+// session. A held trigger drags the panel with the controller; a quick press
+// clicks the HTML element under the ray.
+const VR_PANEL_CLICK_MS = 280;
+const VR_PANEL_CLICK_MOVE = 0.03;
+
+export function createVrHtmlPanelBinder(THREE) {
+	const panels = [];
+	const raycaster = new THREE.Raycaster();
+	const origin = new THREE.Vector3();
+	const dir = new THREE.Vector3();
+	const world = new THREE.Vector3();
+	const camPos = new THREE.Vector3();
+	let presenting = false;
+
+	function clickAt(element, uv) {
+		if (!element || !uv) return;
+		const root = element.getBoundingClientRect();
+		if (root.width < 2 || root.height < 2) return;
+		const x = root.left + Math.min(1, Math.max(0, uv.x)) * root.width;
+		const y = root.top + Math.min(1, Math.max(0, 1 - uv.y)) * root.height;
+		const stack = [element, ...element.querySelectorAll('button, a, label, input, summary, [role="button"]')];
+		for (let i = stack.length - 1; i >= 0; i--) {
+			const r = stack[i].getBoundingClientRect();
+			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+				stack[i].click();
+				return;
+			}
+		}
+	}
+
+	function hit(controller) {
+		const live = panels.filter((p) => p.mesh && p.mesh.visible);
+		if (!live.length) return null;
+		origin.setFromMatrixPosition(controller.matrixWorld);
+		dir.set(0, 0, -1).transformDirection(controller.matrixWorld);
+		raycaster.set(origin, dir);
+		const hits = raycaster.intersectObjects(live.map((p) => p.mesh), false);
+		const h = hits.find((item) => item.uv);
+		if (!h) return null;
+		const panel = live.find((p) => p.mesh === h.object);
+		return panel ? { panel, uv: h.uv, distance: h.distance } : null;
+	}
+
+	return {
+		bind(mesh, { element } = {}) {
+			if (!mesh) return () => {};
+			mesh.visible = presenting;
+			const rec = { mesh, element: element || null, grab: null };
+			panels.push(rec);
+			return () => {
+				const i = panels.indexOf(rec);
+				if (i >= 0) panels.splice(i, 1);
+			};
+		},
+		setPresenting(on) {
+			presenting = !!on;
+			for (const p of panels) {
+				if (!on) p.grab = null;
+				if (p.mesh) p.mesh.visible = presenting;
+			}
+		},
+		// True when this trigger press grabbed a panel (closer than `blockedBy`).
+		tryGrab(controller, index, blockedBy = Infinity) {
+			const found = hit(controller);
+			if (!found || found.distance >= blockedBy || found.panel.grab) return false;
+			found.panel.mesh.getWorldPosition(world);
+			controller.worldToLocal(world);
+			found.panel.grab = {
+				controller, index, offset: world.clone(), uv: found.uv.clone(),
+				start: performance.now(), moved: 0
+			};
+			return true;
+		},
+		tryRelease(controller) {
+			const rec = panels.find((p) => p.grab && p.grab.controller === controller);
+			if (!rec) return false;
+			const g = rec.grab;
+			rec.grab = null;
+			if (performance.now() - g.start < VR_PANEL_CLICK_MS && g.moved < VR_PANEL_CLICK_MOVE) clickAt(rec.element, g.uv);
+			return true;
+		},
+		update(camera) {
+			if (!camera) return;
+			camera.getWorldPosition(camPos);
+			for (const rec of panels) {
+				const g = rec.grab;
+				if (!g) continue;
+				world.copy(g.offset);
+				g.controller.localToWorld(world);
+				const parent = rec.mesh.parent;
+				if (parent) parent.worldToLocal(world);
+				g.moved += rec.mesh.position.distanceTo(world);
+				rec.mesh.position.copy(world);
+				rec.mesh.lookAt(camPos);
+				rec.mesh.rotateY(Math.PI);
+			}
+		}
+	};
+}
