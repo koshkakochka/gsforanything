@@ -1000,6 +1000,11 @@
 		#desktop-agent-row.is-open #desktop-agent-chevron { transform: rotate(180deg); }
 		#desktop-agent-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
 		#desktop-agent-row:not(.is-open) #desktop-agent-body { display: none; }
+		/* The open block scrolls inside a cap so Scene Send stays in a 520px window. */
+		#desktop-agent-row.is-open { max-height: 196px; overflow: hidden; }
+		#desktop-agent-row.is-open #desktop-agent-body {
+			overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 auto;
+		}
 		#desktop-agent-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 		#desktop-agent-status { font-size: 12px; color: rgba(255, 255, 255, 0.86); flex: 1 1 auto; min-width: 0; }
 		#desktop-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; }
