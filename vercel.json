@@ -32,6 +32,8 @@
           "site-source/chatbots.js",
           "site-source/mcpChat.js",
           "site-source/llmStream.js",
+          "site-source/gsSettings.js",
+          "site-source/settingsRegistry.js",
           "site-source/examples/**",
           "site-source/webglGuard.js",
           "site-source/creationContext.js",
