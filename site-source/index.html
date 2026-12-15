@@ -978,6 +978,23 @@
 			padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 			flex-shrink: 0; min-width: 0;
 		}
+		#desktop-agent-toggle {
+			display: flex; align-items: center; gap: 8px; width: 100%;
+			margin: 0; padding: 2px 0; border: 0; background: transparent; color: inherit;
+			font: inherit; font-size: 12px; line-height: 1.3; text-align: left; cursor: pointer;
+			flex-shrink: 0; min-width: 0;
+		}
+		#desktop-agent-summary {
+			flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		}
+		#desktop-agent-chevron { flex-shrink: 0; opacity: 0.7; }
+		#desktop-agent-row.is-open #desktop-agent-chevron { transform: rotate(180deg); }
+		#desktop-agent-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+		#desktop-agent-row:not(.is-open) #desktop-agent-body { display: none; }
+		#desktop-agent-more { min-width: 0; }
+		#desktop-agent-more > summary { cursor: pointer; }
+		#desktop-agent-more[open] { display: block; }
+		#desktop-agent-more > :not(summary) { margin-top: 6px; }
 		#desktop-agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 		#desktop-agent-status { font-size: 12px; color: rgba(255, 255, 255, 0.86); flex: 1 1 auto; min-width: 0; }
 		#desktop-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1041,6 +1058,19 @@
 		}
 		html.gs-phone #desktop-agent-actions button { min-height: 44px; padding: 0 12px; }
 		html.gs-phone #desktop-agent-row { padding: 6px 12px; }
+		html.gs-phone #desktop-agent-toggle { min-height: 44px; }
+		/* The pairing block must not eat the phone chat. It scrolls inside a cap;
+		   the message list keeps a real slice of the window. */
+		@media (max-width: 720px) {
+			#desktop-agent-row { flex-shrink: 1; min-height: 0; }
+			#desktop-agent-row.is-open { max-height: min(200px, 38%); }
+			#desktop-agent-row.is-open #desktop-agent-body {
+				overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 auto;
+			}
+			#dchat-chat-section-scene { flex: 1 1 0; min-height: 168px; }
+			#desktop-chat-messages { flex: 1 1 auto; min-height: 0; }
+			#desktop-chat-input-row { flex-shrink: 0; }
+		}
 
 		#dchat-nav-type {
 			background: rgba(255, 255, 255, 0.08); color: #fff;
@@ -4427,38 +4457,46 @@
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
 			</div>
 			<div id="desktop-agent-row">
-				<div id="desktop-agent-head">
-					<span id="desktop-agent-status">External agent: not connected</span>
-					<span id="desktop-agent-actions">
-						<button type="button" id="desktop-agent-connect">Pair an agent</button>
-						<button type="button" id="desktop-agent-copy" hidden>Copy code</button>
-						<button type="button" id="desktop-agent-new" hidden>New code</button>
-						<button type="button" id="desktop-agent-disconnect" hidden>Disconnect</button>
-					</span>
-				</div>
-				<div id="desktop-agent-code" hidden>
-					<div id="desktop-agent-code-value"></div>
-					<div id="desktop-agent-expiry"></div>
-				</div>
-				<div id="desktop-agent-mcp" class="gs-agent-mcp" hidden>
-					<div class="gs-agent-mcp-actions">
-						<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
-						<details class="gs-agent-mcp-more">
-							<summary>More</summary>
+				<button type="button" id="desktop-agent-toggle" aria-expanded="false" aria-controls="desktop-agent-body">
+					<span id="desktop-agent-summary">External agent: not connected</span>
+					<span id="desktop-agent-chevron" aria-hidden="true">▾</span>
+				</button>
+				<div id="desktop-agent-body">
+					<div id="desktop-agent-head">
+						<span id="desktop-agent-status">External agent: not connected</span>
+						<span id="desktop-agent-actions">
+							<button type="button" id="desktop-agent-connect">Pair an agent</button>
+							<button type="button" id="desktop-agent-copy" hidden>Copy code</button>
+							<button type="button" id="desktop-agent-new" hidden>New code</button>
+							<button type="button" id="desktop-agent-disconnect" hidden>Disconnect</button>
+						</span>
+					</div>
+					<div id="desktop-agent-code" hidden>
+						<div id="desktop-agent-code-value"></div>
+						<div id="desktop-agent-expiry"></div>
+					</div>
+					<div id="desktop-agent-mcp" class="gs-agent-mcp" hidden>
+						<div class="gs-agent-mcp-actions">
+							<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
+						</div>
+					</div>
+					<details id="desktop-agent-more" class="gs-agent-mcp-more">
+						<summary>More</summary>
+						<div id="desktop-agent-mcp-extra" class="gs-agent-mcp-actions" hidden>
 							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
 							<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
 							<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
-						</details>
-					</div>
-					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+						</div>
+						<div id="desktop-agent-webhook-row" hidden>
+							<label id="desktop-agent-webhook-label" for="desktop-agent-webhook">Chat webhook</label>
+							<input id="desktop-agent-webhook" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/gs-chat" aria-describedby="desktop-agent-webhook-note">
+							<button type="button" id="desktop-agent-webhook-save">Save</button>
+							<p id="desktop-agent-webhook-note">Optional. GS POSTs each chat message here so an agent that does not poll can wake up, then call gs_chat_pending and gs_reply.</p>
+						</div>
+						<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+						<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
+					</details>
 				</div>
-				<div id="desktop-agent-webhook-row" hidden>
-					<label id="desktop-agent-webhook-label" for="desktop-agent-webhook">Chat webhook</label>
-					<input id="desktop-agent-webhook" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/gs-chat" aria-describedby="desktop-agent-webhook-note">
-					<button type="button" id="desktop-agent-webhook-save">Save</button>
-					<p id="desktop-agent-webhook-note">Optional. GS POSTs each chat message here so an agent that does not poll can wake up, then call gs_chat_pending and gs_reply.</p>
-				</div>
-				<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 			</div>
 
 			<div id="dchat-chat-section-scene" class="dchat-chat-section active">
