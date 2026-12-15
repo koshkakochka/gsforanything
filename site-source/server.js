@@ -348,6 +348,10 @@ core.ui.panel({
 });
 \`\`\`
 
+## The same UI in VR
+
+Any HUD, menu, button, scoreboard, or dialog the scene shows on the page must also float in front of the user during an immersive XR session. Use one HTML element for both. Paint it with the HTML-in-Canvas API: a canvas marked \`layoutsubtree\` and \`content="drawable"\`, the element appended inside that canvas, then \`ctx.drawElementImage\` or \`ctx.drawElement\` (use whichever exists). Show that canvas as a \`THREE.CanvasTexture\` on a plane about 1.5 m ahead at eye height (y ≈ 1.6), and redraw when the HTML changes. If neither draw method exists, draw the same labels and buttons onto the canvas yourself and use that canvas as the texture. In XR, raycast the plane with the controller or hand ray and map the hit to a click on the matching HTML element, so the floating panel does what the desktop UI does.
+
 ## Custom 3D assets
 
 When a game needs a unique prop, character, or weapon mesh, call \`core.assets.generate3D\` (also \`gs.assets.generate3D\`). It uses the generator and model selected in Meta Settings → 3D asset generator. Pass \`model\` only when the user names one. Tripo's current ids are \`v3.1-20260211\` (H3.1, default), \`v3.0-20250812\` (H3.0), \`P1-20260311\` (P1, low-poly), and \`P2-20260801\` (P2).
