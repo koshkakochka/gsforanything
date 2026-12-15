@@ -11,3 +11,5 @@ When you add a control:
 1. Register a stable id, a short label, the values it accepts, and aliases a person might say.
 2. Point get/set/run at the existing control (dispatch its event, or call the function that event already calls).
 3. Do not add a second store or a second apply function for chat.
+
+`gsSettings.js` and `settingsRegistry.js` are browser modules. `worker/sync-public.sh` copies an explicit file list into the Worker assets. A new client module has to be added to that list or the deployed site 404s it.
