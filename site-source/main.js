@@ -29,6 +29,7 @@ import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
 import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
+import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -7451,6 +7452,12 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	} else {
 		updateStatus('Connected', 'connected');
 	}
+	try {
+		const notes = await applyGsSettingText(rawText);
+		for (const note of notes) {
+			displayMessages.push({ role: 'assistant', mcpCall: { name: GS_SETTING_TOOL_NAME, args: note.args, result: note.text, error: !note.ok } });
+		}
+	} catch (err) { console.error('gs-setting block failed:', err); }
 	renderSceneViewToggle();
 	presentSceneAfterCode();
 }
@@ -7575,7 +7582,7 @@ async function sendMessage(userMessage, queued) {
 			if (m.toolCalls) return { role: 'assistant', content: m.content, toolCalls: m.toolCalls };
 			return { role: m.role, content: m.content, ...(m.images ? { images: m.images } : {}) };
 		}));
-		const mcpTools = () => enabledToolDefs();
+		const mcpTools = () => sceneToolDefs(enabledToolDefs());
 		const signal = sceneAbort.signal;
 		async function* sceneEvents() {
 			if (selectedBackend === 'ollama') {
@@ -7605,6 +7612,7 @@ async function sendMessage(userMessage, queued) {
 		}
 
 		let steps = 0;
+		let usedGsSetting = false;
 		let finalRaw = '';
 		let finalBubble = null;
 		let finalBlocks = null;
@@ -7712,7 +7720,10 @@ async function sendMessage(userMessage, queued) {
 					let resultText = '';
 					let isError = false;
 					try {
-						const ran = await callEnabledTool(call.name, call.arguments);
+						const ran = call.name === GS_SETTING_TOOL_NAME
+							? await runSceneTool(call.arguments)
+							: await callEnabledTool(call.name, call.arguments);
+						if (call.name === GS_SETTING_TOOL_NAME) usedGsSetting = true;
 						resultText = ran.text || '';
 						isError = !!ran.isError;
 					} catch (err) {
@@ -7743,6 +7754,14 @@ async function sendMessage(userMessage, queued) {
 			return;
 		}
 		if (!finalRaw) finalRaw = 'No response';
+		if (!usedGsSetting && finalRaw) {
+			try {
+				const notes = await applyGsSettingText(finalRaw);
+				for (const note of notes) {
+					displayMessages.push({ role: 'assistant', mcpCall: { name: GS_SETTING_TOOL_NAME, args: note.args, result: note.text, error: !note.ok } });
+				}
+			} catch (err) { console.error('gs-setting block failed:', err); }
+		}
 		messages.push({ role: 'assistant', content: finalRaw });
 		const displayText = sceneReplyDisplay(finalRaw, turnStop) || finalRaw;
 		if (!finalBubble) displayMessages.push({ role: 'assistant', content: displayText, executedBlocks: finalBlocks || [] });
@@ -7983,20 +8002,30 @@ const _locoMove = new THREE.Vector3();
 const _locoHead = new THREE.Vector3();
 const _LOCO_UP = new THREE.Vector3(0, 1, 0);
 
-function cycleLocomotionMode() {
-	locomotionMode = locomotionMode === 'off' ? 'planar'
-		: locomotionMode === 'planar' ? 'free' : 'off';
-	const label = locomotionMode === 'off' ? 'Locomotion off — thumbsticks scroll'
-		: locomotionMode === 'planar' ? 'Locomotion: First Person (left move/turn · right stick turn/height)'
+function setLocomotionMode(mode) {
+	if (mode !== 'off' && mode !== 'planar' && mode !== 'free') return null;
+	locomotionMode = mode;
+	// The desktop dropdown has no "off" option, so leave it on the last nav
+	// type when the VR grip cycles to off.
+	if (dchatNavType && mode !== 'off') dchatNavType.value = mode;
+	const label = mode === 'off' ? 'Locomotion off — thumbsticks scroll'
+		: mode === 'planar' ? 'Locomotion: First Person (left move/turn · right stick turn/height)'
 		: 'Locomotion: WASD/free-fly (left move/turn · right stick turn/height)';
-	updateStatus(label, locomotionMode === 'off' ? '' : 'connected');
-	// Keep the desktop dropdown in sync (it has no "off" option, so leave it
-	// showing whichever nav type was last active if the VR grip cycled to off).
-	if (dchatNavType && locomotionMode !== 'off') dchatNavType.value = locomotionMode;
+	updateStatus(label, mode === 'off' ? '' : 'connected');
+	renderDomEnv();
+	return mode;
+}
+window.gsLocomotion = {
+	get: () => locomotionMode,
+	set: setLocomotionMode,
+};
+
+function cycleLocomotionMode() {
+	setLocomotionMode(locomotionMode === 'off' ? 'planar' : locomotionMode === 'planar' ? 'free' : 'off');
 }
 
 dchatNavType?.addEventListener('change', () => {
-	locomotionMode = dchatNavType.value;
+	setLocomotionMode(dchatNavType.value);
 });
 
 const _locoUpLocal = new THREE.Vector3();
@@ -11010,6 +11039,7 @@ function buildGsSettingsNote() {
 		lines.push(`Origin rotation: the user turned the scene's frame (yaw ${r.yaw}°, pitch ${r.pitch}°, roll ${r.roll}°) in Environment. Keep writing in scene coordinates with scene.add(...) as usual (floor y = 0); the app rotates it. Convert world points (camera position, raycast hits) with gsOrigin.toLocal(v) before using them as positions.`);
 	}
 	lines.push("Game controllers (Xbox, PlayStation, other USB/Bluetooth pads): `gsGamepad.connected`, `gsGamepad.axis('leftX' | 'leftY' | 'rightX' | 'rightY')` (-1..1, deadzone applied, up is negative), `gsGamepad.button('A' | 'B' | 'X' | 'Y' | 'LB' | 'RB' | 'LT' | 'RT' | 'View' | 'Menu' | 'LS' | 'RS' | 'Up' | 'Down' | 'Left' | 'Right')` (0..1), `gsGamepad.pressed(name)`, `gsGamepad.justPressed(name)` (true for one frame), `gsGamepad.onButton(name, fn)`, `gsGamepad.rumble(ms, strength)`. The sticks move the editor camera by default; set `gsGamepad.captureCamera = true` when the scene uses the sticks itself (a game character, a vehicle). Headset (WebXR) controllers are separate: `gsXrInput.presenting`, `gsXrInput.stick('left' | 'right')` → [x, y] (deadzone applied), `gsXrInput.hand(h).buttons` (0 trigger, 1 grip, 3 stick press, 4 A/X, 5 B/Y). Simplest: give every control a Custom Controls key param (defineCustomScheme / registerCameraMode params) with `gamepad` and `xr` bindings (generated from the key when omitted) and read `h.isDown(name)` / `h.value(name)`, so it works from the keyboard, a game controller, VR controllers, and on-screen touch controls (a joystick or D-pad plus action buttons, shown only on phones and tablets, clear of the chat and Refocus).");
+	try { lines.push(settingsPromptSection()); } catch (e) { console.error('settings catalog failed:', e); }
 	return lines.join('\n');
 }
 
@@ -14882,3 +14912,7 @@ document.addEventListener('visibilitychange', () => {
 		gsRequestFrames(1000);
 	}
 });
+
+// Scene chat changes settings through this registry (gs_setting tool and
+// gs-setting blocks). New controls are registered in gsSettings.js.
+installGsSettings();
