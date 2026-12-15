@@ -983,24 +983,11 @@
 		#gs-token-pop .out { color: #fecaca; }
 
 		#desktop-agent-row {
-			display: flex; flex-direction: column; gap: 6px;
-			padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-			flex-shrink: 0; min-width: 0;
+			display: flex; flex-direction: column; gap: 4px;
+			padding: 4px 10px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+			flex: none; min-width: 0;
 		}
-		#desktop-agent-toggle {
-			display: flex; align-items: center; gap: 8px; width: 100%;
-			margin: 0; padding: 2px 0; border: 0; background: transparent; color: inherit;
-			font: inherit; font-size: 12px; line-height: 1.3; text-align: left; cursor: pointer;
-			flex-shrink: 0; min-width: 0;
-		}
-		#desktop-agent-summary {
-			flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-		}
-		#desktop-agent-chevron { flex-shrink: 0; opacity: 0.7; }
-		#desktop-agent-row.is-open #desktop-agent-chevron { transform: rotate(180deg); }
-		#desktop-agent-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
-		#desktop-agent-row:not(.is-open) #desktop-agent-body { display: none; }
-		#desktop-agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+		#desktop-agent-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 		#desktop-agent-status { font-size: 12px; color: rgba(255, 255, 255, 0.86); flex: 1 1 auto; min-width: 0; }
 		#desktop-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 		#desktop-agent-actions button {
@@ -1010,8 +997,8 @@
 		}
 		#desktop-agent-code {
 			font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-			font-size: 20px; letter-spacing: 0.14em; font-weight: 700; text-align: center;
-			color: #fff; background: rgba(0, 0, 0, 0.28); border-radius: 8px; padding: 8px 10px;
+			font-size: 16px; letter-spacing: 0.08em; font-weight: 700; text-align: center;
+			color: #fff; background: rgba(0, 0, 0, 0.28); border-radius: 6px; padding: 2px 8px;
 			user-select: text;
 			-webkit-user-select: text;
 		}
@@ -1027,7 +1014,7 @@
 			-webkit-touch-callout: default;
 		}
 		#desktop-agent-expiry {
-			margin-top: 4px; font-family: inherit; font-size: 11px; font-weight: 400;
+			margin-top: 0; font-family: inherit; font-size: 10px; font-weight: 400;
 			letter-spacing: 0; color: rgba(255, 255, 255, 0.72);
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
@@ -1039,7 +1026,7 @@
 			flex: 1 1 160px; min-width: 0; font-size: 12px; padding: 4px 8px; border-radius: 6px;
 			border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(0, 0, 0, 0.25); color: #fff;
 		}
-		#desktop-agent-webhook-note { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); flex-basis: 100%; }
+		#desktop-agent-webhook-note { margin: 0; font-size: 11px; line-height: 1.3; color: rgba(255, 255, 255, 0.55); flex-basis: 100%; }
 		.gs-agent-mcp { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
 		.gs-agent-mcp-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 		.gs-agent-mcp-actions > button,
@@ -1061,20 +1048,21 @@
 		#dchat-theme-agent-note {
 			margin: 0 0 8px; font-size: 12px; line-height: 1.35; color: rgba(255, 255, 255, 0.78);
 		}
-		html.gs-phone #desktop-agent-actions button { min-height: 44px; padding: 0 12px; }
-		html.gs-phone #desktop-agent-row { padding: 6px 12px; }
-		html.gs-phone #desktop-agent-toggle { min-height: 44px; }
-		/* The pairing block must not eat the phone chat. It scrolls inside a cap;
-		   the message list keeps a real slice of the window. */
+		html.gs-phone #desktop-agent-actions button,
+		html.gs-phone #desktop-agent-mcp .gs-agent-mcp-actions > button {
+			min-height: 34px; padding: 0 8px; font-size: 12px; flex: 1 1 calc(50% - 4px);
+		}
+		html.gs-phone #desktop-agent-row { padding: 4px 8px; gap: 3px; }
+		html.gs-phone #desktop-agent-code { font-size: 15px; padding: 1px 6px; }
+		html.gs-phone #desktop-agent-help,
+		html.gs-phone #desktop-agent-mcp-help,
+		html.gs-phone #desktop-agent-webhook-note { font-size: 11px; line-height: 1.25; }
+		/* Pairing stays fully on screen. Messages shrink and scroll; the input does not. */
 		@media (max-width: 720px) {
-			#desktop-agent-row { flex-shrink: 1; min-height: 0; }
-			#desktop-agent-row.is-open { max-height: min(200px, 38%); }
-			#desktop-agent-row.is-open #desktop-agent-body {
-				overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 auto;
-			}
-			#dchat-chat-section-scene { flex: 1 1 0; min-height: 168px; }
-			#desktop-chat-messages { flex: 1 1 auto; min-height: 0; }
-			#desktop-chat-input-row { flex-shrink: 0; }
+			#desktop-agent-row { flex: none; min-height: 0; }
+			#dchat-chat-section-scene { flex: 1 1 0; min-height: 96px; }
+			#desktop-chat-messages { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+			#desktop-chat-input-row { flex: none; }
 		}
 
 		#dchat-nav-type {
@@ -4462,11 +4450,6 @@
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
 			</div>
 			<div id="desktop-agent-row">
-				<button type="button" id="desktop-agent-toggle" aria-expanded="false" aria-controls="desktop-agent-body">
-					<span id="desktop-agent-summary">External agent: not connected</span>
-					<span id="desktop-agent-chevron" aria-hidden="true">▾</span>
-				</button>
-				<div id="desktop-agent-body">
 					<div id="desktop-agent-head">
 						<span id="desktop-agent-status">External agent: not connected</span>
 						<span id="desktop-agent-actions">
@@ -4492,11 +4475,10 @@
 						<label id="desktop-agent-webhook-label" for="desktop-agent-webhook">Chat webhook</label>
 						<input id="desktop-agent-webhook" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/gs-chat" aria-describedby="desktop-agent-webhook-note">
 						<button type="button" id="desktop-agent-webhook-save">Save</button>
-						<p id="desktop-agent-webhook-note">Optional. GS POSTs each chat message here so an agent that does not poll can wake up, then call gs_chat_pending and gs_reply.</p>
+						<p id="desktop-agent-webhook-note">Wakes an agent that does not poll.</p>
 					</div>
-					<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
-					<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
-				</div>
+					<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Run the file with node. It still works after the code expires.</p>
+					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot.</p>
 			</div>
 
 			<div id="dchat-chat-section-scene" class="dchat-chat-section active">
