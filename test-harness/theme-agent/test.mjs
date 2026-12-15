@@ -139,6 +139,10 @@ test('theme tab shows pairing status and a paired agent answers it', { timeout: 
 		await page.waitForFunction(() => document.getElementById('dchat-theme-chat-messages').textContent.includes('from the cloud'));
 		assert.equal(themeChatHits.length, 1);
 
+		await page.evaluate(() => {
+			const row = document.getElementById('desktop-agent-row');
+			if (row && !row.classList.contains('is-open')) document.getElementById('desktop-agent-toggle')?.click();
+		});
 		await page.click('#desktop-agent-connect');
 		await page.waitForFunction(() => /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(document.getElementById('desktop-agent-code-value')?.textContent || ''));
 		const code = await page.evaluate(() => document.getElementById('desktop-agent-code-value').textContent);

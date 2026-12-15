@@ -987,6 +987,19 @@
 			padding: 4px 10px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 			flex: none; min-width: 0;
 		}
+		#desktop-agent-toggle {
+			display: flex; align-items: center; gap: 8px; width: 100%;
+			margin: 0; padding: 4px 2px; border: 0; background: transparent; color: inherit;
+			font: inherit; font-size: 13px; font-weight: 650; line-height: 1.3; text-align: left;
+			cursor: pointer; flex: none; min-width: 0; min-height: 36px;
+		}
+		#desktop-agent-summary {
+			flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		}
+		#desktop-agent-chevron { flex: none; opacity: 0.85; }
+		#desktop-agent-row.is-open #desktop-agent-chevron { transform: rotate(180deg); }
+		#desktop-agent-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
+		#desktop-agent-row:not(.is-open) #desktop-agent-body { display: none; }
 		#desktop-agent-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 		#desktop-agent-status { font-size: 12px; color: rgba(255, 255, 255, 0.86); flex: 1 1 auto; min-width: 0; }
 		#desktop-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1053,13 +1066,18 @@
 			min-height: 34px; padding: 0 8px; font-size: 12px; flex: 1 1 calc(50% - 4px);
 		}
 		html.gs-phone #desktop-agent-row { padding: 4px 8px; gap: 3px; }
+		html.gs-phone #desktop-agent-toggle { min-height: 44px; }
 		html.gs-phone #desktop-agent-code { font-size: 15px; padding: 1px 6px; }
 		html.gs-phone #desktop-agent-help,
 		html.gs-phone #desktop-agent-mcp-help,
 		html.gs-phone #desktop-agent-webhook-note { font-size: 11px; line-height: 1.25; }
-		/* Pairing stays fully on screen. Messages shrink and scroll; the input does not. */
+		/* Collapsed pairing is one line. Open, it scrolls inside a cap so the input stays. */
 		@media (max-width: 720px) {
 			#desktop-agent-row { flex: none; min-height: 0; }
+			#desktop-agent-row.is-open { max-height: 176px; }
+			#desktop-agent-row.is-open #desktop-agent-body {
+				overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 auto;
+			}
 			#dchat-chat-section-scene { flex: 1 1 0; min-height: 96px; }
 			#desktop-chat-messages { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 			#desktop-chat-input-row { flex: none; }
@@ -4003,23 +4021,25 @@
 		html.gs-phone #dchat-theme-chat-input { --gs-chat-lh: 22px; --gs-chat-max-lines: 2; min-height: 44px; font-size: 16px; }
 		/* Theme is open: the pairing block can scroll inside a cap so this
 		   section's input stays on screen. The description scrolls on its own. */
-		#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row {
-			max-height: min(200px, 36%);
+		#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open {
+			max-height: min(220px, 40%);
+			overflow: hidden;
+		}
+		#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open #desktop-agent-body {
 			overflow-y: auto;
 			-webkit-overflow-scrolling: touch;
 		}
-		/* Phone Theme tab. A short window stops the pairing block after the
-		   code so the buttons scroll as a whole. A tall window keeps the
-		   buttons and scrolls the webhook. Either way Send stays on screen. */
+		/* Phone Theme tab. The open pairing block scrolls so Theme Send stays
+		   on screen. A short window shows the code; a tall one keeps the buttons. */
 		@media (max-width: 720px) {
 			@container desktop-chat (max-height: 560px) {
-				#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row {
-					max-height: 82px;
+				#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open {
+					max-height: 120px;
 				}
 			}
 			@container desktop-chat (min-height: 561px) {
-				#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row {
-					max-height: 159px;
+				#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open {
+					max-height: 176px;
 				}
 			}
 			#dchat-panel-chat:has(#dchat-chat-section-theme.active) #dchat-chat-section-theme {
@@ -4516,6 +4536,11 @@
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
 			</div>
 			<div id="desktop-agent-row">
+				<button type="button" id="desktop-agent-toggle" aria-expanded="false" aria-controls="desktop-agent-body">
+					<span id="desktop-agent-summary">External agent: not connected</span>
+					<span id="desktop-agent-chevron" aria-hidden="true">▾</span>
+				</button>
+				<div id="desktop-agent-body">
 					<div id="desktop-agent-head">
 						<span id="desktop-agent-status">External agent: not connected</span>
 						<span id="desktop-agent-actions">
@@ -4545,6 +4570,7 @@
 					</div>
 					<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Run the file with node. It still works after the code expires.</p>
 					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot.</p>
+				</div>
 			</div>
 
 			<div id="dchat-chat-section-scene" class="dchat-chat-section active">
