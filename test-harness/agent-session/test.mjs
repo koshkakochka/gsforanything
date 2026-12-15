@@ -681,6 +681,54 @@ test('mirror posts user then assistant, normalizes vr-exec fences, and appends a
 	server.close();
 });
 
+test('chat webhook fires for a browser message and pending lists it until gs_reply', async () => {
+	const posts = [];
+	const hub = createAgentHub({
+		fetchImpl: async (url, init) => {
+			posts.push({ url, body: JSON.parse(init.body) });
+			return { ok: true, status: 204 };
+		},
+	});
+	const created = await handleAgentHttp(hub, req('POST', '/api/agent/sessions'));
+	const browser = created.body.browserToken;
+	const id = created.body.sessionId;
+	const paired = await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.body.pairingCode, agentName: 'Gamebot1' },
+	}));
+	const agent = paired.body.agentToken;
+	const saved = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'https://hooks.example/gs' },
+	}));
+	assert.equal(saved.status, 200);
+	assert.equal(saved.body.url, 'https://hooks.example/gs');
+	const user = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'make a blue cube' },
+	}));
+	assert.equal(user.status, 200);
+	assert.equal(posts.length, 1);
+	assert.equal(posts[0].url, 'https://hooks.example/gs');
+	assert.equal(posts[0].body.text, 'make a blue cube');
+	assert.equal(posts[0].body.messageId, user.body.message.id);
+	assert.equal(posts[0].body.pairing.sessionId, id);
+	assert.equal(posts[0].body.pairing.agentName, 'Gamebot1');
+	const pending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/chat-pending`, { token: agent }));
+	assert.equal(pending.body.messages.length, 1);
+	assert.equal(pending.body.messages[0].text, 'make a blue cube');
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: agent,
+		body: { role: 'assistant', text: 'Added a blue cube.' },
+	}));
+	const after = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/chat-pending`, { token: agent }));
+	assert.equal(after.body.messages.length, 0);
+	const bad = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'ftp://example.com/hook' },
+	}));
+	assert.equal(bad.status, 400);
+});
+
 test('theme tab sends external-agent replies through the theme applier', async () => {
 	const main = await readFile(path.join(root, 'site-source/main.js'), 'utf8');
 	const link = await readFile(path.join(root, 'site-source/agentLink.js'), 'utf8');

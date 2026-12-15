@@ -203,6 +203,17 @@ export async function callGsTool(state, tools, name, args) {
 			if (!text) return toolErr("Pass color, hdri, clearHdri, fog, clearFog, ambient, sun, or exposure.");
 			return toolText(await postMessage(state, "assistant", text, {}));
 		}
+		if (name === "gs_chat_pending") {
+			requireSession(state);
+			const search = { channel: input.channel ? String(input.channel) : "scene" };
+			if (input.after != null && input.after !== "") search.after = String(input.after);
+			return toolText(await api(state, "GET", `/api/agent/sessions/${state.sessionId}/chat-pending`, { search }));
+		}
+		if (name === "gs_set_chat_webhook") {
+			requireSession(state);
+			const url = input.url == null ? "" : String(input.url);
+			return toolText(await api(state, "POST", `/api/agent/sessions/${state.sessionId}/chat-webhook`, { body: { url } }));
+		}
 		if (name === "gs_disconnect") {
 			requireSession(state);
 			const data = await api(state, "POST", `/api/agent/sessions/${state.sessionId}/disconnect`, { body: {} });
@@ -229,7 +240,7 @@ export async function handleDownloadMcp(state, tools, message) {
 				protocolVersion: version,
 				capabilities: { tools: { listChanged: false } },
 				serverInfo: { name: "gsforanything", version: "1.0.0" },
-				instructions: "This server is the GS window that downloaded it. Scene tools post into that window. gs_environment changes the live atmosphere.",
+				instructions: "This server is the GS window that downloaded it. Scene tools post into that window. gs_environment changes the live atmosphere. Chat messages wait until you call gs_chat_pending and answer with gs_reply. If you do not poll, call gs_set_chat_webhook so GS can POST each new chat message to you.",
 			},
 		};
 	}

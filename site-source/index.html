@@ -1010,6 +1010,14 @@
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		#desktop-agent-webhook-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; }
+		#desktop-agent-webhook-row[hidden] { display: none; }
+		#desktop-agent-webhook-label { font-size: 11px; color: rgba(255, 255, 255, 0.7); }
+		#desktop-agent-webhook {
+			flex: 1 1 160px; min-width: 0; font-size: 12px; padding: 4px 8px; border-radius: 6px;
+			border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(0, 0, 0, 0.25); color: #fff;
+		}
+		#desktop-agent-webhook-note { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); flex-basis: 100%; }
 		.gs-agent-mcp { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
 		.gs-agent-mcp-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 		.gs-agent-mcp-actions > button,
@@ -4443,6 +4451,12 @@
 						</details>
 					</div>
 					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+				</div>
+				<div id="desktop-agent-webhook-row" hidden>
+					<label id="desktop-agent-webhook-label" for="desktop-agent-webhook">Chat webhook</label>
+					<input id="desktop-agent-webhook" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/gs-chat" aria-describedby="desktop-agent-webhook-note">
+					<button type="button" id="desktop-agent-webhook-save">Save</button>
+					<p id="desktop-agent-webhook-note">Optional. GS POSTs each chat message here so an agent that does not poll can wake up, then call gs_chat_pending and gs_reply.</p>
 				</div>
 				<p id="desktop-agent-help">Pair Claude Code, Grok Build, or GrokBot. No API key is used on this site.</p>
 			</div>

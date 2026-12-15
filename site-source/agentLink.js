@@ -98,6 +98,7 @@ export function createAgentLink(hooks) {
 	let pairingCode = "";
 	let pairingExpiresAt = "";
 	let pairingIssuedCursor = -1;
+	let chatWebhook = "";
 	let rowError = "";
 	let pollGeneration = 0;
 	let backend = "";
@@ -171,6 +172,10 @@ export function createAgentLink(hooks) {
 			pairBtn.textContent = paired ? "Paired" : (view.showNew ? "New code" : "Pair agent");
 			pairBtn.disabled = !!paired;
 		}
+		const hookRow = document.getElementById("desktop-agent-webhook-row");
+		const hook = document.getElementById("desktop-agent-webhook");
+		if (hookRow) hookRow.hidden = !session;
+		if (hook && document.activeElement !== hook && hook.value !== chatWebhook) hook.value = chatWebhook;
 		hooks.onChrome?.();
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
@@ -274,6 +279,7 @@ export function createAgentLink(hooks) {
 		paired = false;
 		agentName = "";
 		pairingCode = "";
+		chatWebhook = "";
 		pairingExpiresAt = "";
 		pairingIssuedCursor = -1;
 		cursor = 0;
@@ -368,6 +374,7 @@ export function createAgentLink(hooks) {
 				pairingExpiresAt = "";
 			}
 			if (typeof data.cursor === "number") cursor = data.cursor;
+			chatWebhook = data.chatWebhook || "";
 			persist();
 			render();
 			startPoll();
@@ -551,12 +558,26 @@ export function createAgentLink(hooks) {
 			showRowError(err);
 		}
 	});
+	document.getElementById("desktop-agent-webhook-save")?.addEventListener("click", async () => {
+		try {
+			await ensureSession();
+			const url = document.getElementById("desktop-agent-webhook")?.value.trim() || "";
+			const data = await request("POST", "/chat-webhook", { url });
+			chatWebhook = data.url || "";
+			rowError = "";
+			hooks.onStatus?.(chatWebhook ? "Chat webhook saved" : "Chat webhook cleared");
+			render();
+		} catch (err) {
+			showRowError(err);
+		}
+	});
 	disconnectBtn()?.addEventListener("click", async () => {
 		try {
 			await request("POST", "/disconnect", {});
 			paired = false;
 			agentName = "";
 			pairingCode = "";
+			chatWebhook = "";
 			persist();
 			render();
 		} catch (err) {
@@ -613,7 +634,7 @@ export function createAgentLink(hooks) {
 				const timer = setTimeout(() => {
 					if (slot()) {
 						clearSlot();
-						reject(new Error("External agent did not reply in time"));
+						reject(new Error("External agent did not reply in time. The agent is not listening. Set a chat webhook (gs_set_chat_webhook, or the webhook field under External agent) so GS can wake it."));
 					}
 				}, timeoutMs);
 				rejectCapture = (err) => {

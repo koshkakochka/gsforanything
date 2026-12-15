@@ -11730,7 +11730,7 @@ agentLink = createAgentLink({
 	onTimeout: () => {
 		isLoading = false;
 		if (sendButton) sendButton.disabled = false;
-		const errMsg = 'Error: External agent did not reply within 2 minutes.';
+		const errMsg = 'Error: External agent did not reply within 2 minutes. The agent is not listening. Set a chat webhook (gs_set_chat_webhook, or the webhook field under External agent) so GS can wake it.';
 		updateStatus(errMsg, 'error');
 		messages.push({ role: 'assistant', content: errMsg });
 		displayMessages.push({ role: 'assistant', content: errMsg });
