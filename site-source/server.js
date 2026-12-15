@@ -508,25 +508,32 @@ Top-level \`await\` IS allowed because the function is async.
 const FABLE_THINKING_BUDGET = 4096;
 
 // Shared function: call Claude API and return parsed response
+// Opus 5.5 always thinks, and max_tokens covers thinking plus the answer.
+// At the default effort a game spends the chat cap thinking, opens a
+// vr-exec block, and stops before the closing fence.
+function claudeSampling(model, maxTokens) {
+	const isFable = model === 'claude-fable-5-1';
+	const opus55 = model === 'claude-opus-5-5';
+	return {
+		// Fable 5.1: max_tokens is a shared cap over thinking + the actual
+		// answer. Adding the thinking budget on top leaves room for the answer.
+		max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : (opus55 ? Math.max(maxTokens, 32000) : maxTokens),
+		// Thinking is on by default on Sonnet 5; disable it to keep VR latency low.
+		...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
+		// Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
+		...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
+		// Opus 5.5 rejects thinking.type "disabled". Low effort keeps the
+		// reasoning short so the code block can finish inside the cap.
+		...(opus55 ? { output_config: { effort: 'low' } } : {})
+	};
+}
+
 function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claude-sonnet-5', tools) {
 	return new Promise((resolve, reject) => {
-		const isFable = model === 'claude-fable-5-1';
 		const claudeTools = toolsForProvider(tools, 'claude');
 		const postBody = JSON.stringify({
 			model,
-			// Fable 5.1: max_tokens is a shared cap over thinking + the actual
-			// answer. Left alone (adaptive thinking, unbounded within max_tokens),
-			// a harder prompt can spend the whole budget thinking and hit
-			// max_tokens before writing any answer text at all - the response
-			// still comes back 200 OK, just with no text block, which looked like
-			// the request "hanging" / getting no response. Explicitly bounding
-			// the thinking budget and adding it on top of max_tokens guarantees
-			// maxTokens' worth of room is always left for the answer itself.
-			max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
-			// Thinking is on by default on Sonnet 5; disable it to keep VR latency low.
-			...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
-			// Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
-			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
+			...claudeSampling(model, maxTokens),
 			system: systemPrompt,
 			messages: messagesForProvider(messages, 'claude'),
 			...(claudeTools.length ? { tools: claudeTools } : {})
@@ -776,7 +783,6 @@ async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, mod
 }
 
 async function fetchAnthropicStream(systemPrompt, messages, maxTokens, model, tools, signal) {
-	const isFable = model === 'claude-fable-5-1';
 	const claudeTools = toolsForProvider(tools, 'claude');
 	const res = await fetch('https://api.anthropic.com/v1/messages', {
 		method: 'POST',
@@ -784,10 +790,8 @@ async function fetchAnthropicStream(systemPrompt, messages, maxTokens, model, to
 		headers: { 'Content-Type': 'application/json', 'x-api-key': CLAUDE_API_KEY, 'anthropic-version': '2023-06-01' },
 		body: JSON.stringify({
 			model,
-			max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+			...claudeSampling(model, maxTokens),
 			stream: true,
-			...(model === 'claude-sonnet-5' ? { thinking: { type: 'disabled' } } : {}),
-			...(isFable ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {}),
 			system: systemPrompt,
 			messages: messagesForProvider(messages, 'claude'),
 			...(claudeTools.length ? { tools: claudeTools } : {})

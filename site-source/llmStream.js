@@ -110,6 +110,7 @@ export function createOpenAIReducer() {
 export function createAnthropicReducer() {
 	const blocks = new Map();
 	let usage = null;
+	let stopReason = null;
 	let finished = false;
 	return {
 		push(dataStr) {
@@ -147,6 +148,7 @@ export function createAnthropicReducer() {
 				}
 			}
 			if (json.type === 'message_delta') {
+				if (json.delta?.stop_reason) stopReason = json.delta.stop_reason;
 				if (json.usage) {
 					usage = usage || { inputTokens: null, outputTokens: null };
 					if (json.usage.output_tokens != null) usage.outputTokens = json.usage.output_tokens;
@@ -155,14 +157,14 @@ export function createAnthropicReducer() {
 			}
 			if (json.type === 'message_stop') {
 				finished = true;
-				events.push({ type: 'done', usage });
+				events.push({ type: 'done', usage, ...(stopReason ? { stopReason } : {}) });
 			}
 			return events;
 		},
 		finish() {
 			if (finished) return [];
 			finished = true;
-			return [{ type: 'done', usage }];
+			return [{ type: 'done', usage, ...(stopReason ? { stopReason } : {}) }];
 		},
 	};
 }

@@ -135,6 +135,7 @@ const openai = [
 	assert.equal(events[2].name, 'ping');
 	assert.deepEqual(events[2].arguments, { ok: true });
 	assert.equal(events[3].usage.outputTokens, 6);
+	assert.equal(events[3].stopReason, 'tool_use');
 	const streamed = await collect(normalizeAnthropicStream(streamFrom([raw.slice(0, 80), raw.slice(80)])));
 	assert.equal(streamed.filter((event) => event.type === 'delta').map((event) => event.text).join(''), 'Hi!');
 }

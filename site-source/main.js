@@ -7630,6 +7630,16 @@ async function sendMessage(userMessage, queued) {
 			return true;
 		};
 
+		const cutoffNote = (reason) => reason === 'max_tokens'
+			? 'The reply was cut off before the code block finished (the model hit its output limit), so it was not run.'
+			: 'The reply ended before the code block was closed, so it was not run.';
+		const sceneReplyDisplay = (text, reason) => {
+			const shown = liveSceneDisplay(text) || text;
+			if (!openVrExecPreview(text)) return shown;
+			return `${shown}\n\n${cutoffNote(reason)}`;
+		};
+		let turnStop = null;
+
 		while (steps <= MCP_MAX_STEPS) {
 			if (turnEpoch !== sceneEpoch || signal.aborted) break;
 			const shownBlocks = [];
@@ -7638,6 +7648,7 @@ async function sendMessage(userMessage, queued) {
 			let raw = '';
 			let execChain = Promise.resolve();
 			const toolCalls = [];
+			let stopReason = null;
 			const paint = () => {
 				if (!bubble) return;
 				bubble.content = liveSceneDisplay(bubble.raw);
@@ -7674,6 +7685,8 @@ async function sendMessage(userMessage, queued) {
 					if (fresh.length) await execChain;
 				} else if (event.type === 'tool_call' && event.name && event.arguments && typeof event.arguments === 'object') {
 					toolCalls.push({ id: event.id || event.name, name: event.name, arguments: event.arguments });
+				} else if (event.type === 'done') {
+					if (event.stopReason) stopReason = event.stopReason;
 				} else if (event.type === 'error') {
 					throw new Error(event.message || 'The model stream failed.');
 				}
@@ -7681,9 +7694,10 @@ async function sendMessage(userMessage, queued) {
 			await execChain;
 			presentSceneAfterCode();
 			streamCodePreview = null;
+			if (stopReason) turnStop = stopReason;
 			if (bubble) {
 				bubble.streaming = false;
-				bubble.content = liveSceneDisplay(bubble.raw);
+				bubble.content = sceneReplyDisplay(bubble.raw, stopReason);
 				bubble.executedBlocks = shownBlocks.slice();
 			}
 			sceneStreamLive = false;
@@ -7727,7 +7741,7 @@ async function sendMessage(userMessage, queued) {
 		}
 		if (!finalRaw) finalRaw = 'No response';
 		messages.push({ role: 'assistant', content: finalRaw });
-		const displayText = liveSceneDisplay(finalRaw) || finalRaw;
+		const displayText = sceneReplyDisplay(finalRaw, turnStop) || finalRaw;
 		if (!finalBubble) displayMessages.push({ role: 'assistant', content: displayText, executedBlocks: finalBlocks || [] });
 		else finalBubble.content = displayText;
 		GSContext.recordAssistantTurn({
@@ -7735,7 +7749,9 @@ async function sendMessage(userMessage, queued) {
 			codeBlockCount: (finalBlocks || []).length, executedBlocks: finalBlocks || []
 		});
 		if (fixCount) GSContext.reviseLastAssistantBlocks(finalBlocks || []);
-		if (execCount > 0) {
+		if (openVrExecPreview(finalRaw)) {
+			updateStatus(`Error: ${cutoffNote(turnStop)}`, 'error');
+		} else if (execCount > 0) {
 			const fixNote = fixCount > 0 ? ` (${fixCount} auto-fixed)` : '';
 			updateStatus(`Connected — ran ${execCount} block${execCount > 1 ? 's' : ''}${fixNote}`, 'connected');
 		} else updateStatus('Connected', 'connected');

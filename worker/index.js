@@ -214,8 +214,22 @@ function getAvailableBackends(env) {
   return out;
 }
 
-async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+// Opus 5.5 always thinks, and max_tokens covers thinking plus the answer.
+// At the default effort a game spends the chat cap thinking, opens a
+// vr-exec block, and stops before the closing fence. Low effort keeps the
+// reasoning short, and the higher cap leaves room for the code.
+function claudeSampling(model, maxTokens) {
   const isFable = model === "claude-fable-5-1";
+  const opus55 = model === "claude-opus-5-5";
+  return {
+    max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : (opus55 ? Math.max(maxTokens, 32000) : maxTokens),
+    ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
+    ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
+    ...(opus55 ? { output_config: { effort: "low" } } : {}),
+  };
+}
+
+async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -226,10 +240,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     },
     body: JSON.stringify({
       model,
-      max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
-      ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
-      // Fable 5.1 rejects thinking.type "enabled"; adaptive + effort is required.
-      ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
+      ...claudeSampling(model, maxTokens),
       system: systemPrompt,
       messages: messagesForProvider(messages, "claude"),
       ...(claudeTools.length ? { tools: claudeTools } : {}),
@@ -452,7 +463,6 @@ async function fetchOpenAIResponsesStream(apiKey, systemPrompt, messages, maxTok
 }
 
 async function fetchAnthropicStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
-  const isFable = model === "claude-fable-5-1";
   const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -464,10 +474,8 @@ async function fetchAnthropicStream(apiKey, systemPrompt, messages, maxTokens, m
     },
     body: JSON.stringify({
       model,
-      max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : maxTokens,
+      ...claudeSampling(model, maxTokens),
       stream: true,
-      ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
-      ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
       system: systemPrompt,
       messages: messagesForProvider(messages, "claude"),
       ...(claudeTools.length ? { tools: claudeTools } : {}),
