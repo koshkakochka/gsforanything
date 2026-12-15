@@ -14554,6 +14554,7 @@ function onRenderFrame(time) {
 
 
 	// Billboard effect: panels face the camera while staying upright
+	if (!renderer.xr.isPresenting) vrHtmlPanels.setPresenting(false);
 	if (renderer.xr.isPresenting) {
 		const xrCamera = renderer.xr.getCamera();
 		const cameraWorldPos = _cameraWorldPos;

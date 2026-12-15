@@ -373,7 +373,7 @@ paintVrUi();
 gsBindVrHtmlPanel(panel, { element: ui });
 \`\`\`
 
-\`gsBindVrHtmlPanel(mesh, { element })\` hides the plane until an immersive session (\`sessionstart\` / \`sessionend\`) and, while a controller ray is on it, a held trigger moves it with that hand (same offset and distance, facing you) until release. A quick press still clicks the HTML element under the ray. Do not leave the plane visible on the desktop.
+Call \`gsBindVrHtmlPanel(mesh, { element })\` last. It hides the plane until an immersive session and, while a controller ray is on it, a held trigger moves it with that hand (same offset and distance, facing you) until release. A quick press still clicks the HTML element under the ray. Do not set \`visible\` yourself, and do not declare a variable named \`hud\`.
 
 ## Custom 3D assets
 
@@ -528,7 +528,7 @@ Top-level \`await\` IS allowed because the function is async.
 2. Fix the root cause — don't just wrap in try/catch to silence it.
 3. If the code references variables from prior code blocks, access them via \`window.\` (e.g. \`window.myCube\`).
 4. If Three.js addon classes are needed but unavailable, replace with equivalent base Three.js code (e.g. replace TextGeometry with canvas texture text, replace CSG with manual geometry).
-5. Keep the original intent of the code intact.`;
+5. Keep the original intent of the code intact. Keep any \`gsBindVrHtmlPanel\` call; it is a real page helper.`;
 
 // Thinking tokens Fable 5.1 is allowed to spend before it must produce its
 // answer - see the comment below for why this has to be bounded.
