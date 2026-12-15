@@ -3583,7 +3583,11 @@
 			min-height: 0;
 			overflow: hidden;
 		}
-		#dchat-theme-chat > .dchat-section-label { margin: 0; font-size: 12px; flex: none; }
+		.dchat-theme-head {
+			display: flex; align-items: center; justify-content: space-between;
+			gap: 8px; flex: none; min-width: 0;
+		}
+		#dchat-theme-chat > .dchat-theme-head .dchat-section-label { margin: 0; font-size: 12px; flex: none; }
 		#dchat-theme-chat-messages {
 			flex: 1 1 auto;
 			overflow-y: auto;
@@ -3987,6 +3991,19 @@
 			overflow-y: auto;
 			-webkit-overflow-scrolling: touch;
 		}
+		/* A 520px phone window cannot show the full pairing block and the theme
+		   input together. Cap the pairing block and let it scroll. */
+		@media (max-width: 720px) {
+			#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row {
+				max-height: 128px;
+			}
+			#dchat-panel-chat:has(#dchat-chat-section-theme.active) #dchat-chat-section-theme {
+				min-height: 148px;
+			}
+			#dchat-panel-chat:has(#dchat-chat-section-theme.active) #dchat-theme-chat-messages {
+				min-height: 36px;
+			}
+		}
 		#desktop-chat.expanded #dchat-chat-section-theme,
 		#desktop-chat.expanded #dchat-theme-chat,
 		#desktop-chat.expanded #dchat-theme-chat-messages {
@@ -3994,6 +4011,7 @@
 			min-height: 0;
 		}
 		#desktop-chat.expanded #dchat-theme-chat-messages { overflow-y: auto; }
+		#desktop-chat.expanded .dchat-theme-head,
 		#desktop-chat.expanded #dchat-theme-chat-row,
 		#desktop-chat.expanded #dchat-theme-chat > .dchat-section-label,
 		#desktop-chat.expanded #dchat-theme-agent-note,
@@ -4071,6 +4089,7 @@
 		html.gs-kb-chat #desktop-agent-row,
 		html.gs-kb-chat #desktop-chat-tools-row,
 		html.gs-kb-chat #dchat-code-hint,
+		html.gs-kb-chat .dchat-theme-head,
 		html.gs-kb-chat .dchat-theme-remember,
 		html.gs-kb-chat #dchat-theme-chat .dchat-section-label,
 		html.gs-kb-chat #desktop-chat .dchat-resize { display: none !important; }
@@ -4558,12 +4577,14 @@
 
 			<div id="dchat-chat-section-theme" class="dchat-chat-section">
 				<div id="dchat-theme-chat">
-					<div class="dchat-section-label">Theme restyle</div>
+					<div class="dchat-theme-head">
+						<div class="dchat-section-label">Theme restyle</div>
+						<label class="dchat-theme-remember" title="Off by default. When checked, the last applied theme is saved and restored next visit.">
+							<input type="checkbox" id="dchat-theme-remember" />
+							Remember theme
+						</label>
+					</div>
 					<p id="dchat-theme-agent-note">Uses the same model as Scene.</p>
-					<label class="dchat-theme-remember" title="Off by default. When checked, the last applied theme is saved and restored next visit.">
-						<input type="checkbox" id="dchat-theme-remember" />
-						Remember theme
-					</label>
 					<div id="dchat-theme-chat-messages">
 						<div class="dchat-theme-msg system">Ask for colors, fonts, and panels. A theme JSON applies live. Remember theme is off, so each visit starts from the default.</div>
 					</div>
