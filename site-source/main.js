@@ -14273,9 +14273,7 @@ function maybeShowStartupSupport() {
 	body.style.gap = '12px';
 	const lead = document.createElement('p');
 	lead.className = 'gs-startup-lead';
-	lead.textContent = embed
-		? 'GS is free. Here is a short look at how it works, and a way to support it if you want to, and a way to support with a donation.'
-		: 'GS is free. If it is useful to you, you can support it on Ko-fi, and a way to support with a donation.';
+	lead.textContent = "GS is free. Here's an introduction to how to use it, and a way to support with a donation.";
 	body.append(lead);
 	if (embed) {
 		const videoTitle = document.createElement('h3');
