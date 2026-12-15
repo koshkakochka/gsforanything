@@ -194,7 +194,6 @@ export function createAgentLink(hooks) {
 		if (expiry) expiry.textContent = view.expiry;
 		setHidden(code, !view.showCode);
 		for (const el of document.querySelectorAll(".gs-agent-mcp")) setHidden(el, !view.showMcp);
-		setHidden(document.getElementById("desktop-agent-mcp-extra"), !view.showMcp);
 		setHidden(document.getElementById("desktop-agent-mcp-help"), !view.showMcp);
 		setHidden(connectBtn(), !view.showConnect);
 		setHidden(copyBtn(), !view.showCopy);
