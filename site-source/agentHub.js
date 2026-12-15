@@ -226,6 +226,7 @@ export function createAgentHub(options = {}) {
 	const now = options.now || (() => Date.now());
 	const onMutate = options.onMutate || null;
 	const storeLabel = options.storeLabel || "memory";
+	const fetchImpl = options.fetchImpl || globalThis.fetch.bind(globalThis);
 	const sessions = new Map();
 	const codes = new Map();
 	const waiters = new Map();
@@ -258,6 +259,7 @@ export function createAgentHub(options = {}) {
 				events: s.events,
 				scene: s.scene,
 				clientIds: s.clientIds,
+				chatWebhook: s.chatWebhook || null,
 			})),
 		};
 	}
@@ -288,6 +290,7 @@ export function createAgentHub(options = {}) {
 				events: Array.isArray(row.events) ? row.events : [],
 				scene: row.scene || null,
 				clientIds: Array.isArray(row.clientIds) ? row.clientIds : [],
+				chatWebhook: typeof row.chatWebhook === "string" ? row.chatWebhook : null,
 			};
 			sessions.set(session.id, session);
 			if (session.pairingCode && session.pairingExpiresAt > now()) indexCode(session);
@@ -434,6 +437,7 @@ export function createAgentHub(options = {}) {
 			createdAt: new Date(session.createdAt).toISOString(),
 			expiresAt: new Date(session.hardExpiresAt).toISOString(),
 			cursor: session.cursor,
+			chatWebhook: session.chatWebhook || "",
 			messageCount: session.events.filter((ev) => ev.type === "message").length,
 			scene: publicSceneStub(session.scene),
 			store: storeLabel,
@@ -499,6 +503,7 @@ export function createAgentHub(options = {}) {
 			events: [],
 			scene: null,
 			clientIds: [],
+			chatWebhook: null,
 		};
 		sessions.set(session.id, session);
 		indexCode(session);
@@ -611,6 +616,7 @@ export function createAgentHub(options = {}) {
 		session.agentToken = null;
 		session.mcpClientToken = null;
 		session.agentName = null;
+		session.chatWebhook = null;
 		session.lastActivity = now();
 		pushEvent(session, { type: "status", paired: false, agentName: null });
 		mutate();
@@ -627,7 +633,101 @@ export function createAgentHub(options = {}) {
 		return { ok: true, deleted: true };
 	}
 
-	function postMessage(sessionId, token, input, signal) {
+	function parseChatWebhookUrl(value) {
+		if (value == null || String(value).trim() === "") return { url: "" };
+		if (typeof value !== "string" || value.length > 500) return { error: "Webhook URL must be an http(s) URL." };
+		let url;
+		try { url = new URL(value.trim()); }
+		catch { return { error: "Webhook URL must be an http(s) URL." }; }
+		if (url.protocol !== "https:" && url.protocol !== "http:") return { error: "Webhook URL must start with https:// or http://." };
+		if (url.username || url.password) return { error: "Webhook URL cannot include a username or password." };
+		if (!url.hostname) return { error: "Webhook URL needs a host." };
+		return { url: url.toString() };
+	}
+
+	function pendingChatMessages(session, channel, after) {
+		let lastAssistant = 0;
+		const rows = [];
+		for (const ev of session.events) {
+			if (ev.type !== "message" || !ev.message) continue;
+			if (messageChannel(ev.message) !== channel) continue;
+			if (ev.message.role === "assistant") lastAssistant = ev.cursor;
+			else if (ev.message.role === "user" && ev.message.source === "browser" && ev.cursor > after) rows.push(ev);
+		}
+		return rows.filter((ev) => ev.cursor > lastAssistant).map((ev) => ({
+			id: ev.message.id,
+			text: ev.message.text,
+			channel,
+			role: "user",
+			cursor: ev.cursor,
+			ts: new Date(ev.message.ts).toISOString(),
+		}));
+	}
+
+	function setChatWebhook(sessionId, token, url) {
+		const found = requireSession(sessionId, token);
+		if (!found.ok) return found;
+		const parsed = parseChatWebhookUrl(url);
+		if (parsed.error) return fail(400, parsed.error);
+		found.session.chatWebhook = parsed.url || null;
+		found.session.lastActivity = now();
+		mutate();
+		return {
+			ok: true,
+			url: found.session.chatWebhook || "",
+			sessionId: found.session.id,
+			agentName: found.session.agentName || "",
+		};
+	}
+
+	function getChatPending(sessionId, token, channelRaw, afterRaw) {
+		const found = requireSession(sessionId, token);
+		if (!found.ok) return found;
+		const channel = normalizeChannel(channelRaw == null || channelRaw === "" ? "scene" : channelRaw);
+		if (!channel) return fail(400, "channel must be scene, theme, or chatbot");
+		const after = clampInt(afterRaw, 0, 1_000_000_000, 0);
+		return {
+			ok: true,
+			channel,
+			cursor: found.session.cursor,
+			sessionId: found.session.id,
+			agentName: found.session.agentName || "",
+			messages: pendingChatMessages(found.session, channel, after),
+		};
+	}
+
+	async function deliverChatWebhook(session, message, cursor) {
+		if (!session.chatWebhook || message.role !== "user" || message.source !== "browser") return null;
+		const payload = {
+			messageId: message.id,
+			text: message.text,
+			channel: messageChannel(message),
+			role: message.role,
+			cursor,
+			ts: new Date(message.ts).toISOString(),
+			pairing: {
+				sessionId: session.id,
+				agentName: session.agentName || "",
+			},
+		};
+		try {
+			const res = await fetchImpl(session.chatWebhook, {
+				method: "POST",
+				headers: { "content-type": "application/json", "user-agent": "GS-chat-webhook" },
+				body: JSON.stringify(payload),
+				signal: AbortSignal.timeout(8000),
+			});
+			session.chatWebhookLast = { ok: res.ok, status: res.status, at: now(), messageId: message.id };
+			mutate();
+			return { delivered: true, ok: res.ok, status: res.status };
+		} catch (err) {
+			session.chatWebhookLast = { ok: false, error: String(err?.message || err).slice(0, 200), at: now(), messageId: message.id };
+			mutate();
+			return { delivered: false, ok: false, error: session.chatWebhookLast.error };
+		}
+	}
+
+	async function postMessage(sessionId, token, input, signal) {
 		const found = requireSession(sessionId, token);
 		if (!found.ok) return found;
 		const session = found.session;
@@ -683,7 +783,10 @@ export function createAgentHub(options = {}) {
 		session.lastActivity = now();
 		mutate();
 		notify(session);
-		return finishWait(session, stored.cursor, waitFor, input.waitMs, signal, messageChannelName && input?.channel ? messageChannelName : "");
+		const webhook = await deliverChatWebhook(session, message, stored.cursor);
+		const result = await finishWait(session, stored.cursor, waitFor, input.waitMs, signal, messageChannelName && input?.channel ? messageChannelName : "");
+		if (webhook) result.webhook = webhook;
+		return result;
 	}
 
 	async function finishWait(session, after, waitFor, waitMs, signal, channel) {
@@ -799,6 +902,8 @@ export function createAgentHub(options = {}) {
 		disconnect,
 		deleteSession,
 		postMessage,
+		setChatWebhook,
+		getChatPending,
 		getEvents,
 		subscribe,
 		putScene,
