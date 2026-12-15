@@ -745,7 +745,7 @@ function syncThemeAgentNote() {
 			? `Theme chat is answered by ${name}.`
 			: `Theme chat is answered by ${name}. Scene chat still uses ${model}.`;
 	} else if (selectedBackend === 'agent') {
-		note.textContent = 'External agent is selected. Pair one above, then send a theme request.';
+		note.textContent = 'Pair an agent above, then send a theme request.';
 	} else {
 		note.textContent = `Theme chat uses ${model}, the same model as Scene.`;
 	}
