@@ -380,6 +380,21 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
 
 // Dev can force one provider to answer with an out-of-credits body so the
 // next provider has to run the real check. Production ignores the header.
+// A Worker subrequest to its own host can fail. Static files on this host
+// are read from ASSETS instead. Every other https URL uses a normal fetch.
+function remoteSourceFetch(env, request) {
+  return async (url, init) => {
+    try {
+      const target = new URL(url);
+      const here = new URL(request.url);
+      if (env?.ASSETS && target.host === here.host) {
+        return env.ASSETS.fetch(new Request(target.href, { method: "GET" }));
+      }
+    } catch { /* fall through to the public fetch */ }
+    return fetch(url, init);
+  };
+}
+
 function communityReviewCall(env, request) {
   const force = env?.GS_ENV === "dev" ? String(request.headers.get("x-gs-force-provider-quota") || "").toLowerCase() : "";
   const llm = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools, options) => {
@@ -1166,14 +1181,16 @@ async function handleApi(request, env) {
       }
       return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools, { securityReview: true });
     };
-    const review = await reviewCommunityUpload(env, [{
+    const sample = Array.isArray(body.codeBlocks) ? body.codeBlocks : [{
       code: "const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x44aa88 }));\nmesh.name = 'crate';\nscene.add(mesh);",
-    }], "dev-security-review", wrapped, {
+    }];
+    const review = await reviewCommunityUpload(env, sample, "dev-security-review", wrapped, {
       rateLimit: false,
       recordLedger: mode !== "failover",
       cache,
       trace: true,
       attempts: [],
+      fetch: remoteSourceFetch(env, request),
       ...(mode === "failover" ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
     });
     return json({
@@ -1182,9 +1199,11 @@ async function handleApi(request, env) {
       status: review?.status || (review?.pass ? 200 : 503),
       model: review?.model || review?.body?.model || null,
       provider: review?.provider || review?.body?.provider || null,
-      code: review?.body?.code || null,
+      code: review?.pass ? null : (review?.body?.code || null),
       error: review?.pass ? null : (review?.body?.error || null),
       attempts: review?.body?.attempts || null,
+      remote: review?.remote || review?.body?.remote || null,
+      findings: review?.pass ? null : (review?.body?.findings || null),
     });
   }
 
@@ -1195,6 +1214,7 @@ async function handleApi(request, env) {
     const reviewCall = communityReviewCall(env, request);
     const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, {
       rateLimit: false,
+      fetch: remoteSourceFetch(env, request),
       ...reviewCall.options,
     });
     if (!review || review.pass) {
@@ -1221,7 +1241,10 @@ async function handleApi(request, env) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
     const reviewCall = communityReviewCall(env, request);
-    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), reviewCall.llm, reviewCall.options);
+    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), reviewCall.llm, {
+      ...reviewCall.options,
+      fetch: remoteSourceFetch(env, request),
+    });
     if (review && !review.pass) return json(review.body, review.status);
     const securityModel = review?.model || "pre-scan";
     const securityProvider = review?.provider || null;
@@ -1344,7 +1367,10 @@ async function handleApi(request, env) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
     const reviewCall = communityReviewCall(env, request);
-    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, reviewCall.options);
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, {
+      ...reviewCall.options,
+      fetch: remoteSourceFetch(env, request),
+    });
     if (review && !review.pass) return json(review.body, review.status);
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);

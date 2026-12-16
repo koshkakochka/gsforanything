@@ -219,9 +219,11 @@ async function fetchOne(url, deps, limits, redirects) {
 	try {
 		ips = await deps.lookup(parsed.hostname);
 	} catch {
-		return { note: noteFor(url, 'could not resolve') };
+		ips = [];
 	}
-	if (!Array.isArray(ips) || !ips.length) return { note: noteFor(url, 'could not resolve') };
+	if (!Array.isArray(ips)) ips = [];
+	// A public hostname is still fetched when DNS gives no answer. An answer
+	// that points at a private address is not.
 	if (ips.some((ip) => isPrivateAddress(ip))) return { note: noteFor(url, 'private or local address') };
 	let res;
 	try {

@@ -162,6 +162,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 		fetch: options.fetch,
 		lookup: options.lookup,
 	}).catch(() => ({ files: [], notes: ["A loaded file could not be fetched. This is not by itself a reason to reject."] }));
+	const remoteSummary = { notes: remote.notes, files: remote.files.map((file) => file.url) };
 	for (const file of remote.files) {
 		const scanned = scanSceneCode([{ code: file.text }]);
 		if (!scanned.safe) {
@@ -169,6 +170,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 				error: "This scene was rejected by the security review.",
 				code: "security",
 				findings: scanned.findings.map((item) => ({ ...item, reason: `Loaded from ${file.url}. ${item.reason}`.slice(0, 400) })),
+				...(options.trace ? { remote: remoteSummary } : {}),
 			} };
 		}
 	}
@@ -197,6 +199,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 		}
 		passed = outcome.pass;
 	}
+	if (passed && options.trace) passed.remote = remoteSummary;
 	return passed;
 }
 
