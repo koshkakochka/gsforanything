@@ -62,7 +62,7 @@ function json(data, status = 200, extraHeaders = {}) {
       "content-type": "application/json; charset=utf-8",
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-      "access-control-allow-headers": "content-type, authorization, x-gs-session-token, x-gs-owner-key",
+      "access-control-allow-headers": "content-type, authorization, x-gs-session-token, x-gs-owner-key, x-gs-force-provider-quota",
       ...extraHeaders,
     },
   });
@@ -1180,6 +1180,7 @@ async function handleApi(request, env) {
     const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), llm, {
       rateLimit: false,
       recordLedger: !force,
+      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
     });
     if (!review || review.pass) {
       return json({ pass: true, model: review?.model || "pre-scan", provider: review?.provider || null });
