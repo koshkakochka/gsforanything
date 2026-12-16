@@ -13,7 +13,7 @@ import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
-import { createSecurityExhaustedCache, reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
+import { createSecurityExhaustedCache, reviewCommunityUpload, SECURITY_REVIEW_POOL, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
 import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refreshCreditProbes, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
@@ -62,7 +62,7 @@ function json(data, status = 200, extraHeaders = {}) {
       "content-type": "application/json; charset=utf-8",
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-      "access-control-allow-headers": "content-type, authorization, x-gs-session-token, x-gs-owner-key",
+      "access-control-allow-headers": "content-type, authorization, x-gs-session-token, x-gs-owner-key, x-gs-force-provider-quota",
       ...extraHeaders,
     },
   });
@@ -1159,6 +1159,43 @@ async function handleApi(request, env) {
       code: review?.body?.code || null,
       error: review?.pass ? null : (review?.body?.error || null),
     });
+  }
+
+  // Play, download, update, and merge use this same review as upload.
+  if (path === "/api/community-review" && method === "POST") {
+    const body = await readJsonBody(request);
+    if (!body || !Array.isArray(body.codeBlocks)) return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
+    const force = env?.GS_ENV === "dev" ? String(request.headers.get("x-gs-force-provider-quota") || "").toLowerCase() : "";
+    const llm = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools) => {
+      const slot = SECURITY_REVIEW_POOL.find((item) => item.backend === backend);
+      if (force && slot?.provider === force) {
+        return Promise.resolve({
+          error: false,
+          status: 200,
+          data: { content: [{ text: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." }] },
+        });
+      }
+      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools);
+    };
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), llm, {
+      rateLimit: false,
+      recordLedger: !force,
+      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
+    });
+    if (!review || review.pass) {
+      return json({ pass: true, model: review?.model || "pre-scan", provider: review?.provider || null });
+    }
+    if (review.body?.code === "security") {
+      return json({
+        pass: false,
+        blocked: true,
+        findings: review.body.findings || [],
+        model: review.body.model || null,
+        provider: review.body.provider || null,
+        error: review.body.error,
+      }, review.status);
+    }
+    return json({ pass: false, unavailable: true, error: "Security check unavailable, try later.", code: "verify_failed" }, review.status || 503);
   }
 
   if (path === "/api/community-scenes" && method === "POST") {

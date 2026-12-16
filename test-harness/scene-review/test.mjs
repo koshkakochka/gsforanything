@@ -78,7 +78,7 @@ test('every exhausted provider blocks the upload', async () => {
 	assert.equal(value.pass, undefined);
 	assert.equal(value.status, 503);
 	assert.equal(value.body.code, 'verify_failed');
-	assert.match(value.body.error, /every community AI provider is out of tokens/);
+	assert.equal(value.body.error, 'Security check unavailable, try later.');
 	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55', 'grok']);
 });
 
@@ -132,6 +132,69 @@ test('a non-quota failure still blocks instead of skipping the check', async () 
 	assert.equal(value.status, 503);
 	assert.equal(value.body.code, 'verify_failed');
 	assert.deepEqual(calls, ['openai-sol']);
+});
+
+test('a 200 body that is an out-of-credits message fails over', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		if (backend === 'openai-sol') {
+			return { error: false, status: 200, data: { content: [{ text: 'You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.' }] } };
+		}
+		return verdict(true);
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-200-credit', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.pass, true);
+	assert.equal(value.provider, 'anthropic');
+	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55']);
+});
+
+test('billing codes and a 403 billing response fail over', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		if (backend === 'openai-sol') {
+			return { error: true, status: 403, data: { error: { code: 'billing_hard_limit_reached', message: 'Billing hard limit reached.' } } };
+		}
+		if (backend === 'claude-sonnet-55') {
+			return { error: true, status: 402, data: { error: { code: 'credit_balance_too_low', message: 'insufficient credit' } } };
+		}
+		return verdict(true);
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-codes', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.pass, true);
+	assert.equal(value.provider, 'xai');
+	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55', 'grok']);
+});
+
+test('a recently exhausted provider is tried after the others', async () => {
+	const cache = createSecurityExhaustedCache();
+	cache.mark('openai');
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		if (backend === 'openai-sol') return verdict(true);
+		return quota();
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-order', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache,
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.pass, true);
+	assert.equal(value.provider, 'openai');
+	assert.deepEqual(calls, ['claude-sonnet-55', 'grok', 'openai-sol']);
 });
 
 test('no configured provider leaves the scanner in charge', async () => {

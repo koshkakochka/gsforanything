@@ -35,6 +35,9 @@ export function createSecurityExhaustedCache(ttl = EXHAUSTED_TTL_MS) {
 		mark(provider, now = Date.now()) {
 			until.set(provider, now + ttl);
 		},
+		clear(provider) {
+			until.delete(provider);
+		},
 	};
 }
 
@@ -53,12 +56,19 @@ function budgetBlocks(row) {
 	return row.remaining != null && Number(row.remaining) <= 0;
 }
 
-// Quota, billing, a 429, or a spent rate limit. A generic 500 is not this.
+const CREDIT_CODE_RE = /insufficient_quota|billing_hard_limit_reached|credit_balance_too_low/;
+
+// Quota, billing, a 429/402, or a 403 whose body is a billing error.
+// A generic 500 is not this. Credit text counts even when the HTTP status is 200.
 export function securityFailureKind(result) {
 	const status = Number(result?.status);
-	const message = providerErrorText(result?.data, result?.error || "");
-	if (isCreditError(message) || status === 402) return "credit";
-	const text = message.toLowerCase();
+	const err = result?.data?.error;
+	const code = err && typeof err === "object" ? String(err.code || err.type || "") : "";
+	const message = providerErrorText(result?.data, typeof result?.error === "string" ? result.error : "");
+	const blob = `${code}\n${message}`;
+	if (CREDIT_CODE_RE.test(blob) || isCreditError(blob) || status === 402) return "credit";
+	if (status === 403 && /billing|credit|quota|payment/i.test(blob)) return "credit";
+	const text = blob.toLowerCase();
 	if (status === 429 || /rate[_ -]?limit|too many requests|tokens per (minute|day|month)/.test(text)) return "rate_limit";
 	return "";
 }
@@ -68,7 +78,7 @@ function verifyFailed(model, message) {
 }
 
 function providersExhausted() {
-	return verifyFailed("", "Security review is unavailable: every community AI provider is out of tokens.");
+	return { status: 503, body: { error: "Security check unavailable, try later.", code: "verify_failed" } };
 }
 
 function logReview(event, slot, reason) {
@@ -93,6 +103,10 @@ async function askProvider(env, code, callLLM, slot) {
 		};
 	}
 	const text = data?.data?.content?.[0]?.text || "";
+	// A 200 body (or a stream folded into text) can be the credit error itself.
+	if (text && !parseSecurityVerdict(text) && (isCreditError(text) || CREDIT_CODE_RE.test(text))) {
+		return { exhausted: true, kind: "credit", error: text.slice(0, 300), usage: data?.data?.usage };
+	}
 	if (!text) return { exhausted: false, error: `${slot.model} returned nothing` };
 	return { text, usage: data?.data?.usage };
 }
@@ -116,7 +130,11 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	if (typeof callLLM !== "function" || !configured.length) return null;
 	const rows = options.providerRows || await communityBudgetProviders(env).catch(() => ({}));
 	const cache = options.cache || sharedExhausted;
-	const usable = configured.filter((slot) => !cache.blocked(slot.provider) && !budgetBlocks(rows?.[slot.provider]));
+	// Budget-empty providers are skipped. Recently exhausted ones go last so a
+	// provider that still has credits is tried first, and a stale skip can still run.
+	const usable = configured
+		.filter((slot) => !budgetBlocks(rows?.[slot.provider]))
+		.sort((a, b) => Number(cache.blocked(a.provider)) - Number(cache.blocked(b.provider)));
 	if (!usable.length) {
 		logReview("blocked", null, "all-exhausted");
 		return providersExhausted();
@@ -160,6 +178,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 		if (options.recordLedger !== false && asked.usage) {
 			await recordProviderUse(env, slot.provider, { usage: asked.usage }).catch(() => {});
 		}
+		cache.clear(slot.provider);
 		logReview("ok", slot, "");
 		const grounded = groundedFindings(verdict.findings, codeBlocks);
 		if (!verdict.safe && grounded.length) {

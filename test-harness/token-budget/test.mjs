@@ -20,6 +20,11 @@ assert.equal(isCreditError('{"code":"permission-denied","error":"Your team has e
 assert.equal(isCreditError('rate limit exceeded'), false);
 assert.equal(isCreditError("Invalid 'max_completion_tokens': integer below minimum value."), false);
 assert.equal(isCreditError('credit_balance_exhausted'), true);
+assert.equal(isCreditError('You have no credits remaining. Add credits to continue using the API.'), true);
+assert.equal(isCreditError('insufficient credit'), true);
+assert.equal(isCreditError('billing_hard_limit_reached'), true);
+assert.equal(isCreditError('credit_balance_too_low'), true);
+assert.equal(isCreditError('billing'), true);
 assert.deepEqual(probeLedgerPatch({ exhausted: true }), { outOfCredits: true });
 assert.deepEqual(probeLedgerPatch({ ok: true, usage: { inputTokens: 3, outputTokens: 1 } }), { clearOutOfCredits: true, tokens: 4 });
 assert.deepEqual(probeLedgerPatch({ ok: false, status: 400 }), { clearOutOfCredits: true });

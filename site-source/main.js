@@ -24,7 +24,7 @@ import {
 } from './sceneEnvironment.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
-import { SECURITY_REVIEW_BACKEND, SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, completeSnippets, dedupeFindings, formatLineLabel, parseSecurityVerdict, scanSceneCode, sceneSource } from './sceneSecurity.js';
+import { completeSnippets, dedupeFindings, formatLineLabel, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
 import { installTripo } from './tripoScene.js';
@@ -4109,7 +4109,7 @@ function showSecurityDialog({ title, intro, findings, report }) {
 const securityVerdictCache = new Map();
 
 function reusableSecurityVerdict(result) {
-	if (!result) return false;
+	if (!result || result.unavailable) return false;
 	if (result.safe) return true;
 	const reason = String(result.findings?.[0]?.reason || '');
 	if (/could not verify|did not return a security verdict|Pair an external agent/i.test(reason)) return false;
@@ -4127,33 +4127,56 @@ async function reviewCommunityCode(codeBlocks, sceneId) {
 	if (!pre.safe) {
 		return remember({ safe: false, findings: pre.findings, message: 'This community scene was blocked before it could run.' });
 	}
-	const code = sceneSource(codeBlocks).slice(0, 14000);
-	const ask = `GS_SECURITY_REVIEW\nReview this community scene. Reply with one JSON object only: {"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}. Do not include vr-exec.\n\n${code}`;
-	let text = '';
+	let payload = {};
 	try {
-		const response = await fetch('/api/chat', {
+		const response = await fetch('/api/community-review', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				messages: [{ role: 'user', content: ask }],
-				backend: SECURITY_REVIEW_BACKEND,
-				systemPrompt: SECURITY_REVIEW_PROMPT,
-			}),
+			body: JSON.stringify({ codeBlocks }),
 		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) throw new Error(payload.error || 'The security review did not finish.');
-		text = payload.content?.[0]?.text || '';
-	} catch (err) {
-		const message = err.message || 'Could not verify this scene. Try again.';
-		return { safe: false, findings: [{ reason: message, lines: '', snippet: '' }], message: `${SECURITY_REVIEW_MODEL}: ${message}`, model: SECURITY_REVIEW_MODEL };
+		payload = await response.json().catch(() => ({}));
+		if (!response.ok && !payload.unavailable && !payload.blocked) {
+			payload = { unavailable: true, error: 'Security check unavailable, try later.' };
+		}
+	} catch {
+		return { safe: false, unavailable: true, findings: [], message: 'Security check unavailable, try later.' };
 	}
-	const verdict = parseSecurityVerdict(text);
-	if (!verdict) {
-		return { safe: false, findings: [{ reason: 'The model did not return a security verdict. Loading is blocked.', lines: '', snippet: '' }], message: 'Could not verify this scene. Try again.', model: SECURITY_REVIEW_MODEL };
+	if (payload.pass) return remember({ safe: true, findings: [], sceneId, model: payload.model || '', provider: payload.provider || '' });
+	if (payload.blocked) {
+		const findings = completeSnippets(payload.findings || [], codeBlocks);
+		return remember({ safe: false, findings, message: payload.error || 'This community scene was blocked before it could run.', model: payload.model || '' });
 	}
-	const findings = completeSnippets(verdict.findings, codeBlocks);
-	if (!verdict.safe) return remember({ safe: false, findings, message: 'This community scene was blocked before it could run.', model: SECURITY_REVIEW_MODEL });
-	return remember({ safe: true, findings: [], sceneId, model: SECURITY_REVIEW_MODEL });
+	return { safe: false, unavailable: true, findings: [], message: 'Security check unavailable, try later.' };
+}
+
+async function rejectCommunityReview(review, sceneId) {
+	if (review.unavailable) {
+		await showSecurityDialog({
+			title: 'Security check unavailable',
+			intro: 'Security check unavailable, try later.',
+			findings: [],
+		});
+		return 'unavailable';
+	}
+	const choice = await showSecurityDialog({
+		title: 'Scene blocked',
+		intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
+		findings: review.findings,
+		report: true,
+	});
+	if (choice === 'report' && sceneId) {
+		try {
+			await fetch(`/api/community-scenes/${encodeURIComponent(sceneId)}/report`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ findings: review.findings }),
+			});
+			updateStatus('Report filed. This scene is flagged for review.', 'connected');
+		} catch (err) {
+			updateStatus(`Report failed: ${err.message}`, 'error');
+		}
+	}
+	return 'blocked';
 }
 
 async function loadSceneData(data, fallbackName, { key, source = 'file', extra = null } = {}) {
@@ -4175,25 +4198,10 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	if (source === 'community') {
 		const review = await reviewCommunityCode(data.codeBlocks, data.id || extra?.communityId);
 		if (!review.safe) {
-			const choice = await showSecurityDialog({
-				title: 'Scene blocked',
-				intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
-				findings: review.findings,
-				report: true,
-			});
-			if (choice === 'report' && (data.id || extra?.communityId)) {
-				try {
-					await fetch(`/api/community-scenes/${encodeURIComponent(data.id || extra.communityId)}/report`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({ findings: review.findings }),
-					});
-					updateStatus('Report filed. This scene is flagged for review.', 'connected');
-				} catch (err) {
-					updateStatus(`Report failed: ${err.message}`, 'error');
-				}
-			}
-			throw new Error('This community scene was blocked by a security review.');
+			const outcome = await rejectCommunityReview(review, data.id || extra?.communityId);
+			throw new Error(outcome === 'unavailable'
+				? 'Security check unavailable, try later.'
+				: 'This community scene was blocked by a security review.');
 		}
 	}
 	setActiveScene(sc);
@@ -10173,12 +10181,7 @@ async function rerunCurrentScene() {
 		if (sc && sc.loadedFrom === 'community') {
 			const review = await reviewCommunityCode(sceneCodes, sc.communityId || sc.id);
 			if (!review.safe) {
-				await showSecurityDialog({
-					title: 'Scene blocked',
-					intro: `${review.message || 'This community scene was blocked before it could run.'}${review.model ? ` Reviewed by ${review.model}.` : ''}`,
-					findings: review.findings,
-					report: true,
-				});
+				await rejectCommunityReview(review, sc.communityId || sc.id);
 				return;
 			}
 		}
