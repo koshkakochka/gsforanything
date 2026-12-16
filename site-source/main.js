@@ -24,6 +24,7 @@ import {
 } from './sceneEnvironment.js';
 import * as ChatPrompt from './chatPrompt.js';
 import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDialogMode, installDialogGlobals } from './gsDialog.js';
+import { describeCommunityUploadFailure, parseCommunityUploadBody, publishedWithProblems } from './communityUploadError.js';
 import { completeSnippets, dedupeFindings, formatLineLabel, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
@@ -4478,6 +4479,23 @@ async function copyText(text) {
 	return ok;
 }
 
+async function readCommunityUploadResponse(res) {
+	let raw = '';
+	try { raw = await res.text(); } catch (err) {
+		err.message = err.message || 'Could not read the server response';
+		throw err;
+	}
+	return parseCommunityUploadBody(res.status, raw, res.ok);
+}
+
+/** gsAlert, which works on the desktop page and as a VR window. #status stays
+ *  updated for anything that still reads it, but the pill is hidden. */
+async function presentCommunityUploadFailure(described) {
+	updateStatus(described.statusLine, 'error');
+	await gsAlert(described.message, { title: described.title });
+	return null;
+}
+
 async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, updateTarget, updateOnly = false } = {}) {
 	if (displayOnlyMode) return null;
 	const owned = updateTarget === undefined ? ownedUploadTarget() : updateTarget;
@@ -4486,7 +4504,12 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	const name = activeScene?.name || lastUploadedName || owned?.name || 'My Scene';
 	let sceneData = buildSceneData(name);
 	if (sceneData.codeBlocks.length === 0) {
-		updateStatus('Nothing to upload - add or load something first', 'error');
+		await presentCommunityUploadFailure({
+			kind: 'empty',
+			title: 'Nothing to upload',
+			message: 'Nothing to upload - add or load something first.',
+			statusLine: 'Nothing to upload - add or load something first.',
+		});
 		return null;
 	}
 	// Re-uploading someone else's no-export scene (edited or not) would hand
@@ -4528,8 +4551,13 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	const uploadHdriSig = hdriShareSig();
 	// Thumbnail from the initial camera pose (not the current view, and not
 	// a leftover export-modal screenshot). Stored separately on the server.
+	// An empty string is normal (nothing to shoot); a throw is a real miss.
 	let thumb = '';
-	try { thumb = captureCommunityThumbnail({ initial: true }); } catch (err) { console.warn('Community thumbnail capture failed:', err); }
+	let thumbWarning = '';
+	try { thumb = captureCommunityThumbnail({ initial: true }) || ''; } catch (err) {
+		console.warn('Community thumbnail capture failed:', err);
+		thumbWarning = (err && err.message) || 'Thumbnail capture failed';
+	}
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
 	const authorName = communityDisplayName();
 	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };
@@ -4539,17 +4567,23 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		method: updateId ? 'PUT' : 'POST',
 		headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
 		body: JSON.stringify(payload)
-	}).then(res => res.json().then(data => ({ ok: res.ok, status: res.status, data }))).then(async ({ ok, data }) => {
+	}).then(readCommunityUploadResponse).then(async ({ ok, status, data }) => {
 		if (!ok || data.error) {
-			if (Array.isArray(data.findings) && data.findings.length) {
+			const described = describeCommunityUploadFailure({ updating: !!updateId, status, data, subject: 'scene' });
+			// Findings already have the Upload blocked dialog. A second gsAlert
+			// would sit behind it and show again after OK.
+			if (described.kind === 'findings') {
 				await showSecurityDialog({
 					title: 'Upload blocked',
 					intro: `${data.error || 'This scene was rejected by the security review.'}${data.model ? ` Reviewed by ${data.model}.` : ''}`,
 					findings: data.findings,
 					report: false,
 				});
+				updateStatus(described.statusLine, 'error');
+				return null;
 			}
-			throw new Error(data.error || (updateId ? 'Update failed' : 'Upload failed'));
+			await presentCommunityUploadFailure(described);
+			return null;
 		}
 		const sceneId = data.id || data.scene?.id || updateId;
 		rememberOwnerKey(sceneId, data.ownerKey);
@@ -4571,16 +4605,28 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		}
 		const verb = updateId ? 'Updated' : 'Uploaded';
 		const versionNote = updateId ? ` (v${version})` : '';
-		updateStatus(`${verb} "${uploadedName}"${versionNote}${updateId ? '' : ' to community'}${exportsNote}${hdriNote}`, hdriNote ? 'error' : 'connected');
+		const problem = publishedWithProblems({
+			updating: !!updateId,
+			notes: [
+				thumbWarning ? `The preview image was not captured (${thumbWarning}).` : '',
+				hdriNote,
+			],
+		});
+		updateStatus(`${verb} "${uploadedName}"${versionNote}${updateId ? '' : ' to community'}${exportsNote}${hdriNote}`, (hdriNote || thumbWarning) ? 'error' : 'connected');
 		refreshCommunityScenes();
 		const share = sharePayloadFromMeta(data.scene || { name: uploadedName, id: sceneId }, { ...data, ownerKey: undefined });
 		lastUploadedShare = { sig: shareSignature(sceneData.codeBlocks), share };
+		if (problem) await gsAlert(problem.message, { title: problem.title });
 		if (showShare) showShareModal(share);
 		lastUploadedShare.hdriSig = uploadHdriSig;
 		lastUploadedShare.envSig = environmentShareSig();
 		return share;
-	}).catch(err => {
-		updateStatus(`${updateId ? 'Update' : 'Upload'} error: ${err.message}`, 'error');
+	}).catch(async (err) => {
+		await presentCommunityUploadFailure(describeCommunityUploadFailure({
+			updating: !!updateId,
+			error: err,
+			subject: 'scene',
+		}));
 		return null;
 	});
 }
@@ -5659,19 +5705,24 @@ async function uploadCurrentThemeToCommunity() {
 	if (name == null) return;
 	const theme = snapshotCurrentTheme(name.trim() || 'My Theme');
 	updateStatus('Uploading theme...', 'connecting');
-	fetch('/api/community-themes', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(theme)
-	}).then(res => res.json().then(data => ({ ok: res.ok, data }))).then(({ ok, data }) => {
-		if (!ok || data.error) throw new Error(data.error || 'Upload failed');
+	try {
+		const res = await fetch('/api/community-themes', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(theme)
+		});
+		const { ok, status, data } = await readCommunityUploadResponse(res);
+		if (!ok || data.error) {
+			await presentCommunityUploadFailure(describeCommunityUploadFailure({ status, data, subject: 'theme' }));
+			return;
+		}
 		currentTheme = theme;
 		cacheLastTheme(theme);
 		updateStatus(`Uploaded theme "${data.theme?.name || theme.name}"`, 'connected');
 		refreshCommunityThemes();
-	}).catch(err => {
-		updateStatus(`Theme upload error: ${err.message}`, 'error');
-	});
+	} catch (err) {
+		await presentCommunityUploadFailure(describeCommunityUploadFailure({ error: err, subject: 'theme' }));
+	}
 }
 
 function refreshCommunityThemes() {

@@ -40,6 +40,7 @@
           "site-source/communityMerge.js",
           "site-source/communityBrowse.js",
           "site-source/communityComments.js",
+          "site-source/communityUploadError.js",
           "site-source/twinSticks.js",
           "site-source/cameraControls.js",
           "site-source/cameraRefocus.js",
