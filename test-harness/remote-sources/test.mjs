@@ -127,7 +127,7 @@ test('a private address is not fetched', async () => {
 
 test('loadRemoteSources records a budget note instead of fetching every file', async () => {
 	const remote = await loadRemoteSources("import 'https://cdn.example.com/a.js';\nimport 'https://cdn.example.com/b.js';", {
-		limits: { maxFiles: 1, maxFileBytes: 1000, maxTotalBytes: 1000, timeoutMs: 1000 },
+		limits: { maxFiles: 1, maxFileBytes: 1000, maxTotalBytes: 1000 },
 		lookup: publicLookup,
 		fetch: async () => ({ ok: true, status: 200, headers: { get: () => 'application/javascript' }, body: null, text: async () => 'export const a = 1;\n' }),
 	});

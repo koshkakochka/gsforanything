@@ -61,7 +61,6 @@ const CREDIT_CODE_RE = /insufficient_quota|billing_hard_limit_reached|credit_bal
 const CONTEXT_RE = /context length|prompt is too long|too many tokens|maximum context|request too large|context_length/i;
 const REVIEW_SLICE = 6000;
 const REVIEW_RETRY_SLICE = 2500;
-const ASK_TIMEOUT_MS = 18000;
 
 function errorMeta(result) {
 	const status = Number(result?.status);
@@ -102,23 +101,6 @@ function logReview(event, slot, reason, meta) {
 	console.log(`security-review ${event} provider=${provider} model=${model}${status}${code}${tail}`);
 }
 
-function withTimeout(promise, ms) {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			const err = new Error("timeout");
-			err.code = "timeout";
-			reject(err);
-		}, ms);
-		promise.then((value) => {
-			clearTimeout(timer);
-			resolve(value);
-		}, (err) => {
-			clearTimeout(timer);
-			reject(err);
-		});
-	});
-}
-
 function reviewPieces(codeBlocks) {
 	const full = sceneSource(codeBlocks);
 	if (full.length <= REVIEW_SLICE) return [full];
@@ -130,10 +112,10 @@ function reviewPieces(codeBlocks) {
 async function askProvider(env, code, callLLM, slot) {
 	let data;
 	try {
-		data = await withTimeout(callLLM(env, SECURITY_REVIEW_PROMPT, [{
+		data = await callLLM(env, SECURITY_REVIEW_PROMPT, [{
 			role: "user",
 			content: `Scene code, and any code it loads, one line at a time. Return only the JSON object.\n${code}`,
-		}], 1200, slot.backend, null, { securityReview: true }), ASK_TIMEOUT_MS);
+		}], 1200, slot.backend, null, { securityReview: true });
 	} catch (err) {
 		const codeName = err?.code === "timeout" || /timeout/i.test(err?.message || "") ? "timeout" : "exception";
 		return { retry: true, kind: codeName, error: codeName, status: 0, code: codeName };

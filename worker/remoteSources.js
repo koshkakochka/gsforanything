@@ -4,7 +4,6 @@
 // rejected on its own. Keys are never logged.
 
 export const REMOTE_LIMITS = {
-	timeoutMs: 5000,
 	maxFileBytes: 500 * 1024,
 	maxTotalBytes: 2 * 1024 * 1024,
 	maxFiles: 15,
@@ -226,10 +225,9 @@ async function fetchOne(url, deps, limits, redirects) {
 	if (ips.some((ip) => isPrivateAddress(ip))) return { note: noteFor(url, 'private or local address') };
 	let res;
 	try {
-		res = await deps.fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(limits.timeoutMs) });
-	} catch (err) {
-		const why = err?.name === 'TimeoutError' || /timeout/i.test(err?.message || '') ? 'timed out' : 'request failed';
-		return { note: noteFor(url, why) };
+		res = await deps.fetch(url, { redirect: 'manual' });
+	} catch {
+		return { note: noteFor(url, 'request failed') };
 	}
 	if (res.status >= 300 && res.status < 400) {
 		const next = res.headers.get('location');
@@ -270,7 +268,6 @@ async function defaultLookup(hostname, fetchImpl) {
 	for (const type of ['A', 'AAAA']) {
 		const res = await fetchImpl(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`, {
 			headers: { accept: 'application/dns-json' },
-			signal: AbortSignal.timeout(REMOTE_LIMITS.timeoutMs),
 		});
 		if (!res.ok) continue;
 		const data = await res.json();
