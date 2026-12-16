@@ -192,7 +192,9 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 		if (outcome?.blocked) return outcome.blocked;
 		if (!outcome?.pass) {
 			logReview("blocked", null, "all-exhausted");
-			return providersExhausted();
+			const failed = providersExhausted();
+			if (options.trace && Array.isArray(options.attempts)) failed.body.attempts = options.attempts;
+			return failed;
 		}
 		passed = outcome.pass;
 	}
@@ -206,8 +208,13 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const asked = await askProvider(env, sample, callLLM, slot);
 			const meta = { status: asked.status || 0, code: asked.code || "" };
+			const note = (reason) => {
+				if (!Array.isArray(options.attempts)) return;
+				options.attempts.push({ provider: slot.provider, model: slot.model, status: meta.status, code: meta.code, reason });
+			};
 			if (asked.exhausted) {
 				cache.mark(slot.provider);
+				note(asked.kind || "credit");
 				logReview("skip", slot, asked.kind || "credit", meta);
 				if (options.recordLedger !== false && asked.kind === "credit") {
 					await recordProviderUse(env, slot.provider, { creditError: true }).catch(() => {});
@@ -217,6 +224,7 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 			if (asked.text) {
 				const verdict = parseSecurityVerdict(asked.text);
 				if (!verdict) {
+					note("no-verdict");
 					logReview("skip", slot, "no-verdict", meta);
 					if (attempt === 0) {
 						sample = sample.slice(0, REVIEW_RETRY_SLICE);
@@ -228,6 +236,7 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 					await recordProviderUse(env, slot.provider, { usage: asked.usage, clearOutOfCredits: true }).catch(() => {});
 				}
 				cache.clear(slot.provider);
+				note("ok");
 				logReview("ok", slot, "", meta);
 				const grounded = groundedFindings(verdict.findings, codeBlocks);
 				if (!verdict.safe && grounded.length) {
@@ -235,6 +244,7 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 				}
 				return { pass: { pass: true, model: slot.model, provider: slot.provider } };
 			}
+			note(asked.kind || "error");
 			logReview("skip", slot, asked.kind || "error", meta);
 			if (attempt === 0) {
 				if (asked.kind === "context") sample = sample.slice(0, REVIEW_RETRY_SLICE);

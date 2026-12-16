@@ -218,19 +218,18 @@ function getAvailableBackends(env) {
 // At the default effort a game spends the chat cap thinking, opens a
 // vr-exec block, and stops before the closing fence. Low effort keeps the
 // reasoning short, and the higher cap leaves room for the code.
-function claudeSampling(model, maxTokens, options) {
+function claudeSampling(model, maxTokens) {
   const isFable = model === "claude-fable-5-1";
   const opus55 = model === "claude-opus-5-5";
-  const security = options?.securityReview === true;
   return {
     max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : (opus55 ? Math.max(maxTokens, 32000) : maxTokens),
-    ...(model === "claude-sonnet-5" || security ? { thinking: { type: "disabled" } } : {}),
+    ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
     ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
     ...(opus55 ? { output_config: { effort: "low" } } : {}),
   };
 }
 
-async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools, options) {
+async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -241,7 +240,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     },
     body: JSON.stringify({
       model,
-      ...claudeSampling(model, maxTokens, options),
+      ...claudeSampling(model, maxTokens),
       system: systemPrompt,
       messages: messagesForProvider(messages, "claude"),
       ...(claudeTools.length ? { tools: claudeTools } : {}),
@@ -376,7 +375,7 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
     return Promise.resolve({ error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } });
   }
   const model = entry.model;
-  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs, options);
+  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
 }
 
 // Dev can force one provider to answer with an out-of-credits body so the
@@ -1173,6 +1172,8 @@ async function handleApi(request, env) {
       rateLimit: false,
       recordLedger: mode !== "failover",
       cache,
+      trace: true,
+      attempts: [],
       ...(mode === "failover" ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
     });
     return json({
@@ -1183,6 +1184,7 @@ async function handleApi(request, env) {
       provider: review?.provider || review?.body?.provider || null,
       code: review?.body?.code || null,
       error: review?.pass ? null : (review?.body?.error || null),
+      attempts: review?.body?.attempts || null,
     });
   }
 
