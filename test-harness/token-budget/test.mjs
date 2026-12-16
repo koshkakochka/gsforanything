@@ -24,7 +24,9 @@ assert.equal(isCreditError('You have no credits remaining. Add credits to contin
 assert.equal(isCreditError('insufficient credit'), true);
 assert.equal(isCreditError('billing_hard_limit_reached'), true);
 assert.equal(isCreditError('credit_balance_too_low'), true);
-assert.equal(isCreditError('billing'), true);
+assert.equal(isCreditError('billing'), false);
+assert.equal(isCreditError('quota'), false);
+assert.equal(isCreditError('the stall has a billing desk and a quota on free samples, paid with store credit'), false);
 assert.deepEqual(probeLedgerPatch({ exhausted: true }), { outOfCredits: true });
 assert.deepEqual(probeLedgerPatch({ ok: true, usage: { inputTokens: 3, outputTokens: 1 } }), { clearOutOfCredits: true, tokens: 4 });
 assert.deepEqual(probeLedgerPatch({ ok: false, status: 400 }), { clearOutOfCredits: true });

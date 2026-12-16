@@ -218,18 +218,19 @@ function getAvailableBackends(env) {
 // At the default effort a game spends the chat cap thinking, opens a
 // vr-exec block, and stops before the closing fence. Low effort keeps the
 // reasoning short, and the higher cap leaves room for the code.
-function claudeSampling(model, maxTokens) {
+function claudeSampling(model, maxTokens, options) {
   const isFable = model === "claude-fable-5-1";
   const opus55 = model === "claude-opus-5-5";
+  const security = options?.securityReview === true;
   return {
     max_tokens: isFable ? maxTokens + FABLE_THINKING_BUDGET : (opus55 ? Math.max(maxTokens, 32000) : maxTokens),
-    ...(model === "claude-sonnet-5" ? { thinking: { type: "disabled" } } : {}),
+    ...(model === "claude-sonnet-5" || security ? { thinking: { type: "disabled" } } : {}),
     ...(isFable ? { thinking: { type: "adaptive" }, output_config: { effort: "medium" } } : {}),
     ...(opus55 ? { output_config: { effort: "low" } } : {}),
   };
 }
 
-async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, tools, options) {
   const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -240,7 +241,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     },
     body: JSON.stringify({
       model,
-      ...claudeSampling(model, maxTokens),
+      ...claudeSampling(model, maxTokens, options),
       system: systemPrompt,
       messages: messagesForProvider(messages, "claude"),
       ...(claudeTools.length ? { tools: claudeTools } : {}),
@@ -343,7 +344,7 @@ function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.x.ai", tools);
 }
 
-function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
+function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options) {
   const toolDefs = Array.isArray(tools) ? tools : [];
   if (toolDefs.length) {
     systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
@@ -375,7 +376,31 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
     return Promise.resolve({ error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } });
   }
   const model = entry.model;
-  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
+  return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs, options);
+}
+
+// Dev can force one provider to answer with an out-of-credits body so the
+// next provider has to run the real check. Production ignores the header.
+function communityReviewCall(env, request) {
+  const force = env?.GS_ENV === "dev" ? String(request.headers.get("x-gs-force-provider-quota") || "").toLowerCase() : "";
+  const llm = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools, options) => {
+    const slot = SECURITY_REVIEW_POOL.find((item) => item.backend === backend);
+    if (force && slot?.provider === force) {
+      return Promise.resolve({
+        error: false,
+        status: 200,
+        data: { content: [{ text: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." }] },
+      });
+    }
+    return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools, { ...(options || {}), securityReview: true });
+  };
+  return {
+    llm,
+    options: {
+      recordLedger: !force,
+      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
+    },
+  };
 }
 
 function withUsage(body, parsed) {
@@ -1140,7 +1165,7 @@ async function handleApi(request, env) {
           data: { error: { code: "insufficient_quota", message: "You exceeded your current quota, please check your plan and billing details." } },
         });
       }
-      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools);
+      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools, { securityReview: true });
     };
     const review = await reviewCommunityUpload(env, [{
       code: "const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x44aa88 }));\nmesh.name = 'crate';\nscene.add(mesh);",
@@ -1165,22 +1190,10 @@ async function handleApi(request, env) {
   if (path === "/api/community-review" && method === "POST") {
     const body = await readJsonBody(request);
     if (!body || !Array.isArray(body.codeBlocks)) return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
-    const force = env?.GS_ENV === "dev" ? String(request.headers.get("x-gs-force-provider-quota") || "").toLowerCase() : "";
-    const llm = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools) => {
-      const slot = SECURITY_REVIEW_POOL.find((item) => item.backend === backend);
-      if (force && slot?.provider === force) {
-        return Promise.resolve({
-          error: false,
-          status: 200,
-          data: { content: [{ text: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." }] },
-        });
-      }
-      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools);
-    };
-    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), llm, {
+    const reviewCall = communityReviewCall(env, request);
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, {
       rateLimit: false,
-      recordLedger: !force,
-      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
+      ...reviewCall.options,
     });
     if (!review || review.pass) {
       return json({ pass: true, model: review?.model || "pre-scan", provider: review?.provider || null });
@@ -1205,7 +1218,8 @@ async function handleApi(request, env) {
     if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
-    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), callLLM);
+    const reviewCall = communityReviewCall(env, request);
+    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), reviewCall.llm, reviewCall.options);
     if (review && !review.pass) return json(review.body, review.status);
     const securityModel = review?.model || "pre-scan";
     const securityProvider = review?.provider || null;
@@ -1327,7 +1341,8 @@ async function handleApi(request, env) {
     if (!body.codeBlocks || !Array.isArray(body.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
-    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), callLLM);
+    const reviewCall = communityReviewCall(env, request);
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, reviewCall.options);
     if (review && !review.pass) return json(review.body, review.status);
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
