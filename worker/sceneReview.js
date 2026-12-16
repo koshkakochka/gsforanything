@@ -6,8 +6,9 @@
 // alone decides, so local tests still pass. Keys are never logged.
 
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
-import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
+import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, findingsBeyondRemoteLoads, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
 import { communityBudgetProviders, isCreditError, providerErrorText, recordProviderUse } from "./tokenBudget.js";
+import { formatRemoteReview, loadRemoteSources } from "./remoteSources.js";
 
 // Kept in sync with site-source/communityUploadError.js (the dialog copy).
 export const COMMUNITY_UPLOAD_LIMIT = { windowMs: 10 * 60 * 1000, max: 8 };
@@ -62,7 +63,6 @@ const CREDIT_CODE_RE = /insufficient_quota|billing_hard_limit_reached|credit_bal
 const CONTEXT_RE = /context length|prompt is too long|too many tokens|maximum context|request too large|context_length/i;
 const REVIEW_SLICE = 6000;
 const REVIEW_RETRY_SLICE = 2500;
-const ASK_TIMEOUT_MS = 18000;
 
 function errorMeta(result) {
 	const status = Number(result?.status);
@@ -103,23 +103,6 @@ function logReview(event, slot, reason, meta) {
 	console.log(`security-review ${event} provider=${provider} model=${model}${status}${code}${tail}`);
 }
 
-function withTimeout(promise, ms) {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			const err = new Error("timeout");
-			err.code = "timeout";
-			reject(err);
-		}, ms);
-		promise.then((value) => {
-			clearTimeout(timer);
-			resolve(value);
-		}, (err) => {
-			clearTimeout(timer);
-			reject(err);
-		});
-	});
-}
-
 function reviewPieces(codeBlocks) {
 	const full = sceneSource(codeBlocks);
 	if (full.length <= REVIEW_SLICE) return [full];
@@ -131,10 +114,10 @@ function reviewPieces(codeBlocks) {
 async function askProvider(env, code, callLLM, slot) {
 	let data;
 	try {
-		data = await withTimeout(callLLM(env, SECURITY_REVIEW_PROMPT, [{
+		data = await callLLM(env, SECURITY_REVIEW_PROMPT, [{
 			role: "user",
-			content: `Scene code, one line at a time. Return only the JSON object.\n${code}`,
-		}], 1200, slot.backend, null, { securityReview: true }), ASK_TIMEOUT_MS);
+			content: `Scene code, and any code it loads, one line at a time. Return only the JSON object.\n${code}`,
+		}], 1200, slot.backend, null, { securityReview: true });
 	} catch (err) {
 		const codeName = err?.code === "timeout" || /timeout/i.test(err?.message || "") ? "timeout" : "exception";
 		return { retry: true, kind: codeName, error: codeName, status: 0, code: codeName };
@@ -177,6 +160,24 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	if (!pre.safe) {
 		return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: pre.findings } };
 	}
+	const remote = options.remote === false ? { files: [], notes: [] } : await loadRemoteSources(sceneSource(codeBlocks), {
+		fetch: options.fetch,
+		lookup: options.lookup,
+	}).catch(() => ({ files: [], notes: ["A loaded file could not be fetched. This is not by itself a reason to reject."] }));
+	const remoteSummary = { notes: remote.notes, files: remote.files.map((file) => file.url) };
+	for (const file of remote.files) {
+		const scanned = scanSceneCode([{ code: file.text }]);
+		if (!scanned.safe) {
+			return { status: 422, body: {
+				error: "This scene was rejected by the security review.",
+				code: "security",
+				findings: scanned.findings.map((item) => ({ ...item, reason: `Loaded from ${file.url}. ${item.reason}`.slice(0, 400) })),
+				...(options.trace ? { remote: remoteSummary } : {}),
+			} };
+		}
+	}
+	const remoteAppendix = formatRemoteReview(remote);
+	const reviewBlocks = codeBlocks.concat(remote.files.map((file) => ({ code: file.text })));
 	const pool = Array.isArray(options.pool) ? options.pool : SECURITY_REVIEW_POOL;
 	const configured = pool.filter((slot) => providerHasKey(slot.provider, env));
 	if (typeof callLLM !== "function" || !configured.length) return null;
@@ -190,7 +191,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	const pieces = reviewPieces(codeBlocks);
 	let passed = null;
 	for (const piece of pieces) {
-		const outcome = await reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options);
+		const outcome = await reviewPiece(env, piece, reviewBlocks, callLLM, primary, fallback, cache, options, remoteAppendix);
 		if (outcome?.blocked) return outcome.blocked;
 		if (!outcome?.pass) {
 			logReview("blocked", null, "all-exhausted");
@@ -200,13 +201,15 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 		}
 		passed = outcome.pass;
 	}
+	if (passed && options.trace) passed.remote = remoteSummary;
 	return passed;
 }
 
-async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options) {
+async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options, remoteAppendix) {
 	const slots = primary.length ? [...primary, ...fallback] : fallback;
+	const withRemote = remoteAppendix ? `${piece}\n\n${remoteAppendix}` : piece;
 	for (const slot of slots) {
-		let sample = piece;
+		let sample = withRemote;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const asked = await askProvider(env, sample, callLLM, slot);
 			const meta = { status: asked.status || 0, code: asked.code || "" };
@@ -240,7 +243,7 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 				cache.clear(slot.provider);
 				note("ok");
 				logReview("ok", slot, "", meta);
-				const grounded = groundedFindings(verdict.findings, codeBlocks);
+				const grounded = findingsBeyondRemoteLoads(groundedFindings(verdict.findings, codeBlocks));
 				if (!verdict.safe && grounded.length) {
 					return { blocked: { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: slot.model, provider: slot.provider } } };
 				}
