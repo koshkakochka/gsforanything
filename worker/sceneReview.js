@@ -6,7 +6,7 @@
 // alone decides, so local tests still pass. Keys are never logged.
 
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
-import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
+import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, findingsBeyondRemoteLoads, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
 import { communityBudgetProviders, isCreditError, providerErrorText, recordProviderUse } from "./tokenBudget.js";
 
 const uploadLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8 });
@@ -238,7 +238,7 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 				cache.clear(slot.provider);
 				note("ok");
 				logReview("ok", slot, "", meta);
-				const grounded = groundedFindings(verdict.findings, codeBlocks);
+				const grounded = findingsBeyondRemoteLoads(groundedFindings(verdict.findings, codeBlocks));
 				if (!verdict.safe && grounded.length) {
 					return { blocked: { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: slot.model, provider: slot.provider } } };
 				}

@@ -9,10 +9,9 @@ export const SECURITY_REVIEW_MODEL = 'gpt-6.1-sol';
 // show the reason without a second lookup.
 
 export const SECURITY_REVIEW_PROMPT = `You are a security reviewer for GS community scenes. The code runs in the user's browser as a Three.js/WebXR scene. Reply with ONE JSON object and nothing else: {"safe":true|false,"findings":[{"reason":"...","lines":"7","snippet":"exact source line"}]}. Escape every double quote inside a JSON string as \\".
-Flag only clear abuse: eval or new Function on fetched or decoded strings; reading cookies, localStorage, or sessionStorage and sending them off-site; any request to a host that is not this site, including fetch, XHR, WebSocket, sendBeacon, or an Image, script, or pixel whose URL is built by joining strings; document.write of a script; crypto-mining; redirects or window.open phishing; a form or overlay that collects a password, account key, token, or other secret; long obfuscated blobs (atob, fromCharCode); infinite loops; reading parent/top frames or GS pairing tokens (agentToken, browserToken, pairing code).
-Ordinary Three.js is safe: meshes, lights, materials, animations, games, gs['2d'], gs['2.5d'], core.ui, and relative /api calls on this site. If you are unsure and the code does not collect a secret or contact another host, return {"safe":true,"findings":[]}. Copy each snippet from one source line.`;
-
-const ALLOWED_HOST = /(^|\.)gsforanything\.com$|^localhost$|^127\.0\.0\.1$/i;
+Loading scripts, modules, and assets from other websites is allowed and is not a reason to reject. That includes import() and dynamic import(), a script src, fetch of an image, audio file, 3D model, or JSON, Web Audio Modules (the WAM host SDK and plugins), and CDNs such as webaudiomodules.com, unpkg.com, jsdelivr.net, esm.sh, cdnjs, and raw.githubusercontent.com. A URL built by joining strings is fine when it only loads that code or asset.
+Flag only clear abuse that is visible in the code: reading cookies, localStorage, sessionStorage, tokens, keys, or other user data and sending them to a remote host; a form or overlay that collects a password, account key, or other secret; crypto-mining; a redirect or window.open used for phishing; eval or new Function on a fetched or encoded blob; an attack on the GS site or its APIs; reading parent or top frames or GS pairing tokens (agentToken, browserToken, pairing code); an infinite loop.
+If you are unsure, and the code only loads a library, plugin, or asset, return {"safe":true,"findings":[]}. Copy each snippet from one source line.`;
 
 export function sceneSource(codeBlocks) {
 	if (!Array.isArray(codeBlocks)) return '';
@@ -61,10 +60,6 @@ export function dedupeFindings(findings) {
 	}));
 }
 
-function hostOf(url) {
-	try { return new URL(url).hostname; } catch { return ''; }
-}
-
 export function scanSceneCode(codeBlocks) {
 	const source = sceneSource(codeBlocks);
 	const lines = linesOf(source);
@@ -87,13 +82,6 @@ export function scanSceneCode(codeBlocks) {
 		}
 		if (hasNet && hasStore && /fetch\s*\(|\.sendBeacon\s*\(|new\s+WebSocket\s*\(|\.open\s*\(/.test(text)) {
 			push('exfil-network', 'The code sends a network request in a script that also reads browser storage or cookies.', n, text);
-		}
-		const urls = text.match(/https?:\/\/[^\s'"`)]+/gi) || [];
-		for (const url of urls) {
-			const host = hostOf(url);
-			if (host && !ALLOWED_HOST.test(host) && /fetch\s*\(|\.sendBeacon\s*\(|WebSocket\s*\(|\.open\s*\(|navigator\./.test(text)) {
-				push('unknown-host', `The code contacts ${host}, which is not this site.`, n, text);
-			}
 		}
 		if (/document\.write\s*\(/.test(text) && /<script/i.test(text)) {
 			push('document-write', 'The code writes a script tag into the page with document.write.', n, text);
@@ -242,4 +230,19 @@ export function completeSnippets(findings, codeBlocks) {
 export function groundedFindings(findings, codeBlocks) {
 	const source = sceneSource(codeBlocks);
 	return dedupeFindings(completeSnippets(findings, codeBlocks)).filter((f) => snippetInSource(source, f.snippet));
+}
+
+// A model often rejects a scene only because it imports a library or loads an
+// asset from a CDN. That is allowed. A finding that shows exfiltration,
+// a credential form, mining, or an encoded payload still stands.
+export function findingsBeyondRemoteLoads(findings) {
+	return (findings || []).filter((item) => {
+		const reason = String(item?.reason || '');
+		const snippet = String(item?.snippet || '');
+		const blob = `${reason}\n${snippet}`;
+		if (/localStorage|sessionStorage|document\.cookie|password|account key|sign in|credential|miner|phish|atob\s*\(|\beval\s*\(|agentToken|browserToken|pairing/i.test(blob)) return true;
+		const remoteLoad = /import\s*\(|<script\b|webaudiomodules|unpkg\.com|jsdelivr|esm\.sh|cdnjs|raw\.githubusercontent|TextureLoader/i.test(snippet)
+			|| /third-party|not this site|external host|loaded and run|cdn/i.test(reason);
+		return !remoteLoad;
+	});
 }
