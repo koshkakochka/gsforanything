@@ -343,7 +343,7 @@ function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.x.ai", tools);
 }
 
-function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
+function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options) {
   const toolDefs = Array.isArray(tools) ? tools : [];
   if (toolDefs.length) {
     systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
@@ -376,6 +376,30 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools) {
   }
   const model = entry.model;
   return callClaudeAPI(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs);
+}
+
+// Dev can force one provider to answer with an out-of-credits body so the
+// next provider has to run the real check. Production ignores the header.
+function communityReviewCall(env, request) {
+  const force = env?.GS_ENV === "dev" ? String(request.headers.get("x-gs-force-provider-quota") || "").toLowerCase() : "";
+  const llm = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools, options) => {
+    const slot = SECURITY_REVIEW_POOL.find((item) => item.backend === backend);
+    if (force && slot?.provider === force) {
+      return Promise.resolve({
+        error: false,
+        status: 200,
+        data: { content: [{ text: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." }] },
+      });
+    }
+    return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools, { ...(options || {}), securityReview: true });
+  };
+  return {
+    llm,
+    options: {
+      recordLedger: !force,
+      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
+    },
+  };
 }
 
 function withUsage(body, parsed) {
@@ -1140,7 +1164,7 @@ async function handleApi(request, env) {
           data: { error: { code: "insufficient_quota", message: "You exceeded your current quota, please check your plan and billing details." } },
         });
       }
-      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools);
+      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools, { securityReview: true });
     };
     const review = await reviewCommunityUpload(env, [{
       code: "const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x44aa88 }));\nmesh.name = 'crate';\nscene.add(mesh);",
@@ -1148,6 +1172,8 @@ async function handleApi(request, env) {
       rateLimit: false,
       recordLedger: mode !== "failover",
       cache,
+      trace: true,
+      attempts: [],
       ...(mode === "failover" ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
     });
     return json({
@@ -1158,6 +1184,7 @@ async function handleApi(request, env) {
       provider: review?.provider || review?.body?.provider || null,
       code: review?.body?.code || null,
       error: review?.pass ? null : (review?.body?.error || null),
+      attempts: review?.body?.attempts || null,
     });
   }
 
@@ -1165,22 +1192,10 @@ async function handleApi(request, env) {
   if (path === "/api/community-review" && method === "POST") {
     const body = await readJsonBody(request);
     if (!body || !Array.isArray(body.codeBlocks)) return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
-    const force = env?.GS_ENV === "dev" ? String(request.headers.get("x-gs-force-provider-quota") || "").toLowerCase() : "";
-    const llm = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools) => {
-      const slot = SECURITY_REVIEW_POOL.find((item) => item.backend === backend);
-      if (force && slot?.provider === force) {
-        return Promise.resolve({
-          error: false,
-          status: 200,
-          data: { content: [{ text: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." }] },
-        });
-      }
-      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools);
-    };
-    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), llm, {
+    const reviewCall = communityReviewCall(env, request);
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, {
       rateLimit: false,
-      recordLedger: !force,
-      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
+      ...reviewCall.options,
     });
     if (!review || review.pass) {
       return json({ pass: true, model: review?.model || "pre-scan", provider: review?.provider || null });
@@ -1205,7 +1220,8 @@ async function handleApi(request, env) {
     if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
-    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), callLLM);
+    const reviewCall = communityReviewCall(env, request);
+    const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), reviewCall.llm, reviewCall.options);
     if (review && !review.pass) return json(review.body, review.status);
     const securityModel = review?.model || "pre-scan";
     const securityProvider = review?.provider || null;
@@ -1327,7 +1343,8 @@ async function handleApi(request, env) {
     if (!body.codeBlocks || !Array.isArray(body.codeBlocks)) {
       return json({ error: "Invalid scene data: missing codeBlocks array" }, 400);
     }
-    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), callLLM);
+    const reviewCall = communityReviewCall(env, request);
+    const review = await reviewCommunityUpload(env, body.codeBlocks, uploadClientIp(request), reviewCall.llm, reviewCall.options);
     if (review && !review.pass) return json(review.body, review.status);
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);

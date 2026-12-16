@@ -36,7 +36,9 @@ export function providerErrorText(parsed, fallback = "") {
 
 export function isCreditError(message) {
   const text = String(message || "").toLowerCase();
-  return /no credits|no credits remaining|out of credits|insufficient credit|credit[_ ]balance|credit_balance_too_low|insufficient[_\s-]?quota|billing_hard_limit(?:_reached)?|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds|\bquota\b|\bbilling\b/.test(text);
+  // Specific provider billing failures only. A scene or a normal answer that
+  // merely says "billing" or "quota" is not an empty account.
+  return /no credits|no credits remaining|out of credits|insufficient credit|credit[_ ]balance|credit_balance_too_low|insufficient[_\s-]?quota|billing_hard_limit(?:_reached)?|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds/.test(text);
 }
 
 export function usageTokens(usage) {

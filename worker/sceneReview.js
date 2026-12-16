@@ -59,58 +59,108 @@ function budgetBlocks(row) {
 }
 
 const CREDIT_CODE_RE = /insufficient_quota|billing_hard_limit_reached|credit_balance_too_low/;
+const CONTEXT_RE = /context length|prompt is too long|too many tokens|maximum context|request too large|context_length/i;
+const REVIEW_SLICE = 6000;
+const REVIEW_RETRY_SLICE = 2500;
+const ASK_TIMEOUT_MS = 18000;
 
-// Quota, billing, a 429/402, or a 403 whose body is a billing error.
-// A generic 500 is not this. Credit text counts even when the HTTP status is 200.
-export function securityFailureKind(result) {
+function errorMeta(result) {
 	const status = Number(result?.status);
 	const err = result?.data?.error;
 	const code = err && typeof err === "object" ? String(err.code || err.type || "") : "";
 	const message = providerErrorText(result?.data, typeof result?.error === "string" ? result.error : "");
-	const blob = `${code}\n${message}`;
-	if (CREDIT_CODE_RE.test(blob) || isCreditError(blob) || status === 402) return "credit";
-	if (status === 403 && /billing|credit|quota|payment/i.test(blob)) return "credit";
-	const text = blob.toLowerCase();
-	if (status === 429 || /rate[_ -]?limit|too many requests|tokens per (minute|day|month)/.test(text)) return "rate_limit";
-	return "";
+	return {
+		status: Number.isFinite(status) ? status : 0,
+		code: code.slice(0, 80),
+		message,
+	};
 }
 
-function verifyFailed(model, message) {
-	return { status: 503, body: { error: model ? `${model}: ${message}` : message, code: "verify_failed", ...(model ? { model } : {}) } };
+// Credit and rate-limit decisions read the provider error object only.
+// A long body (a completion, or the scene echoed back) is not scanned for
+// the words "billing" or "quota".
+export function securityFailureKind(result) {
+	const { status, code, message } = errorMeta(result);
+	const short = message.length <= 400 ? message : "";
+	if (status === 402 || CREDIT_CODE_RE.test(code) || (short && (CREDIT_CODE_RE.test(short) || isCreditError(short)))) return "credit";
+	if (status === 403 && short && isCreditError(short)) return "credit";
+	if (CONTEXT_RE.test(code) || (short && CONTEXT_RE.test(short))) return "context";
+	const text = short.toLowerCase();
+	if (status === 429 || /rate[_ -]?limit|too many requests|tokens per (minute|day|month)/.test(text)) return "rate_limit";
+	return "";
 }
 
 function providersExhausted() {
 	return { status: 503, body: { error: "Security check unavailable, try later.", code: "verify_failed" } };
 }
 
-function logReview(event, slot, reason) {
+function logReview(event, slot, reason, meta) {
 	const provider = slot?.provider || "none";
 	const model = slot?.model || "";
+	const status = meta && meta.status != null && meta.status !== "" ? ` status=${meta.status}` : "";
+	const code = meta?.code ? ` code=${String(meta.code).replace(/[^\w.-]/g, "").slice(0, 80)}` : "";
 	const tail = reason ? ` reason=${reason}` : "";
-	console.log(`security-review ${event} provider=${provider} model=${model}${tail}`);
+	console.log(`security-review ${event} provider=${provider} model=${model}${status}${code}${tail}`);
+}
+
+function withTimeout(promise, ms) {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => {
+			const err = new Error("timeout");
+			err.code = "timeout";
+			reject(err);
+		}, ms);
+		promise.then((value) => {
+			clearTimeout(timer);
+			resolve(value);
+		}, (err) => {
+			clearTimeout(timer);
+			reject(err);
+		});
+	});
+}
+
+function reviewPieces(codeBlocks) {
+	const full = sceneSource(codeBlocks);
+	if (full.length <= REVIEW_SLICE) return [full];
+	const head = full.slice(0, REVIEW_SLICE);
+	const tail = full.slice(-REVIEW_SLICE);
+	return head === tail ? [head] : [head, tail];
 }
 
 async function askProvider(env, code, callLLM, slot) {
-	const data = await callLLM(env, SECURITY_REVIEW_PROMPT, [{
-		role: "user",
-		content: `Scene code, one line at a time. Return only the JSON object.\n${code}`,
-	}], 800, slot.backend);
+	let data;
+	try {
+		data = await withTimeout(callLLM(env, SECURITY_REVIEW_PROMPT, [{
+			role: "user",
+			content: `Scene code, one line at a time. Return only the JSON object.\n${code}`,
+		}], 1200, slot.backend, null, { securityReview: true }), ASK_TIMEOUT_MS);
+	} catch (err) {
+		const codeName = err?.code === "timeout" || /timeout/i.test(err?.message || "") ? "timeout" : "exception";
+		return { retry: true, kind: codeName, error: codeName, status: 0, code: codeName };
+	}
+	const meta = errorMeta(data);
 	const kind = securityFailureKind(data);
 	if (data?.error || kind) {
+		const exhausted = kind === "credit" || kind === "rate_limit";
 		return {
-			exhausted: !!kind,
-			kind,
-			error: data?.data?.error?.message || data?.error || `${slot.model} failed`,
+			exhausted,
+			retry: !exhausted,
+			kind: kind || (meta.status >= 500 ? "http" : "error"),
+			error: meta.code || kind || "error",
+			status: meta.status,
+			code: meta.code || kind || (meta.status ? `http_${meta.status}` : ""),
 			usage: data?.data?.usage,
 		};
 	}
 	const text = data?.data?.content?.[0]?.text || "";
-	// A 200 body (or a stream folded into text) can be the credit error itself.
-	if (text && !parseSecurityVerdict(text) && (isCreditError(text) || CREDIT_CODE_RE.test(text))) {
-		return { exhausted: true, kind: "credit", error: text.slice(0, 300), usage: data?.data?.usage };
+	// Some providers return HTTP 200 whose whole body is the credit error.
+	// A longer completion is a review, even if it quotes those words.
+	if (text && text.length <= 400 && !parseSecurityVerdict(text) && (isCreditError(text) || CREDIT_CODE_RE.test(text))) {
+		return { exhausted: true, kind: "credit", error: "credit_message", status: meta.status || 200, code: "credit_message", usage: data?.data?.usage };
 	}
-	if (!text) return { exhausted: false, error: `${slot.model} returned nothing` };
-	return { text, usage: data?.data?.usage };
+	if (!text) return { retry: true, kind: "empty", error: "empty", status: meta.status || 200, code: "empty" };
+	return { text, usage: data?.data?.usage, status: meta.status || 200, code: "" };
 }
 
 export function uploadClientIp(request) {
@@ -132,63 +182,78 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	if (typeof callLLM !== "function" || !configured.length) return null;
 	const rows = options.providerRows || await communityBudgetProviders(env).catch(() => ({}));
 	const cache = options.cache || sharedExhausted;
-	// Budget-empty providers are skipped. Recently exhausted ones go last so a
-	// provider that still has credits is tried first, and a stale skip can still run.
-	const usable = configured
-		.filter((slot) => !budgetBlocks(rows?.[slot.provider]))
-		.sort((a, b) => Number(cache.blocked(a.provider)) - Number(cache.blocked(b.provider)));
-	if (!usable.length) {
-		logReview("blocked", null, "all-exhausted");
-		return providersExhausted();
+	// Recently exhausted providers go last. A stored out-of-credits flag is
+	// tried only after the others fail, so one stale flag cannot skip the pool.
+	const ordered = [...configured].sort((a, b) => Number(cache.blocked(a.provider)) - Number(cache.blocked(b.provider)));
+	const primary = ordered.filter((slot) => !budgetBlocks(rows?.[slot.provider]));
+	const fallback = ordered.filter((slot) => budgetBlocks(rows?.[slot.provider]));
+	const pieces = reviewPieces(codeBlocks);
+	let passed = null;
+	for (const piece of pieces) {
+		const outcome = await reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options);
+		if (outcome?.blocked) return outcome.blocked;
+		if (!outcome?.pass) {
+			logReview("blocked", null, "all-exhausted");
+			const failed = providersExhausted();
+			if (options.trace && Array.isArray(options.attempts)) failed.body.attempts = options.attempts;
+			return failed;
+		}
+		passed = outcome.pass;
 	}
-	const code = sceneSource(codeBlocks).slice(0, 14000);
-	for (const slot of usable) {
-		let asked;
-		try {
-			asked = await askProvider(env, code, callLLM, slot);
-		} catch (err) {
-			const message = err?.message || "Could not verify this scene. Try again.";
-			const kind = securityFailureKind({ error: message });
-			if (kind) {
+	return passed;
+}
+
+async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options) {
+	const slots = primary.length ? [...primary, ...fallback] : fallback;
+	for (const slot of slots) {
+		let sample = piece;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const asked = await askProvider(env, sample, callLLM, slot);
+			const meta = { status: asked.status || 0, code: asked.code || "" };
+			const note = (reason) => {
+				if (!Array.isArray(options.attempts)) return;
+				options.attempts.push({ provider: slot.provider, model: slot.model, status: meta.status, code: meta.code, reason });
+			};
+			if (asked.exhausted) {
 				cache.mark(slot.provider);
-				logReview("skip", slot, kind);
-				if (options.recordLedger !== false && kind === "credit") {
-					await recordProviderUse(env, slot.provider, { creditError: message }).catch(() => {});
+				note(asked.kind || "credit");
+				logReview("skip", slot, asked.kind || "credit", meta);
+				if (options.recordLedger !== false && asked.kind === "credit") {
+					await recordProviderUse(env, slot.provider, { creditError: true }).catch(() => {});
 				}
+				break;
+			}
+			if (asked.text) {
+				const verdict = parseSecurityVerdict(asked.text);
+				if (!verdict) {
+					note("no-verdict");
+					logReview("skip", slot, "no-verdict", meta);
+					if (attempt === 0) {
+						sample = sample.slice(0, REVIEW_RETRY_SLICE);
+						continue;
+					}
+					break;
+				}
+				if (options.recordLedger !== false) {
+					await recordProviderUse(env, slot.provider, { usage: asked.usage, clearOutOfCredits: true }).catch(() => {});
+				}
+				cache.clear(slot.provider);
+				note("ok");
+				logReview("ok", slot, "", meta);
+				const grounded = groundedFindings(verdict.findings, codeBlocks);
+				if (!verdict.safe && grounded.length) {
+					return { blocked: { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: slot.model, provider: slot.provider } } };
+				}
+				return { pass: { pass: true, model: slot.model, provider: slot.provider } };
+			}
+			note(asked.kind || "error");
+			logReview("skip", slot, asked.kind || "error", meta);
+			if (attempt === 0) {
+				if (asked.kind === "context") sample = sample.slice(0, REVIEW_RETRY_SLICE);
 				continue;
 			}
-			logReview("failed", slot, "error");
-			return verifyFailed(slot.model, message);
+			break;
 		}
-		if (asked.exhausted) {
-			cache.mark(slot.provider);
-			logReview("skip", slot, asked.kind || "credit");
-			if (options.recordLedger !== false && asked.kind === "credit") {
-				await recordProviderUse(env, slot.provider, { creditError: asked.error || true }).catch(() => {});
-			}
-			continue;
-		}
-		if (asked.error) {
-			// A provider failure is not a safety finding. Try the next one.
-			logReview("skip", slot, "error");
-			continue;
-		}
-		const verdict = parseSecurityVerdict(asked.text);
-		if (!verdict) {
-			logReview("skip", slot, "no-verdict");
-			continue;
-		}
-		if (options.recordLedger !== false && asked.usage) {
-			await recordProviderUse(env, slot.provider, { usage: asked.usage }).catch(() => {});
-		}
-		cache.clear(slot.provider);
-		logReview("ok", slot, "");
-		const grounded = groundedFindings(verdict.findings, codeBlocks);
-		if (!verdict.safe && grounded.length) {
-			return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: grounded, model: slot.model, provider: slot.provider } };
-		}
-		return { pass: true, model: slot.model, provider: slot.provider };
 	}
-	logReview("blocked", null, "all-exhausted");
-	return providersExhausted();
+	return null;
 }
