@@ -8,6 +8,7 @@
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, findingsBeyondRemoteLoads, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
 import { communityBudgetProviders, isCreditError, providerErrorText, recordProviderUse } from "./tokenBudget.js";
+import { formatRemoteReview, loadRemoteSources } from "./remoteSources.js";
 
 const uploadLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8 });
 const EXHAUSTED_TTL_MS = 5 * 60 * 1000;
@@ -131,7 +132,7 @@ async function askProvider(env, code, callLLM, slot) {
 	try {
 		data = await withTimeout(callLLM(env, SECURITY_REVIEW_PROMPT, [{
 			role: "user",
-			content: `Scene code, one line at a time. Return only the JSON object.\n${code}`,
+			content: `Scene code, and any code it loads, one line at a time. Return only the JSON object.\n${code}`,
 		}], 1200, slot.backend, null, { securityReview: true }), ASK_TIMEOUT_MS);
 	} catch (err) {
 		const codeName = err?.code === "timeout" || /timeout/i.test(err?.message || "") ? "timeout" : "exception";
@@ -175,6 +176,22 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	if (!pre.safe) {
 		return { status: 422, body: { error: "This scene was rejected by the security review.", code: "security", findings: pre.findings } };
 	}
+	const remote = options.remote === false ? { files: [], notes: [] } : await loadRemoteSources(sceneSource(codeBlocks), {
+		fetch: options.fetch,
+		lookup: options.lookup,
+	}).catch(() => ({ files: [], notes: ["A loaded file could not be fetched. This is not by itself a reason to reject."] }));
+	for (const file of remote.files) {
+		const scanned = scanSceneCode([{ code: file.text }]);
+		if (!scanned.safe) {
+			return { status: 422, body: {
+				error: "This scene was rejected by the security review.",
+				code: "security",
+				findings: scanned.findings.map((item) => ({ ...item, reason: `Loaded from ${file.url}. ${item.reason}`.slice(0, 400) })),
+			} };
+		}
+	}
+	const remoteAppendix = formatRemoteReview(remote);
+	const reviewBlocks = codeBlocks.concat(remote.files.map((file) => ({ code: file.text })));
 	const pool = Array.isArray(options.pool) ? options.pool : SECURITY_REVIEW_POOL;
 	const configured = pool.filter((slot) => providerHasKey(slot.provider, env));
 	if (typeof callLLM !== "function" || !configured.length) return null;
@@ -188,7 +205,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	const pieces = reviewPieces(codeBlocks);
 	let passed = null;
 	for (const piece of pieces) {
-		const outcome = await reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options);
+		const outcome = await reviewPiece(env, piece, reviewBlocks, callLLM, primary, fallback, cache, options, remoteAppendix);
 		if (outcome?.blocked) return outcome.blocked;
 		if (!outcome?.pass) {
 			logReview("blocked", null, "all-exhausted");
@@ -201,10 +218,11 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	return passed;
 }
 
-async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options) {
+async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options, remoteAppendix) {
 	const slots = primary.length ? [...primary, ...fallback] : fallback;
+	const withRemote = remoteAppendix ? `${piece}\n\n${remoteAppendix}` : piece;
 	for (const slot of slots) {
-		let sample = piece;
+		let sample = withRemote;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const asked = await askProvider(env, sample, callLLM, slot);
 			const meta = { status: asked.status || 0, code: asked.code || "" };
