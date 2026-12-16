@@ -1085,7 +1085,17 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		if (busy || done) return;
 		sceneData.name = sanitizeSceneName(nameInput.value, DEFAULT_UPLOAD_NAME);
 		const tagged = genrePicker.getValue();
-		if (tagged.error) return; // genre chosen but no valid sub-genre yet
+		let genreErr = document.getElementById('gs-ctx-genre-error');
+		if (tagged.error) {
+			if (!genreErr) {
+				genreErr = el('div', { class: 'gs-ctx-warn', id: 'gs-ctx-genre-error' });
+				genreField.appendChild(genreErr);
+			}
+			genreErr.textContent = 'Choose a sub-genre before publishing.';
+			document.getElementById('gs-ctx-publish-subgenre')?.focus();
+			return;
+		}
+		if (genreErr) genreErr.textContent = '';
 		sceneData.genre = tagged.genre;
 		sceneData.subGenre = tagged.subGenre;
 		if (mode === 'update' && updateTarget) {

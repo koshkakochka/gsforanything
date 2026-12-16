@@ -167,13 +167,14 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 			continue;
 		}
 		if (asked.error) {
-			logReview("failed", slot, "error");
-			return verifyFailed(slot.model, asked.error);
+			// A provider failure is not a safety finding. Try the next one.
+			logReview("skip", slot, "error");
+			continue;
 		}
 		const verdict = parseSecurityVerdict(asked.text);
 		if (!verdict) {
-			logReview("failed", slot, "no-verdict");
-			return verifyFailed(slot.model, `${slot.model} did not return a security verdict.`);
+			logReview("skip", slot, "no-verdict");
+			continue;
 		}
 		if (options.recordLedger !== false && asked.usage) {
 			await recordProviderUse(env, slot.provider, { usage: asked.usage }).catch(() => {});
