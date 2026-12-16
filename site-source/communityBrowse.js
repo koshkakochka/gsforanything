@@ -627,7 +627,14 @@ function renderDetail(container, cs, hooks) {
 	const back = document.createElement('button');
 	back.type = 'button';
 	back.className = 'gs-store-back';
-	back.textContent = '← Store';
+	back.setAttribute('aria-label', 'Back to store');
+	const backIcon = document.createElement('span');
+	backIcon.className = 'gs-store-back-icon';
+	backIcon.setAttribute('aria-hidden', 'true');
+	backIcon.textContent = '←';
+	const backLabel = document.createElement('span');
+	backLabel.textContent = 'Back to store';
+	back.append(backIcon, backLabel);
 	back.addEventListener('click', () => {
 		storeState(container).detailId = '';
 		rerenderStore();

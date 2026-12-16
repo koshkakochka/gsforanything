@@ -233,6 +233,13 @@ export function isDevRequest(env, request) {
   }
 }
 
+// Provider rows for callers that need to skip an exhausted account before
+// they spend a request. Remaining is null when no budget is configured.
+export async function communityBudgetProviders(env) {
+  const ledger = await readLedger(env);
+  return budgetSnapshot({ ledger, env, dev: env?.GS_ENV === "dev" }).providers;
+}
+
 export async function publicBudget(env, request, backends) {
   const ledger = await readLedger(env);
   const snap = budgetSnapshot({ ledger, env, dev: isDevRequest(env, request) });

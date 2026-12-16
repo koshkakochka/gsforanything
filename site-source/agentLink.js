@@ -100,6 +100,8 @@ export function createAgentLink(hooks) {
 	let pairingIssuedCursor = -1;
 	let chatWebhook = "";
 	let rowError = "";
+	let pairOpen = null;
+	const PAIR_OPEN_KEY = "gs.agentPairOpen";
 	let pollGeneration = 0;
 	let backend = "";
 	let capture = null;
@@ -134,6 +136,27 @@ export function createAgentLink(hooks) {
 
 	function setHidden(el, hidden) {
 		if (el) el.hidden = hidden;
+	}
+
+	function readPairOpen() {
+		if (pairOpen !== null) return pairOpen;
+		try { pairOpen = sessionStorage.getItem(PAIR_OPEN_KEY) === "1"; }
+		catch { pairOpen = false; }
+		return pairOpen;
+	}
+
+	function agentSummary() {
+		if (rowError) return rowError;
+		if (paired && pairingCode) return `External agent: ${pairingCode} · Connected`;
+		if (paired) return `External agent: ${agentName || "External agent"} · Connected`;
+		if (pairingCode) return `External agent: ${pairingCode} · Waiting`;
+		return "External agent: not connected";
+	}
+
+	function setPairOpen(open) {
+		pairOpen = !!open;
+		try { sessionStorage.setItem(PAIR_OPEN_KEY, pairOpen ? "1" : "0"); } catch { /* storage blocked */ }
+		render();
 	}
 
 	function render() {
@@ -177,6 +200,13 @@ export function createAgentLink(hooks) {
 		const hook = document.getElementById("desktop-agent-webhook");
 		if (hookRow) hookRow.hidden = !session;
 		if (hook && document.activeElement !== hook && hook.value !== chatWebhook) hook.value = chatWebhook;
+		const open = readPairOpen();
+		const summary = document.getElementById("desktop-agent-summary");
+		const toggle = document.getElementById("desktop-agent-toggle");
+		const row = document.getElementById("desktop-agent-row");
+		if (summary) summary.textContent = agentSummary();
+		if (row) row.classList.toggle("is-open", open);
+		if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
 		hooks.onChrome?.();
 		const input = document.getElementById("desktop-chat-input");
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
@@ -468,6 +498,9 @@ export function createAgentLink(hooks) {
 
 	connectBtn()?.addEventListener("click", () => {
 		ensureSession().catch((err) => showRowError(err));
+	});
+	document.getElementById("desktop-agent-toggle")?.addEventListener("click", () => {
+		setPairOpen(!readPairOpen());
 	});
 	function downloadBlob(filename, blob) {
 		const url = URL.createObjectURL(blob);

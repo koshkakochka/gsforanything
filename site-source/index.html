@@ -429,10 +429,10 @@
 			--dchat-bg: rgba(22, 22, 32, 0.85);
 			--dchat-border: #ffffff;
 			--dchat-text: #ffffff;
-			--dchat-text-muted: rgba(255, 255, 255, 0.72);
+			--dchat-text-muted: rgba(255, 255, 255, 0.55);
 			--dchat-header-bg: rgba(22, 22, 32, 0.85);
 			--dchat-tabs-bg: rgba(22, 22, 32, 0.85);
-			--dchat-tab-color: rgba(255, 255, 255, 0.86);
+			--dchat-tab-color: rgba(255, 255, 255, 0.5);
 			--dchat-tab-active-bg: #4f46e5;
 			--dchat-tab-active-color: #ffffff;
 			--dchat-input-bg: rgba(255, 255, 255, 0.1);
@@ -445,7 +445,7 @@
 			--dchat-accent-border: #818cf8;
 			--dchat-radius: 18px;
 			--dchat-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-			container-type: inline-size;
+			container-type: size;
 			container-name: desktop-chat;
 			position: fixed;
 			box-sizing: border-box;
@@ -987,6 +987,24 @@
 			padding: 4px 10px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 			flex: none; min-width: 0;
 		}
+		#desktop-agent-toggle {
+			display: flex; align-items: center; gap: 8px; width: 100%;
+			margin: 0; padding: 4px 2px; border: 0; background: transparent; color: inherit;
+			font: inherit; font-size: 13px; font-weight: 650; line-height: 1.3; text-align: left;
+			cursor: pointer; flex: none; min-width: 0; min-height: 36px;
+		}
+		#desktop-agent-summary {
+			flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		}
+		#desktop-agent-chevron { flex: none; opacity: 0.85; }
+		#desktop-agent-row.is-open #desktop-agent-chevron { transform: rotate(180deg); }
+		#desktop-agent-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
+		#desktop-agent-row:not(.is-open) #desktop-agent-body { display: none; }
+		/* The open block scrolls inside a cap so Scene Send stays in a 520px window. */
+		#desktop-agent-row.is-open { max-height: 196px; overflow: hidden; }
+		#desktop-agent-row.is-open #desktop-agent-body {
+			overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 auto;
+		}
 		#desktop-agent-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 		#desktop-agent-status { font-size: 12px; color: rgba(255, 255, 255, 0.86); flex: 1 1 auto; min-width: 0; }
 		#desktop-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1046,20 +1064,25 @@
 		html.gs-phone .gs-agent-mcp-more summary,
 		html.gs-phone .gs-agent-mcp-more button { min-height: 44px; flex: 1 1 calc(50% - 6px); }
 		#dchat-theme-agent-note {
-			margin: 0 0 8px; font-size: 12px; line-height: 1.35; color: rgba(255, 255, 255, 0.78);
+			margin: 0; font-size: 11px; line-height: 1.25; color: rgba(255, 255, 255, 0.78); flex: none;
 		}
 		html.gs-phone #desktop-agent-actions button,
 		html.gs-phone #desktop-agent-mcp .gs-agent-mcp-actions > button {
 			min-height: 34px; padding: 0 8px; font-size: 12px; flex: 1 1 calc(50% - 4px);
 		}
 		html.gs-phone #desktop-agent-row { padding: 4px 8px; gap: 3px; }
+		html.gs-phone #desktop-agent-toggle { min-height: 44px; }
 		html.gs-phone #desktop-agent-code { font-size: 15px; padding: 1px 6px; }
 		html.gs-phone #desktop-agent-help,
 		html.gs-phone #desktop-agent-mcp-help,
 		html.gs-phone #desktop-agent-webhook-note { font-size: 11px; line-height: 1.25; }
-		/* Pairing stays fully on screen. Messages shrink and scroll; the input does not. */
+		/* Collapsed pairing is one line. Open, it scrolls inside a cap so the input stays. */
 		@media (max-width: 720px) {
 			#desktop-agent-row { flex: none; min-height: 0; }
+			#desktop-agent-row.is-open { max-height: 176px; }
+			#desktop-agent-row.is-open #desktop-agent-body {
+				overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 auto;
+			}
 			#dchat-chat-section-scene { flex: 1 1 0; min-height: 96px; }
 			#desktop-chat-messages { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 			#desktop-chat-input-row { flex: none; }
@@ -2009,7 +2032,7 @@
 			font-size: clamp(1rem, 3cqi, 1.2rem);
 			color: #f4f4f8;
 		}
-		.gs-store-seeall, .gs-store-back {
+		.gs-store-seeall {
 			align-self: flex-start;
 			border: 0;
 			background: transparent;
@@ -2018,6 +2041,29 @@
 			cursor: pointer;
 			padding: 4px 0;
 		}
+		.gs-store-back {
+			align-self: flex-start;
+			display: inline-flex;
+			align-items: center;
+			gap: 8px;
+			position: sticky;
+			top: 0;
+			z-index: 3;
+			box-sizing: border-box;
+			min-height: 48px;
+			margin: 0;
+			padding: 0 18px 0 14px;
+			border: 1px solid #c7d2fe;
+			border-radius: 12px;
+			background: linear-gradient(135deg, #4f46e5, #6d28d9);
+			color: #fff;
+			font: 700 16px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+			cursor: pointer;
+			box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+		}
+		.gs-store-back-icon { font-size: 20px; line-height: 1; }
+		.gs-store-back:hover { filter: brightness(1.08); }
+		.gs-store-back:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 		.gs-store-shelf-row {
 			display: flex;
 			gap: 10px;
@@ -3573,21 +3619,28 @@
 		#dchat-themes-list::-webkit-scrollbar { width: 8px; }
 		#dchat-themes-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 4px; }
 
+		#dchat-chat-section-theme { overflow: hidden; }
 		#dchat-theme-chat {
-			flex: 1;
+			flex: 1 1 0;
 			display: flex;
 			flex-direction: column;
-			gap: 8px;
-			padding: 10px 12px 12px;
+			gap: 4px;
+			padding: 6px 10px 8px;
 			min-height: 0;
+			overflow: hidden;
 		}
+		.dchat-theme-head {
+			display: flex; align-items: center; justify-content: space-between;
+			gap: 8px; flex: none; min-width: 0;
+		}
+		#dchat-theme-chat > .dchat-theme-head .dchat-section-label { margin: 0; font-size: 12px; flex: none; }
 		#dchat-theme-chat-messages {
-			flex: 1;
+			flex: 1 1 auto;
 			overflow-y: auto;
 			display: flex;
 			flex-direction: column;
-			gap: 6px;
-			min-height: 48px;
+			gap: 4px;
+			min-height: 0;
 			font-size: 12px;
 		}
 		.dchat-theme-msg {
@@ -3616,8 +3669,9 @@
 		}
 		#dchat-theme-chat-row {
 			display: flex;
+			flex-wrap: wrap;
 			gap: 6px;
-			flex-shrink: 0;
+			flex: none;
 			align-items: flex-end;
 		}
 		#dchat-theme-chat-input {
@@ -3917,14 +3971,8 @@
 		html.gs-phone #desktop-chat-header {
 			padding: 6px 8px; min-height: 56px; box-sizing: border-box;
 		}
-		/* A translucent panel over the WebGL canvas is blended every refresh
-		   on iOS. Phones use a solid panel and skip the wide shadow. */
-		html.gs-phone #desktop-chat {
-			--dchat-bg: #161620;
-			--dchat-header-bg: #161620;
-			--dchat-tabs-bg: #161620;
-			box-shadow: none;
-		}
+		/* Panel colors come from DEFAULT_THEME. Phones only drop the wide shadow. */
+		html.gs-phone #desktop-chat { box-shadow: none; }
 		html.gs-phone #desktop-chat-title { display: none; }
 		html.gs-phone #desktop-chat-header-buttons { gap: 8px; margin-left: 24px; }
 		html.gs-phone #desktop-chat-header-buttons button { width: 44px; height: 44px; font-size: 16px; border-radius: 10px; }
@@ -3975,7 +4023,49 @@
 		html.gs-phone #desktop-chat-input-row.gs-tools-open #desktop-chat-tools-row { display: flex; }
 		html.gs-phone #desktop-chat-input-row { padding: 8px 10px; gap: 8px; }
 		html.gs-phone #desktop-chat-input { min-height: 44px; --gs-chat-lh: 22px; --gs-chat-max-lines: 6; padding-top: 10px; padding-bottom: 10px; }
-		html.gs-phone #dchat-theme-chat-input { --gs-chat-lh: 22px; --gs-chat-max-lines: 6; min-height: 44px; font-size: 16px; }
+		html.gs-phone #dchat-theme-chat-input { --gs-chat-lh: 22px; --gs-chat-max-lines: 2; min-height: 44px; font-size: 16px; }
+		/* Theme is open: the pairing block can scroll inside a cap so this
+		   section's input stays on screen. The description scrolls on its own. */
+		#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open {
+			max-height: min(220px, 40%);
+			overflow: hidden;
+		}
+		#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open #desktop-agent-body {
+			overflow-y: auto;
+			-webkit-overflow-scrolling: touch;
+		}
+		/* Phone Theme tab. The open pairing block scrolls so Theme Send stays
+		   on screen. A short window shows the code; a tall one keeps the buttons. */
+		@media (max-width: 720px) {
+			@container desktop-chat (max-height: 560px) {
+				#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open {
+					max-height: 120px;
+				}
+			}
+			@container desktop-chat (min-height: 561px) {
+				#dchat-panel-chat:has(#dchat-chat-section-theme.active) #desktop-agent-row.is-open {
+					max-height: 176px;
+				}
+			}
+			#dchat-panel-chat:has(#dchat-chat-section-theme.active) #dchat-chat-section-theme {
+				min-height: 148px;
+			}
+			#dchat-panel-chat:has(#dchat-chat-section-theme.active) #dchat-theme-chat-messages {
+				min-height: 36px;
+			}
+		}
+		#desktop-chat.expanded #dchat-chat-section-theme,
+		#desktop-chat.expanded #dchat-theme-chat,
+		#desktop-chat.expanded #dchat-theme-chat-messages {
+			flex: 1 1 0;
+			min-height: 0;
+		}
+		#desktop-chat.expanded #dchat-theme-chat-messages { overflow-y: auto; }
+		#desktop-chat.expanded .dchat-theme-head,
+		#desktop-chat.expanded #dchat-theme-chat-row,
+		#desktop-chat.expanded #dchat-theme-chat > .dchat-section-label,
+		#desktop-chat.expanded #dchat-theme-agent-note,
+		#desktop-chat.expanded #dchat-theme-chat .dchat-theme-remember { flex: none; }
 		html.gs-phone #desktop-send-button { min-height: 44px; padding: 0 16px; }
 		/* Side resize strips would swallow taps on the tabs and buttons at the
 		   panel edge; phones keep the bottom edge and the corners. */
@@ -4049,6 +4139,7 @@
 		html.gs-kb-chat #desktop-agent-row,
 		html.gs-kb-chat #desktop-chat-tools-row,
 		html.gs-kb-chat #dchat-code-hint,
+		html.gs-kb-chat .dchat-theme-head,
 		html.gs-kb-chat .dchat-theme-remember,
 		html.gs-kb-chat #dchat-theme-chat .dchat-section-label,
 		html.gs-kb-chat #desktop-chat .dchat-resize { display: none !important; }
@@ -4450,6 +4541,11 @@
 				<button type="button" id="dchat-custom-prompt-pill" hidden title="A custom Scene chat prompt is active. Click to view or reset it.">✎ Custom prompt</button>
 			</div>
 			<div id="desktop-agent-row">
+				<button type="button" id="desktop-agent-toggle" aria-expanded="false" aria-controls="desktop-agent-body">
+					<span id="desktop-agent-summary">External agent: not connected</span>
+					<span id="desktop-agent-chevron" aria-hidden="true">▾</span>
+				</button>
+				<div id="desktop-agent-body">
 					<div id="desktop-agent-head">
 						<span id="desktop-agent-status">External agent: not connected</span>
 						<span id="desktop-agent-actions">
@@ -4479,6 +4575,7 @@
 					</div>
 					<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Run the file with node. It still works after the code expires.</p>
 					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot.</p>
+				</div>
 			</div>
 
 			<div id="dchat-chat-section-scene" class="dchat-chat-section active">
@@ -4536,14 +4633,16 @@
 
 			<div id="dchat-chat-section-theme" class="dchat-chat-section">
 				<div id="dchat-theme-chat">
-					<div class="dchat-section-label">Theme restyle chat</div>
-					<p id="dchat-theme-agent-note">Theme chat uses the same model as Scene.</p>
-					<label class="dchat-theme-remember" title="Off by default. When checked, the last applied theme is saved and restored next visit.">
-						<input type="checkbox" id="dchat-theme-remember" />
-						Remember theme
-					</label>
+					<div class="dchat-theme-head">
+						<div class="dchat-section-label">Theme restyle</div>
+						<label class="dchat-theme-remember" title="Off by default. When checked, the last applied theme is saved and restored next visit.">
+							<input type="checkbox" id="dchat-theme-remember" />
+							Remember theme
+						</label>
+					</div>
+					<p id="dchat-theme-agent-note">Uses the same model as Scene.</p>
 					<div id="dchat-theme-chat-messages">
-						<div class="dchat-theme-msg system">Ask for editor chrome restyles (colors, fonts, panels). The AI returns a theme JSON that applies live — then upload it from Community → Themes. Remember theme is off by default, so the editor starts from the default theme each visit.</div>
+						<div class="dchat-theme-msg system">Ask for colors, fonts, and panels. A theme JSON applies live. Remember theme is off, so each visit starts from the default.</div>
 					</div>
 					<div id="dchat-theme-attachments" hidden></div>
 					<div id="dchat-theme-chat-row">
