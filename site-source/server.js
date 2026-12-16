@@ -1439,6 +1439,32 @@ function contextStub(cc, id, extra = {}) {
 	};
 }
 
+app.post('/api/community-review', async (req, res) => {
+	try {
+		const body = req.body;
+		if (!body || !Array.isArray(body.codeBlocks)) {
+			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
+		}
+		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend), { rateLimit: false });
+		if (!review || review.pass) {
+			return res.json({ pass: true, model: review?.model || 'pre-scan', provider: review?.provider || null });
+		}
+		if (review.body?.code === 'security') {
+			return res.status(review.status).json({
+				pass: false,
+				blocked: true,
+				findings: review.body.findings || [],
+				model: review.body.model || null,
+				provider: review.body.provider || null,
+				error: review.body.error,
+			});
+		}
+		return res.status(review.status || 503).json({ pass: false, unavailable: true, error: 'Security check unavailable, try later.', code: 'verify_failed' });
+	} catch (err) {
+		return res.status(503).json({ pass: false, unavailable: true, error: 'Security check unavailable, try later.', code: 'verify_failed' });
+	}
+});
+
 app.post('/api/community-scenes', async (req, res) => {
 	if (!requireBlob(res)) return;
 	try {
@@ -1447,7 +1473,7 @@ app.post('/api/community-scenes', async (req, res) => {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
 		const review = await reviewCommunityUpload(process.env, sceneData.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
-		if (review) return res.status(review.status).json(review.body);
+		if (review && !review.pass) return res.status(review.status).json(review.body);
 		const id = newSceneId();
 		const name = sanitizeSceneName(sceneData.name);
 		const now = new Date().toISOString();
@@ -1847,7 +1873,7 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
 		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
-		if (review) return res.status(review.status).json(review.body);
+		if (review && !review.pass) return res.status(review.status).json(review.body);
 		const meta = await findCommunityBlob(id);
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });
 		const record = await readCommunitySceneRecord(meta);
