@@ -1,0 +1,143 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createSecurityExhaustedCache, reviewCommunityUpload, SECURITY_REVIEW_POOL } from '../../worker/sceneReview.js';
+
+const safeCode = [{
+	code: "const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x44aa88 }));\nmesh.name = 'crate';\nscene.add(mesh);",
+}];
+const keys = { OPENAI_API_KEY: 'secret-openai-key', CLAUDE_API_KEY: 'secret-anthropic-key', XAI_API_KEY: 'secret-xai-key' };
+const verdict = (safe) => ({ error: false, data: { content: [{ text: JSON.stringify({ safe, findings: [] }) }] } });
+const quota = () => ({
+	error: true,
+	status: 429,
+	data: { error: { code: 'insufficient_quota', message: 'You exceeded your current quota, please check your plan and billing details.' } },
+});
+
+function withLogs(fn) {
+	const logs = [];
+	const orig = console.log;
+	console.log = (...args) => logs.push(args.map(String).join(' '));
+	return Promise.resolve()
+		.then(fn)
+		.then((value) => ({ value, logs }))
+		.finally(() => { console.log = orig; });
+}
+
+test('a quota error on the first provider fails over to the next', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		if (backend === 'openai-sol') return quota();
+		return verdict(true);
+	};
+	const { value, logs } = await withLogs(() => reviewCommunityUpload(keys, safeCode, 'unit-failover', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	}));
+	assert.equal(value.pass, true);
+	assert.equal(value.provider, 'anthropic');
+	assert.equal(value.model, 'claude-sonnet-5-5');
+	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55']);
+	assert.ok(logs.some((line) => line.includes('security-review skip provider=openai') && line.includes('reason=credit')));
+	assert.ok(logs.some((line) => line.includes('security-review ok provider=anthropic model=claude-sonnet-5-5')));
+	assert.ok(logs.every((line) => !line.includes('secret-')));
+});
+
+test('a normal check uses the first provider and does not call the rest', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		return verdict(true);
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-normal', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.pass, true);
+	assert.equal(value.provider, 'openai');
+	assert.equal(value.model, SECURITY_REVIEW_POOL[0].model);
+	assert.deepEqual(calls, ['openai-sol']);
+});
+
+test('every exhausted provider blocks the upload', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		return quota();
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-all-out', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.pass, undefined);
+	assert.equal(value.status, 503);
+	assert.equal(value.body.code, 'verify_failed');
+	assert.match(value.body.error, /every community AI provider is out of tokens/);
+	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55', 'grok']);
+});
+
+test('a provider with no remaining budget is skipped before it is called', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		return verdict(true);
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-budget', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 0 }, anthropic: { remaining: 50, outOfCredits: false }, xai: { remaining: 50 } },
+	});
+	assert.equal(value.pass, true);
+	assert.equal(value.provider, 'anthropic');
+	assert.deepEqual(calls, ['claude-sonnet-55']);
+});
+
+test('a cached exhausted provider is not called again', async () => {
+	const cache = createSecurityExhaustedCache();
+	cache.mark('openai');
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		return verdict(true);
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-cache', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache,
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.provider, 'anthropic');
+	assert.deepEqual(calls, ['claude-sonnet-55']);
+});
+
+test('a non-quota failure still blocks instead of skipping the check', async () => {
+	const calls = [];
+	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
+		calls.push(backend);
+		return { error: true, status: 500, data: { error: { message: 'internal error' } } };
+	};
+	const value = await reviewCommunityUpload(keys, safeCode, 'unit-500', callLLM, {
+		rateLimit: false,
+		recordLedger: false,
+		cache: createSecurityExhaustedCache(),
+		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+	});
+	assert.equal(value.status, 503);
+	assert.equal(value.body.code, 'verify_failed');
+	assert.deepEqual(calls, ['openai-sol']);
+});
+
+test('no configured provider leaves the scanner in charge', async () => {
+	let called = false;
+	const callLLM = async () => { called = true; return verdict(true); };
+	const value = await reviewCommunityUpload({}, safeCode, 'unit-nokey', callLLM, { rateLimit: false, recordLedger: false });
+	assert.equal(value, null);
+	assert.equal(called, false);
+});

@@ -13,7 +13,7 @@ import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
-import { reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
+import { createSecurityExhaustedCache, reviewCommunityUpload, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
 import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refreshCreditProbes, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
@@ -1121,6 +1121,46 @@ async function handleApi(request, env) {
     if (result) return json(result.body, result.status);
   }
 
+  // Dev-only. Forces the first security-review provider to report a quota
+  // error, then lets the next pool provider run the real check. Keys are
+  // not read or returned. Production requests 404.
+  if (path === "/api/dev/security-review" && method === "POST") {
+    if (env?.GS_ENV !== "dev") return json({ error: "Not found" }, 404);
+    const body = await readJsonBody(request);
+    if (body == null) return json({ error: "Invalid JSON" }, 400);
+    const mode = body.mode === "failover" ? "failover" : "normal";
+    const cache = createSecurityExhaustedCache();
+    let forced = false;
+    const wrapped = (reviewEnv, systemPrompt, messages, maxTokens, backend, tools) => {
+      if (mode === "failover" && !forced) {
+        forced = true;
+        return Promise.resolve({
+          error: true,
+          status: 429,
+          data: { error: { code: "insufficient_quota", message: "You exceeded your current quota, please check your plan and billing details." } },
+        });
+      }
+      return callLLM(reviewEnv, systemPrompt, messages, maxTokens, backend, tools);
+    };
+    const review = await reviewCommunityUpload(env, [{
+      code: "const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x44aa88 }));\nmesh.name = 'crate';\nscene.add(mesh);",
+    }], "dev-security-review", wrapped, {
+      rateLimit: false,
+      recordLedger: mode !== "failover",
+      cache,
+      ...(mode === "failover" ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
+    });
+    return json({
+      mode,
+      pass: !!review?.pass,
+      status: review?.status || (review?.pass ? 200 : 503),
+      model: review?.model || review?.body?.model || null,
+      provider: review?.provider || review?.body?.provider || null,
+      code: review?.body?.code || null,
+      error: review?.pass ? null : (review?.body?.error || null),
+    });
+  }
+
   if (path === "/api/community-scenes" && method === "POST") {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -1131,6 +1171,7 @@ async function handleApi(request, env) {
     const review = await reviewCommunityUpload(env, sceneData.codeBlocks, uploadClientIp(request), callLLM);
     if (review && !review.pass) return json(review.body, review.status);
     const securityModel = review?.model || "pre-scan";
+    const securityProvider = review?.provider || null;
     const id = newSceneId();
     const name = sanitizeSceneName(sceneData.name);
     const now = new Date().toISOString();
@@ -1186,6 +1227,7 @@ async function handleApi(request, env) {
       // Returned once; the uploader's browser keeps it to prove ownership.
       ownerKey,
       securityModel,
+      securityProvider,
       ...sceneUrls(request, id),
     });
   }
