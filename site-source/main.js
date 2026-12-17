@@ -3,7 +3,8 @@ import { XRButton } from './threejsAddons/XRButton.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
-import { createVrWindowManager, createVrHtmlPanelBinder, isHtmlTextField, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
+import { createVrWindowManager, createVrHtmlPanelBinder, faceMeshYawOnly, isHtmlTextField, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
+import { XRHandModelFactory } from './vendor_modules/three/examples/jsm/webxr/XRHandModelFactory.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
@@ -1140,7 +1141,7 @@ const xrModeSupport = { vr: null, ar: null }; // null = still asking
 let xrSessionMode = null; // 'immersive-vr' | 'immersive-ar' while presenting
 let _xrSwitching = false; // a VR -> AR session switch is in flight (chooseXrMode)
 const xrEntryButton = XRButton.createButton(renderer, {
-	optionalFeatures: ['hit-test', 'dom-overlay'],
+	optionalFeatures: ['hit-test', 'dom-overlay', 'hand-tracking'],
 	domOverlay: { root: overlayRoot },
 	getMode: () => (effectiveXrMode() === 'ar' ? 'immersive-ar' : 'immersive-vr'),
 	onSupport: (sup) => { xrModeSupport.vr = !!sup.vr; xrModeSupport.ar = !!sup.ar; renderXrModeToggle(); renderDomEnv(); },
@@ -6096,14 +6097,29 @@ const vrHtmlPanels = createVrHtmlPanelBinder(THREE);
 window.gsBindVrHtmlPanel = (mesh, opts) => vrHtmlPanels.bind(mesh, opts);
 window.__gsVrHtmlPanels = vrHtmlPanels;
 
+const xrHandFactory = new XRHandModelFactory();
+const _xrPointerDown = [false, false];
+
 function setupXRControllers() {
 	for (let i = 0; i < 2; i++) {
 		const controller = renderer.xr.getController(i);
 		controller.addEventListener('selectstart', onXRSelectStart);
 		controller.addEventListener('selectstart', gsCamPipeline.kick); // retry a refused camera video play() on a trigger pull
 		controller.addEventListener('selectend', onXRSelectEnd);
+		// Hand pinch (joint distance and the session's select) uses the same
+		// ray path as a controller trigger. A second start for one hand is ignored.
+		controller.addEventListener('pinchstart', onXRSelectStart);
+		controller.addEventListener('pinchend', onXRSelectEnd);
 		controller.addEventListener('connected', (e) => { controller.userData.handedness = e.data && e.data.handedness; });
 		controller.addEventListener('disconnected', () => { controller.userData.handedness = null; });
+
+		const hand = renderer.xr.getHand(i);
+		hand.name = i === 0 ? 'gs-xr-hand-0' : 'gs-xr-hand-1';
+		hand.visible = false;
+		hand.userData.gsNoExport = true;
+		const handModel = xrHandFactory.createHandModel(hand, 'spheres');
+		handModel.traverse((obj) => { obj.userData.gsNoExport = true; });
+		hand.add(handModel);
 
 		// Attach ray line to controller
 		const ray = createControllerRay();
@@ -6113,9 +6129,10 @@ function setupXRControllers() {
 		// Create a reticle for hit feedback
 		reticles.push(createReticle());
 
-		// Controllers ride under viewOffset with the camera; player owns
-		// locomotion yaw/move.
+		// Controllers and hands ride under viewOffset with the camera; player owns
+		// locomotion yaw/move. Hands stay hidden until a session connects them.
 		viewOffset.add(controller);
+		viewOffset.add(hand);
 	}
 }
 
@@ -6145,8 +6162,10 @@ function xrControllerIndex(controller) {
 // Trigger released: finish a canvas-surface press, or a VR window drag (a
 // press that did not move clicks where it started, see vrWindows.js).
 function onXRSelectEnd(event) {
-	if (vrHtmlPanels.tryRelease(event.target)) return;
 	const idx = xrControllerIndex(event.target);
+	if (idx >= 0 && !_xrPointerDown[idx]) return;
+	if (idx >= 0) _xrPointerDown[idx] = false;
+	if (vrHtmlPanels.tryRelease(event.target)) return;
 	if (idx >= 0 && _surfacePressed[idx]) {
 		const surface = _surfacePressed[idx];
 		_surfacePressed[idx] = null;
@@ -6165,6 +6184,8 @@ function onXRSelectEnd(event) {
 function onXRSelectStart(event) {
 	const controller = event.target;
 	const idx = xrControllerIndex(controller);
+	if (idx >= 0 && _xrPointerDown[idx]) return;
+	if (idx >= 0) _xrPointerDown[idx] = true;
 	if (idx >= 0 && _surfaceHover[idx]) {
 		const { surface, uv } = _surfaceHover[idx];
 		_surfacePressed[idx] = surface;
@@ -14220,7 +14241,7 @@ function tickVrDialog(cameraWorldPos) {
 		return;
 	}
 	if (_vrDialogPlaceNext) { _vrDialogPlaceNext = false; placeVrDialog(); }
-	vrDialogWindow.mesh.lookAt(cameraWorldPos);
+	faceMeshYawOnly(vrDialogWindow.mesh, cameraWorldPos);
 	layoutVrDialogKeyboard();
 }
 
@@ -14708,7 +14729,13 @@ function onRenderFrame(time) {
 
 
 	// Billboard effect: panels face the camera while staying upright
-	if (!renderer.xr.isPresenting) vrHtmlPanels.setPresenting(false);
+	if (!renderer.xr.isPresenting) {
+		vrHtmlPanels.setPresenting(false);
+		for (let hi = 0; hi < 2; hi++) {
+			const hand = renderer.xr.getHand?.(hi);
+			if (hand) hand.visible = false;
+		}
+	}
 	if (renderer.xr.isPresenting) {
 		const xrCamera = renderer.xr.getCamera();
 		const cameraWorldPos = _cameraWorldPos;
@@ -14716,10 +14743,16 @@ function onRenderFrame(time) {
 		updatePanelAnchor(dt, xrCamera);
 		if (vrMenuLight.parent) placeVrMenuLight(); // menu height follows its content
 
-		// World windows face the camera while staying upright.
+		// World windows yaw toward the camera and stay upright.
 		vrHtmlPanels.update(xrCamera);
-		vrMainWindow.mesh.lookAt(cameraWorldPos);
-		vrKeyboardWindow.mesh.lookAt(cameraWorldPos);
+		faceMeshYawOnly(vrMainWindow.mesh, cameraWorldPos);
+		faceMeshYawOnly(vrKeyboardWindow.mesh, cameraWorldPos);
+		for (let hi = 0; hi < 2; hi++) {
+			const hand = renderer.xr.getHand(hi);
+			if (!hand) continue;
+			const tip = hand.joints && hand.joints['index-finger-tip'];
+			hand.visible = !!(tip && tip.visible !== false);
+		}
 		tickVrDialog(cameraWorldPos);
 
 		// Ray targets: the VR windows that are showing.

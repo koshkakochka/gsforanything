@@ -7,8 +7,9 @@
  * API (drawElementImage) and falls back to its DOM walker. The controller ray is mapped
  * back onto that element, so point, hover, click, thumbstick
  * scroll and text-field targeting behave the same on every window. A held
- * trigger moves the window (the same grab as a scene panel); a quick press
- * still clicks. Text fields are never DOM-focused in XR (that summons the Quest system keyboard,
+ * trigger or hand pinch on a scrollable section scrolls that section (a
+ * quick press still clicks). The same gesture on the header or another
+ * non-scrolling part moves the window. Text fields are never DOM-focused in XR (that summons the Quest system keyboard,
  * which crashes the session); onTextFieldFocus hands them to the in-scene
  * VR keyboard instead.
  *
@@ -23,6 +24,7 @@
  *    at ~15/s, with a slow idle refresh. Nothing repaints every frame.
  */
 
+import * as THREE from 'three';
 import { supportsNativeHtmlInCanvas, enableNativeHtmlInCanvasHost } from './htmlInCanvas.js';
 import { activateSelectInXr, closeXrSelect, isXrSelectElement } from './xrSelect.js';
 
@@ -31,6 +33,22 @@ export const VR_PX_TO_M = 1.12 / 640;            // 640 CSS px wide -> 1.12 m at
 export const HTML_PAINT_MIN_MS = 66;             // cap repaints at ~15/s while content changes
 export const HTML_PAINT_IDLE_MS = 8000;          // occasional safety refresh for CSS-only changes
 const SCROLL_DRAG_PX = 8;
+
+// Cylindrical billboard: yaw around the parent's up axis so the mesh's -Z
+// faces the camera, with no pitch or roll. Position is left alone, so a
+// dragged window stays where it was placed.
+const _yawCam = new THREE.Vector3();
+export function faceMeshYawOnly(mesh, cameraWorldPos) {
+	if (!mesh || !cameraWorldPos) return;
+	_yawCam.copy(cameraWorldPos);
+	if (mesh.parent) mesh.parent.worldToLocal(_yawCam);
+	const dx = _yawCam.x - mesh.position.x;
+	const dz = _yawCam.z - mesh.position.z;
+	mesh.rotation.x = 0;
+	mesh.rotation.z = 0;
+	if (dx * dx + dz * dz < 1e-8) return;
+	mesh.rotation.y = Math.atan2(dx, -dz);
+}
 const HOVER_MIN_MS = 50;
 // Synthetic pointer event at a window point (ray drags on data-gs-ray-drag widgets).
 const rayPointer = (type, p, pointerId, button, buttons) => new PointerEvent(type, {
@@ -500,19 +518,35 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 
 		// A widget that needs its own drag (the Env tab's origin gizmo, marked
 		// data-gs-ray-drag) gets pointer events while the trigger is held.
-		// Anywhere else, a held trigger moves the window through
-		// createVrHtmlPanelBinder; a quick press clicks. Thumbstick still scrolls.
+		// A pinch or trigger that starts on a scrollable section scrolls that
+		// section instead of moving the window. A small movement still clicks.
+		// Anywhere else, the caller moves the window; a quick press clicks.
 		win.beginDrag = (hand, uv) => {
 			const p = win.pointFromUV(uv);
 			if (!p) return false;
 			const el = win.elementAt(p.x, p.y);
 			if (!el || blocked(el)) return false;
 			const dragTarget = el.closest('[data-gs-ray-drag]');
-			if (!dragTarget || !source.contains(dragTarget)) return false;
-			const pointerId = 20 + hand;
-			win.drag[hand] = { uv: { x: uv.x, y: uv.y }, pointerTarget: dragTarget, pointerId, moved: true };
-			dragTarget.dispatchEvent(rayPointer('pointerdown', p, pointerId, 0, 1));
-			markDirty();
+			if (dragTarget && source.contains(dragTarget)) {
+				const pointerId = 20 + hand;
+				win.drag[hand] = { uv: { x: uv.x, y: uv.y }, pointerTarget: dragTarget, pointerId, moved: true };
+				dragTarget.dispatchEvent(rayPointer('pointerdown', p, pointerId, 0, 1));
+				markDirty();
+				return true;
+			}
+			const scroll = win.scrollableAt(el);
+			if (!scroll) return false;
+			win.drag[hand] = {
+				uv: { x: uv.x, y: uv.y },
+				scroller: scroll.el,
+				canX: scroll.canX,
+				canY: scroll.canY,
+				startX: p.localX,
+				startY: p.localY,
+				originTop: scroll.el.scrollTop,
+				originLeft: scroll.el.scrollLeft,
+				moved: false
+			};
 			return true;
 		};
 
@@ -725,7 +759,7 @@ export function createVrHtmlPanelBinder(THREE) {
 				g.moved += rec.mesh.position.distanceTo(world);
 				rec.mesh.position.copy(world);
 				if (rec.faceUser) {
-					rec.mesh.lookAt(camPos);
+					faceMeshYawOnly(rec.mesh, camPos);
 					rec.mesh.rotateY(Math.PI);
 				}
 			}

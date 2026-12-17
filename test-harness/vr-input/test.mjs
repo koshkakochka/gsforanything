@@ -368,7 +368,7 @@ await p.evaluate(() => __t.trigger('right', 0)); await frame(400);
 const c3 = await codeState();
 const menu1 = await p.evaluate(() => { const v = new THREE.Vector3(); __t.win('menu').mesh.getWorldPosition(v); return v.toArray(); });
 const menuMoved = Math.hypot(menu1[0] - menu0[0], menu1[1] - menu0[1], menu1[2] - menu0[2]);
-check('Held trigger moves the VR menu instead of scrolling the code', menuMoved > 0.05 && Math.abs(c3.top - c2.top) < 5, { moved: +menuMoved.toFixed(3), before: c2.top, after: c3.top });
+check('Held trigger on the code scrolls it and does not move the menu', Math.abs(c3.top - c2.top) > 30 && menuMoved < 0.05, { moved: +menuMoved.toFixed(3), before: c2.top, after: c3.top });
 check('Highlight layer stays with the code', Math.abs(c3.preTop - Math.min(c3.top, c3.preMax)) <= 1, { textarea: c3.top, pre: c3.preTop });
 const kbOpen = await p.evaluate(() => __t.win('keyboard').mesh.visible);
 check('A drag does not open the keyboard', !kbOpen);
