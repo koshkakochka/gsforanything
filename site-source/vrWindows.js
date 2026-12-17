@@ -34,9 +34,9 @@ export const HTML_PAINT_MIN_MS = 66;             // cap repaints at ~15/s while 
 export const HTML_PAINT_IDLE_MS = 8000;          // occasional safety refresh for CSS-only changes
 const SCROLL_DRAG_PX = 8;
 
-// Cylindrical billboard: yaw around the parent's up axis so the mesh's -Z
-// faces the camera, with no pitch or roll. Position is left alone, so a
-// dragged window stays where it was placed.
+// Cylindrical billboard: yaw around the parent's up axis so the plane's +Z
+// front faces the camera, with no pitch or roll. Position is left alone, so
+// a dragged window stays where it was placed.
 const _yawCam = new THREE.Vector3();
 export function faceMeshYawOnly(mesh, cameraWorldPos) {
 	if (!mesh || !cameraWorldPos) return;
@@ -47,7 +47,7 @@ export function faceMeshYawOnly(mesh, cameraWorldPos) {
 	mesh.rotation.x = 0;
 	mesh.rotation.z = 0;
 	if (dx * dx + dz * dz < 1e-8) return;
-	mesh.rotation.y = Math.atan2(dx, -dz);
+	mesh.rotation.y = Math.atan2(dx, dz);
 }
 const HOVER_MIN_MS = 50;
 // Synthetic pointer event at a window point (ray drags on data-gs-ray-drag widgets).

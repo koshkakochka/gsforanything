@@ -56,7 +56,7 @@ const yawFace = await p.evaluate(() => {
 	if (mesh.parent) mesh.parent.worldToLocal(local);
 	const dx = local.x - mesh.position.x;
 	const dz = local.z - mesh.position.z;
-	const want = Math.atan2(dx, -dz);
+	const want = Math.atan2(dx, dz);
 	const err = Math.atan2(Math.sin(mesh.rotation.y - want), Math.cos(mesh.rotation.y - want));
 	const hands = [0, 1].map((i) => renderer.xr.getHand(i)).filter(Boolean);
 	return { pitch: mesh.rotation.x, roll: mesh.rotation.z, yawErr: err, hands: hands.length, handHidden: hands.every((h) => h.visible === false || !!(h.joints && h.joints['index-finger-tip'])) };
