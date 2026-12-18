@@ -584,6 +584,37 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 			else win.tick(true);
 		};
 
+		// Drop a ray drag without clicking and without moving the window.
+		win.cancelDrag = (hand) => {
+			const d = win.drag[hand];
+			if (!d) return;
+			win.drag[hand] = null;
+			if (d.pointerTarget) {
+				const p = win.pointFromUV(d.uv);
+				d.pointerTarget.dispatchEvent(rayPointer('pointercancel', p || { x: 0, y: 0 }, d.pointerId, 0, 0));
+			}
+		};
+
+		// The large visible list in this window (chat log, active tab list).
+		win.primaryScroller = () => {
+			let best = null;
+			let bestArea = 0;
+			const nodes = source.querySelectorAll('*');
+			for (const node of nodes) {
+				if (!(node instanceof HTMLElement) || node.closest('[hidden]')) continue;
+				const style = getComputedStyle(node);
+				if (style.display === 'none' || style.visibility === 'hidden') continue;
+				const oy = style.overflowY;
+				if (oy !== 'auto' && oy !== 'scroll' && oy !== 'overlay') continue;
+				if (node.scrollHeight <= node.clientHeight + 1) continue;
+				const r = node.getBoundingClientRect();
+				if (r.width < 8 || r.height < 8) continue;
+				const area = r.width * r.height;
+				if (area > bestArea) { best = node; bestArea = area; }
+			}
+			return best;
+		};
+
 		// Something under the ray that scrolls vertically (thumbstick target).
 		win.verticalScrollerAt = (uv) => {
 			const el = win.elementAtUV(uv);
@@ -722,6 +753,19 @@ export function createVrHtmlPanelBinder(THREE) {
 				startPosition: mesh.position.clone(),
 				startQuaternion: mesh.quaternion.clone()
 			};
+			return true;
+		},
+		// Let go of a grab without the release click, and put a window that
+		// barely moved back where it was.
+		cancelGrab(controller) {
+			const rec = panels.find((p) => p.grab && p.grab.controller === controller);
+			if (!rec) return false;
+			const g = rec.grab;
+			rec.grab = null;
+			if (g.moved < VR_PANEL_CLICK_MOVE) {
+				rec.mesh.position.copy(g.startPosition);
+				rec.mesh.quaternion.copy(g.startQuaternion);
+			}
 			return true;
 		},
 		tryRelease(controller) {
