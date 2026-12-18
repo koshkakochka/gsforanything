@@ -699,21 +699,17 @@ export function createVrHtmlPanelBinder(THREE) {
 		return true;
 	}
 
-	function hitAlong(from, direction) {
+	function hit(controller) {
 		const live = panels.filter((p) => p.mesh && shown(p.mesh) && (!p.canGrab || p.canGrab()));
 		if (!live.length) return null;
-		raycaster.set(from, direction);
+		origin.setFromMatrixPosition(controller.matrixWorld);
+		dir.set(0, 0, -1).transformDirection(controller.matrixWorld);
+		raycaster.set(origin, dir);
 		const hits = raycaster.intersectObjects(live.map((p) => p.mesh), false);
 		const h = hits.find((item) => item.uv);
 		if (!h) return null;
 		const panel = live.find((p) => p.mesh === h.object);
 		return panel ? { panel, uv: h.uv, distance: h.distance } : null;
-	}
-
-	function hit(controller) {
-		origin.setFromMatrixPosition(controller.matrixWorld);
-		dir.set(0, 0, -1).transformDirection(controller.matrixWorld);
-		return hitAlong(origin, dir);
 	}
 
 	return {
@@ -745,8 +741,8 @@ export function createVrHtmlPanelBinder(THREE) {
 			}
 		},
 		// True when this trigger press grabbed a panel (closer than `blockedBy`).
-		tryGrab(controller, index, blockedBy = Infinity, aim) {
-			const found = aim ? hitAlong(aim.origin, aim.direction) : hit(controller);
+		tryGrab(controller, index, blockedBy = Infinity) {
+			const found = hit(controller);
 			if (!found || found.distance >= blockedBy || found.panel.grab) return false;
 			const mesh = found.panel.mesh;
 			mesh.getWorldPosition(world);

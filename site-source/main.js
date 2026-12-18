@@ -5,7 +5,6 @@ import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
 import { createVrWindowManager, createVrHtmlPanelBinder, faceMeshYawOnly, isHtmlTextField, scrollBoxTo, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
 import { measureDorsalStroke, createDorsalStroke } from './vrDorsalStroke.js';
-import { createIndexAim, createThumbMiddleTap } from './vrIndexPointer.js';
 import { XRHandModelFactory } from './vendor_modules/three/examples/jsm/webxr/XRHandModelFactory.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
@@ -6187,10 +6186,9 @@ function onXRSelectStart(event) {
 	const controller = event.target;
 	const idx = xrControllerIndex(controller);
 	if (idx >= 0 && _xrPointerDown[idx]) return;
-	// A left index on the back of the right hand is the scroll gesture.
-	// Swallow a right-hand pinch so it cannot click or grab.
+	// A left-index stroke along the back of the right hand is scrolling.
+	// Swallow the pinch so it cannot grab the pane or click on release.
 	if (_dorsalStroke.scrolling) return;
-	if (_dorsalStroke.active && controller.userData.handedness === 'right') return;
 	if (idx >= 0) _xrPointerDown[idx] = true;
 	if (idx >= 0 && _surfaceHover[idx]) {
 		const { surface, uv } = _surfaceHover[idx];
@@ -6198,15 +6196,16 @@ function onXRSelectStart(event) {
 		dispatchSurfacePointer(surface, uv, 'down', { pointerId: 10 + idx, pressed: true });
 		return;
 	}
-	const finger = writePointerRay(controller, idx, _rayOrigin, _rayDir);
 	if (vrWindows) {
-		raycaster.set(_rayOrigin, _rayDir);
+		tempMatrix.identity().extractRotation(controller.matrixWorld);
+		raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+		raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
 		const hits = raycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false);
 		const hit = hits.find((h) => h.uv);
 		const win = hit && vrWindows.byMesh(hit.object);
 		if (win && idx >= 0 && win.beginDrag(idx, hit.uv)) return;
 	}
-	vrHtmlPanels.tryGrab(controller, idx, Infinity, finger ? { origin: _rayOrigin, direction: _rayDir } : null);
+	vrHtmlPanels.tryGrab(controller, idx);
 }
 const _selectTargets = [];
 
@@ -14571,7 +14570,10 @@ function vrWindowUnderRay(hand) {
 	if (!vrWindows) return null;
 	const found = xrControllerForHand(hand);
 	if (!found) return null;
-	writePointerRay(found.controller, found.index, _rayOrigin, _rayDir);
+	const c = found.controller;
+	_rayTempMatrix.identity().extractRotation(c.matrixWorld);
+	_rayOrigin.setFromMatrixPosition(c.matrixWorld);
+	_rayDir.set(0, 0, -1).applyMatrix4(_rayTempMatrix);
 	_hitRaycaster.set(_rayOrigin, _rayDir);
 	const hit = _hitRaycaster.intersectObjects(visibleVrWindowMeshes(_selectTargets), false).find((h) => h.uv);
 	const win = hit && vrWindows.byMesh(hit.object);
@@ -14658,138 +14660,6 @@ function updateDorsalStroke() {
 		}
 	}
 	return px;
-}
-
-// Right index finger aims the VR cursor. Thumb tip against middle fingertip
-// clicks that spot. The aim is latched for the whole tap so the pinch does
-// not shove the cursor off the button. Left-hand strokes and controllers
-// keep their own rays.
-const _indexAim = createIndexAim();
-const _thumbMiddle = createThumbMiddleTap();
-const _latchOrigin = new THREE.Vector3();
-const _latchDir = new THREE.Vector3();
-const _aimRawOrigin = new THREE.Vector3();
-const _aimRawDir = new THREE.Vector3();
-const _aimStableOrigin = new THREE.Vector3();
-const _aimStableDir = new THREE.Vector3();
-const _rayLocalA = new THREE.Vector3();
-const _rayLocalB = new THREE.Vector3();
-let _fingerLatched = false;
-let _fingerClickDown = false;
-let _rightAimIndex = -1;
-
-function writePointerRay(controller, idx, origin, dir) {
-	if (controller && controller.userData.handedness === 'right' && idx === _rightAimIndex && (_fingerLatched || _indexAim.active)) {
-		origin.copy(_fingerLatched ? _latchOrigin : _indexAim.origin);
-		dir.copy(_fingerLatched ? _latchDir : _indexAim.dir);
-		return true;
-	}
-	if (!controller) return false;
-	_rayTempMatrix.identity().extractRotation(controller.matrixWorld);
-	origin.setFromMatrixPosition(controller.matrixWorld);
-	dir.set(0, 0, -1).applyMatrix4(_rayTempMatrix);
-	return false;
-}
-
-function poseFingerRay(i, controller, usingFinger) {
-	const ray = controllerRays[i];
-	if (!ray) return;
-	const pos = ray.geometry.attributes.position;
-	if (!usingFinger || !renderer.xr.isPresenting) {
-		if (!ray.userData.fingerPosed) return;
-		pos.setXYZ(0, 0, 0, 0);
-		pos.setXYZ(1, 0, 0, -5);
-		pos.needsUpdate = true;
-		ray.geometry.computeBoundingSphere();
-		ray.userData.fingerPosed = false;
-		return;
-	}
-	const origin = _fingerLatched ? _latchOrigin : _indexAim.origin;
-	const direction = _fingerLatched ? _latchDir : _indexAim.dir;
-	_rayLocalA.copy(origin);
-	controller.worldToLocal(_rayLocalA);
-	_rayLocalB.copy(origin).addScaledVector(direction, 5);
-	controller.worldToLocal(_rayLocalB);
-	pos.setXYZ(0, _rayLocalA.x, _rayLocalA.y, _rayLocalA.z);
-	pos.setXYZ(1, _rayLocalB.x, _rayLocalB.y, _rayLocalB.z);
-	pos.needsUpdate = true;
-	ray.geometry.computeBoundingSphere();
-	ray.userData.fingerPosed = true;
-	ray.visible = rayVisible;
-}
-
-function clearFingerClick(idx, cancel) {
-	_thumbMiddle.reset();
-	_fingerLatched = false;
-	if (!_fingerClickDown) return;
-	_fingerClickDown = false;
-	if (cancel && idx >= 0) releaseVrPointer(idx);
-	else if (idx >= 0) onXRSelectEnd({ target: renderer.xr.getController(idx) });
-}
-
-function updateRightIndexPointer() {
-	if (!renderer.xr.isPresenting) {
-		if (_rightAimIndex >= 0) poseFingerRay(_rightAimIndex, renderer.xr.getController(_rightAimIndex), false);
-		_indexAim.reset();
-		clearFingerClick(_rightAimIndex, true);
-		_rightAimIndex = -1;
-		return;
-	}
-	let idx = -1;
-	let hand = null;
-	for (let i = 0; i < 2; i++) {
-		const controller = renderer.xr.getController(i);
-		if (controller && controller.userData.handedness === 'right') { idx = i; hand = renderer.xr.getHand(i); break; }
-	}
-	const joints = hand && hand.joints;
-	const tip = joints && joints['index-finger-tip'];
-	const knuckle = joints && (joints['index-finger-phalanx-intermediate'] || joints['index-finger-phalanx-proximal']);
-	if (idx < 0 || !tip || tip.visible === false || !knuckle || knuckle.visible === false) {
-		if (_rightAimIndex >= 0) poseFingerRay(_rightAimIndex, renderer.xr.getController(_rightAimIndex), false);
-		_indexAim.reset();
-		clearFingerClick(_rightAimIndex, true);
-		_rightAimIndex = -1;
-		return;
-	}
-	_rightAimIndex = idx;
-	hand.updateWorldMatrix(true, true);
-	_aimRawOrigin.setFromMatrixPosition(tip.matrixWorld);
-	_aimRawDir.setFromMatrixPosition(knuckle.matrixWorld);
-	_aimRawDir.subVectors(_aimRawOrigin, _aimRawDir);
-	const hadAim = _indexAim.active;
-	if (hadAim) {
-		_aimStableOrigin.copy(_indexAim.origin);
-		_aimStableDir.copy(_indexAim.dir);
-	}
-	if (_aimRawDir.lengthSq() > 1e-6) {
-		_aimRawDir.normalize();
-		_indexAim.update(_aimRawOrigin, _aimRawDir);
-	}
-	// A left index on the back of this hand is scrolling. Do not click.
-	if (_dorsalStroke.active) {
-		clearFingerClick(idx, true);
-		return;
-	}
-	const thumb = joints['thumb-tip'];
-	const middle = joints['middle-finger-tip'];
-	if (!hadAim || !thumb || thumb.visible === false || !middle || middle.visible === false) {
-		if (_thumbMiddle.held) clearFingerClick(idx, false);
-		return;
-	}
-	_aimRawOrigin.setFromMatrixPosition(thumb.matrixWorld);
-	const dist = _aimRawOrigin.distanceTo(_aimRawDir.setFromMatrixPosition(middle.matrixWorld));
-	const edge = _thumbMiddle.update(dist, thumb.jointRadius, middle.jointRadius);
-	if (edge === 'down') {
-		_fingerLatched = true;
-		_latchOrigin.copy(_aimStableOrigin);
-		_latchDir.copy(_aimStableDir);
-		_fingerClickDown = true;
-		onXRSelectStart({ target: renderer.xr.getController(idx) });
-	} else if (edge === 'up') {
-		_fingerLatched = false;
-		_fingerClickDown = false;
-		onXRSelectEnd({ target: renderer.xr.getController(idx) });
-	}
 }
 
 function stickScrollVrWindow(hand, dy) {
@@ -14941,7 +14811,6 @@ function onRenderFrame(time) {
 	// Billboard effect: panels face the camera while staying upright
 	if (!renderer.xr.isPresenting) {
 		_dorsalStroke.reset();
-		updateRightIndexPointer();
 		vrHtmlPanels.setPresenting(false);
 		for (let hi = 0; hi < 2; hi++) {
 			const hand = renderer.xr.getHand?.(hi);
@@ -14951,7 +14820,6 @@ function onRenderFrame(time) {
 	let dorsalPx = 0;
 	if (renderer.xr.isPresenting) {
 		dorsalPx = updateDorsalStroke();
-		updateRightIndexPointer();
 		const xrCamera = renderer.xr.getCamera();
 		const cameraWorldPos = _cameraWorldPos;
 		xrCamera.getWorldPosition(cameraWorldPos);
@@ -14978,8 +14846,9 @@ function onRenderFrame(time) {
 			const reticle = reticles[i];
 			if (!controller || !reticle) continue;
 
-			const fingerAim = writePointerRay(controller, i, _rayOrigin, _rayDir);
-			poseFingerRay(i, controller, fingerAim);
+			_rayTempMatrix.identity().extractRotation(controller.matrixWorld);
+			_rayOrigin.setFromMatrixPosition(controller.matrixWorld);
+			_rayDir.set(0, 0, -1).applyMatrix4(_rayTempMatrix);
 
 			_hitRaycaster.set(_rayOrigin, _rayDir);
 			const intersects = _hitTargets.length ? _hitRaycaster.intersectObjects(_hitTargets, false) : _noHits;
