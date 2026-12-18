@@ -137,6 +137,9 @@ export function createDorsalStroke() {
 	let last = 0;
 	const api = {
 		get scrolling() { return phase === 'scroll'; },
+		// True while the left index is on the back of the right hand, including
+		// the moment before the stroke has moved far enough to scroll.
+		get active() { return phase !== 'idle'; },
 		reset() { phase = 'idle'; },
 		update(sample) {
 			const held = phase !== 'idle';
