@@ -16,7 +16,8 @@ import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-s
 import { createSecurityExhaustedCache, reviewCommunityUpload, SECURITY_REVIEW_POOL, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
 import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refreshCreditProbes, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
-import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
+import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
+import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
@@ -86,6 +87,8 @@ const BACKENDS = {
   // (retired grok-*-fast slugs redirect there). grok-4.7 Fast is not on the public API.
   grok: { provider: "xai", model: "grok-4.7", label: "Grok 4.7" },
   "grok-43": { provider: "xai", model: "grok-4.3", label: "Grok 4.3" },
+  // Current Gemini Flash. gemini-2.5-flash is deprecated and routes elsewhere.
+  "gemini-flash": { provider: "gemini", model: GEMINI_FLASH_MODEL, label: "Gemini Flash" },
   // Always available. On a hosted page with no cloud keys, this is the
   // first usable entry.
   agent: { provider: "agent", label: "External agent (Claude Code, Grok, …)" },
@@ -106,6 +109,7 @@ function budgetProvider(backend, env) {
   const entry = BACKENDS[chosen] || BACKENDS.claude;
   if (entry.provider === "claude") return "anthropic";
   if (entry.provider === "openai" || entry.provider === "xai") return entry.provider;
+  if (entry.provider === "gemini") return "google";
   return null;
 }
 
@@ -163,6 +167,17 @@ async function probeProviderCredit(env, provider) {
         messages: [{ role: "user", content: "hi" }],
       }),
     });
+  } else if (provider === "google") {
+    if (!env.GEMINI_API_KEY) return { skip: true };
+    res = await fetch(geminiUrl(GEMINI_FLASH_MODEL, false), {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: "hi" }] }],
+        generationConfig: { maxOutputTokens: 16, thinkingConfig: { thinkingLevel: "minimal" } },
+      }),
+    });
   } else if (provider === "anthropic") {
     if (!env.CLAUDE_API_KEY) return { skip: true };
     res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -202,6 +217,7 @@ function providerHasKey(provider, env) {
   if (provider === "agent" || provider === "ollama") return true;
   if (provider === "openai") return !!env.OPENAI_API_KEY;
   if (provider === "xai") return !!env.XAI_API_KEY;
+  if (provider === "gemini") return !!env.GEMINI_API_KEY;
   return !!env.CLAUDE_API_KEY;
 }
 
@@ -333,6 +349,25 @@ async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, mo
   return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
 }
 
+async function callGeminiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
+  const res = await fetch(geminiUrl(model, false), {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify(geminiRequestBody(systemPrompt, messages, maxTokens, tools)),
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Invalid JSON response from Gemini: ${text.slice(0, 200)}`);
+  }
+  if (res.status >= 400) {
+    return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } } };
+  }
+  return { error: false, data: normalizeGeminiResponse(parsed) };
+}
+
 function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   // GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
   if (Array.isArray(tools) && tools.length) return callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools);
@@ -370,6 +405,12 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } });
     }
     return callXaiAPI(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs);
+  }
+  if (entry.provider === "gemini") {
+    if (!env.GEMINI_API_KEY) {
+      return Promise.resolve({ error: true, status: 400, data: { error: { message: "GEMINI_API_KEY is not configured on the server." } } });
+    }
+    return callGeminiAPI(env.GEMINI_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs);
   }
   if (!env.CLAUDE_API_KEY) {
     return Promise.resolve({ error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } });
@@ -445,7 +486,7 @@ async function classifyStreamResponse(res, kind) {
   const ct = (res.headers.get("content-type") || "").toLowerCase();
   if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
     const parsed = await res.json();
-    const normalized = kind === "anthropic" ? normalizedAnthropic(parsed) : kind === "responses" ? normalizedResponses(parsed) : normalizedOpenAI(parsed);
+    const normalized = kind === "anthropic" ? normalizedAnthropic(parsed) : kind === "responses" ? normalizedResponses(parsed) : kind === "gemini" ? normalizeGeminiResponse(parsed) : normalizedOpenAI(parsed);
     return { legacy: eventsFromLegacyChat(normalized) };
   }
   return { kind, response: res };
@@ -501,6 +542,16 @@ async function fetchOpenAIResponsesStream(apiKey, systemPrompt, messages, maxTok
   return classifyStreamResponse(res, "responses");
 }
 
+async function fetchGeminiStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
+  const res = await fetch(geminiUrl(model, true), {
+    method: "POST",
+    signal,
+    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify(geminiRequestBody(systemPrompt, messages, maxTokens, tools)),
+  });
+  return classifyStreamResponse(res, "gemini");
+}
+
 async function fetchAnthropicStream(apiKey, systemPrompt, messages, maxTokens, model, tools, signal) {
   const claudeTools = toolsForProvider(tools, "claude");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -543,6 +594,10 @@ async function openChatStream(env, systemPrompt, messages, maxTokens, backend, t
     if (!env.XAI_API_KEY) return { error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } };
     return fetchOpenAIStream(env.XAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, "api.x.ai", toolDefs, signal);
   }
+  if (entry.provider === "gemini") {
+    if (!env.GEMINI_API_KEY) return { error: true, status: 400, data: { error: { message: "GEMINI_API_KEY is not configured on the server." } } };
+    return fetchGeminiStream(env.GEMINI_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
+  }
   if (!env.CLAUDE_API_KEY) return { error: true, status: 400, data: { error: { message: "CLAUDE_API_KEY is not configured on the server." } } };
   return fetchAnthropicStream(env.CLAUDE_API_KEY, systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
 }
@@ -564,6 +619,8 @@ function sseResponse(source, abort, request, env, provider) {
               ? normalizeResponsesStream(source.response.body, abort.signal)
             : source.kind === "workers"
               ? normalizeWorkersAiStream(source.response.body, abort.signal)
+            : source.kind === "gemini"
+              ? normalizeGeminiStream(source.response.body, abort.signal)
               : normalizeOpenAIStream(source.response.body, abort.signal);
         for await (const event of events) {
           if (event?.type === "done" && event.usage) usage = event.usage;

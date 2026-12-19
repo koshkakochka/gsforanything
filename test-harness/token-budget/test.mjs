@@ -45,7 +45,8 @@ const dev = budgetSnapshot({ ledger: {}, env: {}, dev: true });
 assert.equal(dev.providers.anthropic.budget, DEV_TOKEN_BUDGETS.anthropic);
 assert.equal(dev.providers.anthropic.remaining, 5_000_000);
 assert.equal(dev.providers.anthropic.source, 'default');
-assert.equal(dev.total, 5_000_000 + 1_000_000 + 1_000_000);
+assert.equal(dev.providers.google.budget, DEV_TOKEN_BUDGETS.google);
+assert.equal(dev.total, 5_000_000 + 1_000_000 + 1_000_000 + 1_000_000);
 
 const prod = budgetSnapshot({ ledger: {}, env: {}, dev: false });
 assert.equal(prod.providers.openai.budget, null);

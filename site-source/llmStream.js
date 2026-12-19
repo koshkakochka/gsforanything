@@ -7,9 +7,8 @@
 //       | {type:'done', usage} | {type:'error', message}
 //
 // Providers that stream here: OpenAI (including GPT 6.1 Sol), xAI (OpenAI-compatible),
-// Anthropic, Ollama NDJSON, and Cloudflare Workers AI. Gemini is not in the
-// model dropdown. The non-streaming JSON reply stays a fallback: iterateNormalizedSse
-// turns it into one delta plus done.
+// Anthropic, Gemini, Ollama NDJSON, and Cloudflare Workers AI. The non-streaming
+// JSON reply stays a fallback: iterateNormalizedSse turns it into one delta plus done.
 
 export function encodeSseEvent(event) {
 	return `data: ${JSON.stringify(event)}\n\n`;
@@ -165,6 +164,67 @@ export function createAnthropicReducer() {
 			if (finished) return [];
 			finished = true;
 			return [{ type: 'done', usage, ...(stopReason ? { stopReason } : {}) }];
+		},
+	};
+}
+
+// Gemini streamGenerateContent sends one GenerateContentResponse per SSE
+// event. Text parts are incremental. Thought parts are not shown.
+export function createGeminiReducer() {
+	let usage = null;
+	let finished = false;
+	const seenCalls = new Set();
+	return {
+		push(dataStr) {
+			const events = [];
+			let json;
+			try { json = JSON.parse(dataStr); } catch { return events; }
+			if (Array.isArray(json)) json = json[0] || {};
+			if (json.error) {
+				const message = json.error.message || json.error || 'The model returned an error.';
+				events.push({ type: 'error', message: String(message).slice(0, 300) });
+				return events;
+			}
+			const usageMeta = json.usageMetadata;
+			if (usageMeta && typeof usageMeta === 'object') {
+				usage = {
+					inputTokens: usageMeta.promptTokenCount ?? null,
+					outputTokens: (usageMeta.candidatesTokenCount ?? 0) + (usageMeta.thoughtsTokenCount ?? 0),
+				};
+			}
+			const parts = json.candidates?.[0]?.content?.parts;
+			if (Array.isArray(parts)) {
+				for (const part of parts) {
+					if (part?.thought) continue;
+					if (typeof part?.text === 'string' && part.text) events.push({ type: 'delta', text: part.text });
+					const call = part?.functionCall;
+					if (call?.name) {
+						const id = String(call.id || call.name);
+						if (!seenCalls.has(id)) {
+							seenCalls.add(id);
+							const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
+							events.push({
+								type: 'tool_call',
+								id,
+								name: String(call.name),
+								arguments: args,
+								...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+							});
+						}
+					}
+				}
+			}
+			const reason = json.candidates?.[0]?.finishReason;
+			if (reason && reason !== 'FINISH_REASON_UNSPECIFIED') {
+				finished = true;
+				events.push({ type: 'done', usage });
+			}
+			return events;
+		},
+		finish() {
+			if (finished) return [];
+			finished = true;
+			return [{ type: 'done', usage }];
 		},
 	};
 }
@@ -368,6 +428,17 @@ export async function* normalizeResponsesStream(readable, signal) {
 		if (!line.startsWith('data:')) continue;
 		const data = line.slice(5).trimStart();
 		if (!data || data === '[DONE]') continue;
+		for (const event of reducer.push(data)) yield event;
+	}
+	for (const event of reducer.finish()) yield event;
+}
+
+export async function* normalizeGeminiStream(readable, signal) {
+	const reducer = createGeminiReducer();
+	for await (const line of linesFrom(readable, signal)) {
+		if (!line.startsWith('data:')) continue;
+		const data = line.slice(5).trimStart();
+		if (!data) continue;
 		for (const event of reducer.push(data)) yield event;
 	}
 	for (const event of reducer.finish()) yield event;

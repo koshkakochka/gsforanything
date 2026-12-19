@@ -7,8 +7,9 @@
  * API (drawElementImage) and falls back to its DOM walker. The controller ray is mapped
  * back onto that element, so point, hover, click, thumbstick
  * scroll and text-field targeting behave the same on every window. A held
- * trigger moves the window (the same grab as a scene panel); a quick press
- * still clicks. Text fields are never DOM-focused in XR (that summons the Quest system keyboard,
+ * trigger or hand pinch on a scrollable section scrolls that section (a
+ * quick press still clicks). The same gesture on the header or another
+ * non-scrolling part moves the window. Text fields are never DOM-focused in XR (that summons the Quest system keyboard,
  * which crashes the session); onTextFieldFocus hands them to the in-scene
  * VR keyboard instead.
  *
@@ -23,6 +24,7 @@
  *    at ~15/s, with a slow idle refresh. Nothing repaints every frame.
  */
 
+import * as THREE from 'three';
 import { supportsNativeHtmlInCanvas, enableNativeHtmlInCanvasHost } from './htmlInCanvas.js';
 import { activateSelectInXr, closeXrSelect, isXrSelectElement } from './xrSelect.js';
 
@@ -31,6 +33,22 @@ export const VR_PX_TO_M = 1.12 / 640;            // 640 CSS px wide -> 1.12 m at
 export const HTML_PAINT_MIN_MS = 66;             // cap repaints at ~15/s while content changes
 export const HTML_PAINT_IDLE_MS = 8000;          // occasional safety refresh for CSS-only changes
 const SCROLL_DRAG_PX = 8;
+
+// Cylindrical billboard: yaw around the parent's up axis so the plane's +Z
+// front faces the camera, with no pitch or roll. Position is left alone, so
+// a dragged window stays where it was placed.
+const _yawCam = new THREE.Vector3();
+export function faceMeshYawOnly(mesh, cameraWorldPos) {
+	if (!mesh || !cameraWorldPos) return;
+	_yawCam.copy(cameraWorldPos);
+	if (mesh.parent) mesh.parent.worldToLocal(_yawCam);
+	const dx = _yawCam.x - mesh.position.x;
+	const dz = _yawCam.z - mesh.position.z;
+	mesh.rotation.x = 0;
+	mesh.rotation.z = 0;
+	if (dx * dx + dz * dz < 1e-8) return;
+	mesh.rotation.y = Math.atan2(dx, dz);
+}
 const HOVER_MIN_MS = 50;
 // Synthetic pointer event at a window point (ray drags on data-gs-ray-drag widgets).
 const rayPointer = (type, p, pointerId, button, buttons) => new PointerEvent(type, {
@@ -500,19 +518,35 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 
 		// A widget that needs its own drag (the Env tab's origin gizmo, marked
 		// data-gs-ray-drag) gets pointer events while the trigger is held.
-		// Anywhere else, a held trigger moves the window through
-		// createVrHtmlPanelBinder; a quick press clicks. Thumbstick still scrolls.
+		// A pinch or trigger that starts on a scrollable section scrolls that
+		// section instead of moving the window. A small movement still clicks.
+		// Anywhere else, the caller moves the window; a quick press clicks.
 		win.beginDrag = (hand, uv) => {
 			const p = win.pointFromUV(uv);
 			if (!p) return false;
 			const el = win.elementAt(p.x, p.y);
 			if (!el || blocked(el)) return false;
 			const dragTarget = el.closest('[data-gs-ray-drag]');
-			if (!dragTarget || !source.contains(dragTarget)) return false;
-			const pointerId = 20 + hand;
-			win.drag[hand] = { uv: { x: uv.x, y: uv.y }, pointerTarget: dragTarget, pointerId, moved: true };
-			dragTarget.dispatchEvent(rayPointer('pointerdown', p, pointerId, 0, 1));
-			markDirty();
+			if (dragTarget && source.contains(dragTarget)) {
+				const pointerId = 20 + hand;
+				win.drag[hand] = { uv: { x: uv.x, y: uv.y }, pointerTarget: dragTarget, pointerId, moved: true };
+				dragTarget.dispatchEvent(rayPointer('pointerdown', p, pointerId, 0, 1));
+				markDirty();
+				return true;
+			}
+			const scroll = win.scrollableAt(el);
+			if (!scroll) return false;
+			win.drag[hand] = {
+				uv: { x: uv.x, y: uv.y },
+				scroller: scroll.el,
+				canX: scroll.canX,
+				canY: scroll.canY,
+				startX: p.localX,
+				startY: p.localY,
+				originTop: scroll.el.scrollTop,
+				originLeft: scroll.el.scrollLeft,
+				moved: false
+			};
 			return true;
 		};
 
@@ -548,6 +582,37 @@ export function createVrWindowManager({ THREE, paint, onTextFieldFocus, onActiva
 			}
 			if (!d.moved) win.click(d.uv);
 			else win.tick(true);
+		};
+
+		// Drop a ray drag without clicking and without moving the window.
+		win.cancelDrag = (hand) => {
+			const d = win.drag[hand];
+			if (!d) return;
+			win.drag[hand] = null;
+			if (d.pointerTarget) {
+				const p = win.pointFromUV(d.uv);
+				d.pointerTarget.dispatchEvent(rayPointer('pointercancel', p || { x: 0, y: 0 }, d.pointerId, 0, 0));
+			}
+		};
+
+		// The large visible list in this window (chat log, active tab list).
+		win.primaryScroller = () => {
+			let best = null;
+			let bestArea = 0;
+			const nodes = source.querySelectorAll('*');
+			for (const node of nodes) {
+				if (!(node instanceof HTMLElement) || node.closest('[hidden]')) continue;
+				const style = getComputedStyle(node);
+				if (style.display === 'none' || style.visibility === 'hidden') continue;
+				const oy = style.overflowY;
+				if (oy !== 'auto' && oy !== 'scroll' && oy !== 'overlay') continue;
+				if (node.scrollHeight <= node.clientHeight + 1) continue;
+				const r = node.getBoundingClientRect();
+				if (r.width < 8 || r.height < 8) continue;
+				const area = r.width * r.height;
+				if (area > bestArea) { best = node; bestArea = area; }
+			}
+			return best;
 		};
 
 		// Something under the ray that scrolls vertically (thumbstick target).
@@ -690,6 +755,19 @@ export function createVrHtmlPanelBinder(THREE) {
 			};
 			return true;
 		},
+		// Let go of a grab without the release click, and put a window that
+		// barely moved back where it was.
+		cancelGrab(controller) {
+			const rec = panels.find((p) => p.grab && p.grab.controller === controller);
+			if (!rec) return false;
+			const g = rec.grab;
+			rec.grab = null;
+			if (g.moved < VR_PANEL_CLICK_MOVE) {
+				rec.mesh.position.copy(g.startPosition);
+				rec.mesh.quaternion.copy(g.startQuaternion);
+			}
+			return true;
+		},
 		tryRelease(controller) {
 			const rec = panels.find((p) => p.grab && p.grab.controller === controller);
 			if (!rec) return false;
@@ -725,7 +803,7 @@ export function createVrHtmlPanelBinder(THREE) {
 				g.moved += rec.mesh.position.distanceTo(world);
 				rec.mesh.position.copy(world);
 				if (rec.faceUser) {
-					rec.mesh.lookAt(camPos);
+					faceMeshYawOnly(rec.mesh, camPos);
 					rec.mesh.rotateY(Math.PI);
 				}
 			}

@@ -3,7 +3,9 @@ import { XRButton } from './threejsAddons/XRButton.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
-import { createVrWindowManager, createVrHtmlPanelBinder, isHtmlTextField, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
+import { createVrWindowManager, createVrHtmlPanelBinder, faceMeshYawOnly, isHtmlTextField, scrollBoxTo, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
+import { measureDorsalStroke, createDorsalStroke } from './vrDorsalStroke.js';
+import { XRHandModelFactory } from './vendor_modules/three/examples/jsm/webxr/XRHandModelFactory.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
 import {
 	GS_VERSION,
@@ -681,6 +683,7 @@ function backendProvider(id) {
 	if (id === 'agent') return 'agent';
 	if (/^openai/.test(id || '')) return 'openai';
 	if (/^grok/.test(id || '')) return 'xai';
+	if (/^gemini/.test(id || '')) return 'gemini';
 	return 'claude';
 }
 
@@ -705,6 +708,7 @@ function getActiveModelDisplayName() {
 		'claude-haiku-55': 'Claude Haiku 5.5',
 		grok: 'Grok 4.7',
 		'grok-43': 'Grok 4.3',
+		'gemini-flash': 'Gemini Flash',
 		ollama: 'Ollama',
 		agent: 'External agent'
 	};
@@ -1141,7 +1145,7 @@ const xrModeSupport = { vr: null, ar: null }; // null = still asking
 let xrSessionMode = null; // 'immersive-vr' | 'immersive-ar' while presenting
 let _xrSwitching = false; // a VR -> AR session switch is in flight (chooseXrMode)
 const xrEntryButton = XRButton.createButton(renderer, {
-	optionalFeatures: ['hit-test', 'dom-overlay'],
+	optionalFeatures: ['hit-test', 'dom-overlay', 'hand-tracking'],
 	domOverlay: { root: overlayRoot },
 	getMode: () => (effectiveXrMode() === 'ar' ? 'immersive-ar' : 'immersive-vr'),
 	onSupport: (sup) => { xrModeSupport.vr = !!sup.vr; xrModeSupport.ar = !!sup.ar; renderXrModeToggle(); renderDomEnv(); },
@@ -6147,14 +6151,29 @@ const vrHtmlPanels = createVrHtmlPanelBinder(THREE);
 window.gsBindVrHtmlPanel = (mesh, opts) => vrHtmlPanels.bind(mesh, opts);
 window.__gsVrHtmlPanels = vrHtmlPanels;
 
+const xrHandFactory = new XRHandModelFactory();
+const _xrPointerDown = [false, false];
+
 function setupXRControllers() {
 	for (let i = 0; i < 2; i++) {
 		const controller = renderer.xr.getController(i);
 		controller.addEventListener('selectstart', onXRSelectStart);
 		controller.addEventListener('selectstart', gsCamPipeline.kick); // retry a refused camera video play() on a trigger pull
 		controller.addEventListener('selectend', onXRSelectEnd);
+		// Hand pinch (joint distance and the session's select) uses the same
+		// ray path as a controller trigger. A second start for one hand is ignored.
+		controller.addEventListener('pinchstart', onXRSelectStart);
+		controller.addEventListener('pinchend', onXRSelectEnd);
 		controller.addEventListener('connected', (e) => { controller.userData.handedness = e.data && e.data.handedness; });
 		controller.addEventListener('disconnected', () => { controller.userData.handedness = null; });
+
+		const hand = renderer.xr.getHand(i);
+		hand.name = i === 0 ? 'gs-xr-hand-0' : 'gs-xr-hand-1';
+		hand.visible = false;
+		hand.userData.gsNoExport = true;
+		const handModel = xrHandFactory.createHandModel(hand, 'spheres');
+		handModel.traverse((obj) => { obj.userData.gsNoExport = true; });
+		hand.add(handModel);
 
 		// Attach ray line to controller
 		const ray = createControllerRay();
@@ -6164,9 +6183,10 @@ function setupXRControllers() {
 		// Create a reticle for hit feedback
 		reticles.push(createReticle());
 
-		// Controllers ride under viewOffset with the camera; player owns
-		// locomotion yaw/move.
+		// Controllers and hands ride under viewOffset with the camera; player owns
+		// locomotion yaw/move. Hands stay hidden until a session connects them.
 		viewOffset.add(controller);
+		viewOffset.add(hand);
 	}
 }
 
@@ -6196,8 +6216,10 @@ function xrControllerIndex(controller) {
 // Trigger released: finish a canvas-surface press, or a VR window drag (a
 // press that did not move clicks where it started, see vrWindows.js).
 function onXRSelectEnd(event) {
-	if (vrHtmlPanels.tryRelease(event.target)) return;
 	const idx = xrControllerIndex(event.target);
+	if (idx >= 0 && !_xrPointerDown[idx]) return;
+	if (idx >= 0) _xrPointerDown[idx] = false;
+	if (vrHtmlPanels.tryRelease(event.target)) return;
 	if (idx >= 0 && _surfacePressed[idx]) {
 		const surface = _surfacePressed[idx];
 		_surfacePressed[idx] = null;
@@ -6216,6 +6238,11 @@ function onXRSelectEnd(event) {
 function onXRSelectStart(event) {
 	const controller = event.target;
 	const idx = xrControllerIndex(controller);
+	if (idx >= 0 && _xrPointerDown[idx]) return;
+	// A left-index stroke along the back of the right hand is scrolling.
+	// Swallow the pinch so it cannot grab the pane or click on release.
+	if (_dorsalStroke.scrolling) return;
+	if (idx >= 0) _xrPointerDown[idx] = true;
 	if (idx >= 0 && _surfaceHover[idx]) {
 		const { surface, uv } = _surfaceHover[idx];
 		_surfacePressed[idx] = surface;
@@ -7473,6 +7500,12 @@ function buildUserContent(userMessage, attachments, backend) {
 		// Ollama's /api/chat takes images as a separate per-message field
 		// (raw base64, no "data:" prefix), not inline in content.
 		return { content: text || '(see attached image)', images: images.map(a => a.base64) };
+	}
+
+	if (provider === 'gemini') {
+		const parts = [{ text: text || '(see attached image)' }];
+		for (const att of images) parts.push({ inlineData: { mimeType: att.mediaType, data: att.base64 } });
+		return { content: parts };
 	}
 
 	// xAI's Chat Completions API is OpenAI-compatible, including image_url parts.
@@ -14271,7 +14304,7 @@ function tickVrDialog(cameraWorldPos) {
 		return;
 	}
 	if (_vrDialogPlaceNext) { _vrDialogPlaceNext = false; placeVrDialog(); }
-	vrDialogWindow.mesh.lookAt(cameraWorldPos);
+	faceMeshYawOnly(vrDialogWindow.mesh, cameraWorldPos);
 	layoutVrDialogKeyboard();
 }
 
@@ -14612,6 +14645,82 @@ function vrWindowUnderRay(hand) {
 // turn you (see _stickOwnedByWindow / updateLocomotion). With locomotion off
 // it is the only thing the sticks do. Returns true when the stick was used.
 const _stickOwnedByWindow = { left: false, right: false };
+// Left index fingertip along the back of the right hand. Runs only while
+// an immersive session is presenting. A stroke scrolls the hovered list, or
+// the open window's main list, and never moves the pane.
+const _dorsalStroke = createDorsalStroke();
+let _dorsalScrollCarry = 0;
+let _dorsalLocked = null;
+function xrHandsBySide() {
+	let left = null;
+	let right = null;
+	const session = renderer.xr.getSession();
+	const sources = session ? session.inputSources : [];
+	for (let i = 0; i < 2; i++) {
+		const controller = renderer.xr.getController(i);
+		const hand = renderer.xr.getHand(i);
+		let side = controller && controller.userData.handedness;
+		if (!side && sources[i]) side = sources[i].handedness;
+		if (side === 'left') left = hand;
+		else if (side === 'right') right = hand;
+	}
+	return { left, right };
+}
+function releaseVrPointer(idx) {
+	const controller = renderer.xr.getController(idx);
+	if (vrWindows) for (const w of vrWindows.windows) w.cancelDrag(idx);
+	if (controller) vrHtmlPanels.cancelGrab(controller);
+	_xrPointerDown[idx] = false;
+	_surfacePressed[idx] = null;
+}
+function dorsalScrollTarget() {
+	if (!vrWindows) return null;
+	if (_dorsalLocked && _dorsalLocked.el.isConnected && _dorsalStroke.scrolling) return _dorsalLocked;
+	for (const hand of ['right', 'left']) {
+		const under = vrWindowUnderRay(hand);
+		if (!under) continue;
+		const el = under.win.verticalScrollerAt(under.uv);
+		if (el) return { win: under.win, el };
+	}
+	const modal = vrDialogWindow && vrDialogWindow.mesh.visible;
+	const win = modal ? vrDialogWindow : (vrMainWindow && vrMainWindow.mesh.visible ? vrMainWindow : null);
+	if (!win || !win.primaryScroller) return null;
+	const el = win.primaryScroller();
+	return el ? { win, el } : null;
+}
+function rememberDorsalTarget(target) {
+	if (target && _dorsalStroke.scrolling) _dorsalLocked = target;
+}
+function applyDorsalScroll(px) {
+	if (!px) return;
+	_dorsalScrollCarry += px;
+	const step = Math.trunc(_dorsalScrollCarry);
+	if (!step) return;
+	const target = dorsalScrollTarget();
+	if (!target) { _dorsalScrollCarry = 0; return; }
+	rememberDorsalTarget(target);
+	const moved = scrollBoxTo(target.el, target.el.scrollTop + step);
+	if (moved) _dorsalScrollCarry -= step;
+	else _dorsalScrollCarry = 0;
+}
+function updateDorsalStroke() {
+	if (!renderer.xr.isPresenting) {
+		_dorsalStroke.reset();
+		_dorsalScrollCarry = 0;
+		_dorsalLocked = null;
+		return 0;
+	}
+	const { left, right } = xrHandsBySide();
+	const px = _dorsalStroke.update(measureDorsalStroke(right, left));
+	if (!_dorsalStroke.scrolling) _dorsalLocked = null;
+	if (_dorsalStroke.scrolling) {
+		for (let i = 0; i < 2; i++) {
+			if (_xrPointerDown[i]) releaseVrPointer(i);
+		}
+	}
+	return px;
+}
+
 function stickScrollVrWindow(hand, dy) {
 	const under = vrWindowUnderRay(hand);
 	if (!under || !under.win.verticalScrollerAt(under.uv)) return false;
@@ -14759,18 +14868,33 @@ function onRenderFrame(time) {
 
 
 	// Billboard effect: panels face the camera while staying upright
-	if (!renderer.xr.isPresenting) vrHtmlPanels.setPresenting(false);
+	if (!renderer.xr.isPresenting) {
+		_dorsalStroke.reset();
+		vrHtmlPanels.setPresenting(false);
+		for (let hi = 0; hi < 2; hi++) {
+			const hand = renderer.xr.getHand?.(hi);
+			if (hand) hand.visible = false;
+		}
+	}
+	let dorsalPx = 0;
 	if (renderer.xr.isPresenting) {
+		dorsalPx = updateDorsalStroke();
 		const xrCamera = renderer.xr.getCamera();
 		const cameraWorldPos = _cameraWorldPos;
 		xrCamera.getWorldPosition(cameraWorldPos);
 		updatePanelAnchor(dt, xrCamera);
 		if (vrMenuLight.parent) placeVrMenuLight(); // menu height follows its content
 
-		// World windows face the camera while staying upright.
+		// World windows yaw toward the camera and stay upright.
 		vrHtmlPanels.update(xrCamera);
-		vrMainWindow.mesh.lookAt(cameraWorldPos);
-		vrKeyboardWindow.mesh.lookAt(cameraWorldPos);
+		faceMeshYawOnly(vrMainWindow.mesh, cameraWorldPos);
+		faceMeshYawOnly(vrKeyboardWindow.mesh, cameraWorldPos);
+		for (let hi = 0; hi < 2; hi++) {
+			const hand = renderer.xr.getHand(hi);
+			if (!hand) continue;
+			const tip = hand.joints && hand.joints['index-finger-tip'];
+			hand.visible = !!(tip && tip.visible !== false);
+		}
 		tickVrDialog(cameraWorldPos);
 
 		// Ray targets: the VR windows that are showing.
@@ -14813,6 +14937,9 @@ function onRenderFrame(time) {
 				w.setHover(i, hitWin === w && hit.uv ? hit.uv : null, time);
 			}
 		}
+		// A dorsal stroke scrolls after the rays have found their target, and
+		// before the window repaints, so the new scroll is in this frame.
+		applyDorsalScroll(dorsalPx);
 		// Dirty-driven repaints (<= ~15/s per window, idle refresh every 2 s).
 		vrWindows.tickAll(time);
 		// Poll thumbsticks (scrolling) and buttons (ray toggle + push-to-talk)
