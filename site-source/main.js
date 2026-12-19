@@ -682,6 +682,7 @@ function backendProvider(id) {
 	if (id === 'agent') return 'agent';
 	if (/^openai/.test(id || '')) return 'openai';
 	if (/^grok/.test(id || '')) return 'xai';
+	if (/^gemini/.test(id || '')) return 'gemini';
 	return 'claude';
 }
 
@@ -706,6 +707,7 @@ function getActiveModelDisplayName() {
 		'claude-haiku-55': 'Claude Haiku 5.5',
 		grok: 'Grok 4.7',
 		'grok-43': 'Grok 4.3',
+		'gemini-flash': 'Gemini Flash',
 		ollama: 'Ollama',
 		agent: 'External agent'
 	};
@@ -7447,6 +7449,12 @@ function buildUserContent(userMessage, attachments, backend) {
 		// Ollama's /api/chat takes images as a separate per-message field
 		// (raw base64, no "data:" prefix), not inline in content.
 		return { content: text || '(see attached image)', images: images.map(a => a.base64) };
+	}
+
+	if (provider === 'gemini') {
+		const parts = [{ text: text || '(see attached image)' }];
+		for (const att of images) parts.push({ inlineData: { mimeType: att.mediaType, data: att.base64 } });
+		return { content: parts };
 	}
 
 	// xAI's Chat Completions API is OpenAI-compatible, including image_url parts.

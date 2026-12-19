@@ -698,6 +698,7 @@ export function installGsSettings() {
 		options: () => [...(el('desktop-model-select')?.options || [])].filter((opt) => !opt.disabled).map((opt) => ({
 			id: opt.value,
 			label: opt.dataset.gsLabel || opt.textContent,
+			...(opt.value === 'gemini-flash' ? { aliases: ['gemini', 'gemini flash', 'google gemini'] } : {}),
 		})),
 		get: () => el('desktop-model-select')?.value || '',
 		set: (id) => {
@@ -794,6 +795,7 @@ export function installGsSettings() {
 		options: () => [...(el('gs-chatbots-model')?.options || [])].filter((opt) => !opt.disabled).map((opt) => ({
 			id: opt.value,
 			label: opt.dataset.gsLabel || opt.textContent,
+			...(opt.value === 'gemini-flash' ? { aliases: ['gemini', 'gemini flash', 'google gemini'] } : {}),
 		})),
 		get: () => el('gs-chatbots-model')?.value || '',
 		set: (id) => {

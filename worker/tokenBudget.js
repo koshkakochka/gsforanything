@@ -3,12 +3,13 @@
 // tokens the provider actually reports. Remaining is budget minus used.
 // API keys are never read or returned here.
 
-export const BUDGET_PROVIDERS = ["anthropic", "openai", "xai"];
+export const BUDGET_PROVIDERS = ["anthropic", "openai", "xai", "google"];
 
 export const PROVIDER_LABELS = {
   anthropic: "Anthropic",
   openai: "OpenAI",
   xai: "xAI",
+  google: "Google",
 };
 
 // Used on dev only, and only when TOKEN_BUDGET_* is unset and the owner has
@@ -17,6 +18,7 @@ export const DEV_TOKEN_BUDGETS = {
   anthropic: 5_000_000,
   openai: 1_000_000,
   xai: 1_000_000,
+  google: 1_000_000,
 };
 
 const LEDGER_KEY = "token-ledger:v1";
@@ -38,7 +40,7 @@ export function isCreditError(message) {
   const text = String(message || "").toLowerCase();
   // Specific provider billing failures only. A scene or a normal answer that
   // merely says "billing" or "quota" is not an empty account.
-  return /no credits|no credits remaining|out of credits|insufficient credit|credit[_ ]balance|credit_balance_too_low|insufficient[_\s-]?quota|billing_hard_limit(?:_reached)?|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds/.test(text);
+  return /no credits|no credits remaining|out of credits|insufficient credit|credit[_ ]balance|credit_balance_too_low|insufficient[_\s-]?quota|billing_hard_limit(?:_reached)?|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds|resource[_ ]exhausted|resource has been exhausted/.test(text);
 }
 
 export function usageTokens(usage) {
@@ -51,10 +53,20 @@ export function usageTokens(usage) {
 }
 
 export function usageFromProviderBody(parsed) {
+  const meta = parsed?.usageMetadata;
+  if (meta && typeof meta === "object") {
+    const input = Number(meta.promptTokenCount);
+    const output = (Number(meta.candidatesTokenCount) || 0) + (Number(meta.thoughtsTokenCount) || 0);
+    if (!Number.isFinite(input) && !output) return null;
+    return {
+      inputTokens: Number.isFinite(input) && input > 0 ? input : 0,
+      outputTokens: output > 0 ? output : 0,
+    };
+  }
   const u = parsed?.usage;
   if (!u || typeof u !== "object") return null;
-  const input = Number(u.input_tokens ?? u.prompt_tokens);
-  const output = Number(u.output_tokens ?? u.completion_tokens);
+  const input = Number(u.input_tokens ?? u.prompt_tokens ?? u.inputTokens);
+  const output = Number(u.output_tokens ?? u.completion_tokens ?? u.outputTokens);
   if (!Number.isFinite(input) && !Number.isFinite(output)) return null;
   return {
     inputTokens: Number.isFinite(input) && input > 0 ? input : 0,
