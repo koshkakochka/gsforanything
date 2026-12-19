@@ -64,6 +64,58 @@ export function geminiContents(messages) {
 	return contents;
 }
 
+// Gemini function parameters are an OpenAPI Schema subset. Unknown JSON Schema
+// keys, including additionalProperties, $schema, and default, are rejected.
+const GEMINI_SCHEMA_KEYS = new Set([
+	"anyOf", "description", "enum", "example", "format", "items",
+	"maxItems", "maxLength", "maxProperties", "maximum",
+	"minItems", "minLength", "minProperties", "minimum",
+	"nullable", "pattern", "properties", "propertyOrdering",
+	"required", "title", "type",
+]);
+
+export function sanitizeGeminiSchema(schema) {
+	if (!schema || typeof schema !== "object" || Array.isArray(schema)) return { type: "object" };
+	const out = {};
+	for (const [key, value] of Object.entries(schema)) {
+		if (!GEMINI_SCHEMA_KEYS.has(key)) continue;
+		if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+			const properties = {};
+			for (const [name, child] of Object.entries(value)) properties[name] = sanitizeGeminiSchema(child);
+			out.properties = properties;
+			continue;
+		}
+		if (key === "items") {
+			out.items = sanitizeGeminiSchema(Array.isArray(value) ? value[0] : value);
+			continue;
+		}
+		if (key === "anyOf" && Array.isArray(value)) {
+			out.anyOf = value.map((child) => sanitizeGeminiSchema(child));
+			continue;
+		}
+		if (key === "enum" && Array.isArray(value)) {
+			out.enum = value.map((item) => String(item));
+			continue;
+		}
+		if (key === "required" && Array.isArray(value)) {
+			out.required = value.map((item) => String(item));
+			continue;
+		}
+		out[key] = value;
+	}
+	if (Array.isArray(schema.type)) {
+		const types = schema.type.filter((item) => item && item !== "null");
+		if (schema.type.includes("null")) out.nullable = true;
+		if (types.length === 1) out.type = types[0];
+		else if (types.length > 1) {
+			delete out.type;
+			out.anyOf = types.map((type) => ({ type }));
+		}
+	}
+	if (!out.type && !out.anyOf && !out.properties) out.type = "object";
+	return out;
+}
+
 export function geminiTools(defs) {
 	const list = [];
 	for (const tool of defs || []) {
@@ -73,7 +125,7 @@ export function geminiTools(defs) {
 		list.push({
 			name,
 			description: String(tool.description || tool.function?.description || "").slice(0, 500),
-			parameters: parameters && typeof parameters === "object" ? parameters : { type: "object" },
+			parameters: sanitizeGeminiSchema(parameters && typeof parameters === "object" ? parameters : { type: "object" }),
 		});
 		if (list.length >= 32) break;
 	}

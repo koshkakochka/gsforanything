@@ -4,6 +4,7 @@ import {
 	GEMINI_FLASH_MODEL,
 	geminiErrorMessage,
 	geminiRequestBody,
+	sanitizeGeminiSchema,
 	geminiUrl,
 	normalizeGeminiResponse,
 } from '../../site-source/geminiChat.js';
@@ -50,6 +51,37 @@ test('a Gemini reply keeps visible text, tool calls, and token counts', () => {
 	assert.equal(normalized.toolCalls[0].thoughtSignature, 'sig');
 	assert.equal(normalized.usage.input_tokens, 11);
 	assert.equal(normalized.usage.output_tokens, 10);
+});
+
+test('Gemini tool schemas drop fields the API rejects', () => {
+	const cleaned = sanitizeGeminiSchema({
+		$schema: 'https://json-schema.org/draft/2020-12/schema',
+		type: 'object',
+		additionalProperties: true,
+		default: {},
+		properties: {
+			name: { type: ['string', 'null'], default: 'x' },
+			tags: { type: 'array', items: { type: 'string', additionalProperties: false } },
+			args: { type: 'object', additionalProperties: true, properties: { url: { type: 'string', $schema: 'nope' } } },
+			value: { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }], additionalProperties: true },
+		},
+		required: ['name'],
+	});
+	assert.equal(cleaned.additionalProperties, undefined);
+	assert.equal(cleaned.$schema, undefined);
+	assert.equal(cleaned.default, undefined);
+	assert.deepEqual(cleaned.properties.name, { type: 'string', nullable: true });
+	assert.equal(cleaned.properties.tags.items.additionalProperties, undefined);
+	assert.equal(cleaned.properties.args.additionalProperties, undefined);
+	assert.equal(cleaned.properties.args.properties.url.$schema, undefined);
+	assert.equal(cleaned.properties.value.anyOf.length, 3);
+	assert.equal(cleaned.properties.value.additionalProperties, undefined);
+	const body = geminiRequestBody('sys', [{ role: 'user', content: 'hi' }], 32, [{
+		name: 'gs_setting',
+		parameters: { type: 'object', additionalProperties: true, properties: { op: { type: 'string' } } },
+	}]);
+	assert.equal(body.tools[0].functionDeclarations[0].parameters.additionalProperties, undefined);
+	assert.equal(body.tools[0].functionDeclarations[0].parameters.properties.op.type, 'string');
 });
 
 test('a Gemini error body becomes a short message', () => {
