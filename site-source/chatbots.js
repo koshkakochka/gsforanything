@@ -392,9 +392,17 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	}
 
 	async function sendTo(bot, text) {
-		const reply = await ask(bot, text);
-		render();
-		return reply;
+		try {
+			const reply = await ask(bot, text);
+			render();
+			return reply;
+		} catch (err) {
+			const message = (err && err.message) || "The chatbot could not reply.";
+			pushBotMessage(bot, { role: "assistant", text: message, ts: Date.now() });
+			emit(bot, "reply", { text: message, emotion: "neutral", raw: message });
+			render();
+			return message;
+		}
 	}
 
 	function create(opts = {}) {

@@ -3111,7 +3111,18 @@ const sceneModelExport = initSceneExport({
 window.gsSceneExport = sceneModelExport;
 sceneModelExport.mountShareTab(document.getElementById('dchat-share'), {
 	onShareLink: () => shareCurrentScene(),
-	allowExport: { get: () => uploadAllowExport, set: (v) => setUploadAllowExport(v) }
+	allowExport: { get: () => uploadAllowExport, set: (v) => setUploadAllowExport(v) },
+	getSceneName: () => activeScene?.name || 'GS Scene',
+	ensureShare: async () => {
+		if (displayOnlyMode) {
+			const route = parseShareRoute();
+			if (!route.sceneId) return null;
+			return sharePayloadFromMeta({ id: route.sceneId, name: activeScene?.name || 'GS Scene' });
+		}
+		const existing = existingShareForCurrentScene();
+		if (existing) return existing;
+		return uploadCurrentSceneToCommunity({ showShare: false });
+	}
 });
 
 // --- Export permission (see sceneExportPolicy.js) ---
@@ -4302,6 +4313,9 @@ const renameConfirmBtn = document.getElementById('rename-confirm-btn');
 const editorLink = document.getElementById('editor-link');
 
 function parseShareRoute() {
+	if (window.__GS_OFFLINE__ && window.__GS_OFFLINE_SCENE__?.id) {
+		return { sceneId: window.__GS_OFFLINE_SCENE__.id, displayOnly: true };
+	}
 	const path = window.location.pathname.replace(/\/+$/, '') || '/';
 	const params = new URLSearchParams(window.location.search);
 	const pathMatch = path.match(/^\/(s|e)\/([A-Za-z0-9_-]+)$/);
@@ -5978,7 +5992,7 @@ async function sendThemeChat(queued) {
 
 async function bootSharedScene() {
 	const route = parseShareRoute();
-	if (route.displayOnly) applyDisplayOnlyMode();
+	if (route.displayOnly || window.__GS_OFFLINE__) applyDisplayOnlyMode();
 
 	try {
 		await new Promise((resolve) => {
