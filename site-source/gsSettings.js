@@ -701,6 +701,24 @@ export function installGsSettings() {
 		},
 	});
 
+	registerSetting({
+		id: 'share.expoShell',
+		group: 'Share',
+		label: 'Expo command shell',
+		type: 'enum',
+		aliases: ['expo command', 'expo shell', 'powershell command', 'windows expo command'],
+		options: [
+			{ id: 'powershell', label: 'Windows', aliases: ['windows', 'powershell'] },
+			{ id: 'bash', label: 'macOS / Linux', aliases: ['mac', 'macos', 'linux', 'bash'] },
+		],
+		get: () => window.gsExpoExport?.getShell?.() || 'bash',
+		set: (value) => {
+			const api = window.gsExpoExport;
+			if (!api?.setShell) return { ok: false, error: 'Expo export is not on the Share tab.' };
+			return api.setShell(value);
+		},
+	});
+
 	registerAction({
 		id: 'share.exportExpo',
 		group: 'Share',
@@ -726,7 +744,10 @@ export function installGsSettings() {
 			if (!api?.download) return { ok: false, error: 'Expo export is not ready.' };
 			const res = await api.download();
 			if (!res?.ok) return { ok: false, error: res?.error || 'Expo export did not start.' };
-			return `Started the Expo app download for ${res.sceneUrl}.`;
+			const command = window.gsExpoExport?.command?.() || '';
+			return command
+				? `Started the Expo app download for ${res.sceneUrl}. One-shot command: ${command}`
+				: `Started the Expo app download for ${res.sceneUrl}.`;
 		},
 	});
 

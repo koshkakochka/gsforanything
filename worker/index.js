@@ -904,7 +904,7 @@ async function handleApi(request, env) {
     return new Response(zip, {
       headers: {
         "content-type": "application/zip",
-        "content-disposition": `attachment; filename="${generated.options.slug}-expo.zip"`,
+        "content-disposition": `attachment; filename="${url.searchParams.get("flat") === "1" ? "expo.zip" : `${generated.options.slug}-expo.zip`}"`,
         "cache-control": "no-store",
         "access-control-allow-origin": "*",
       },

@@ -988,7 +988,7 @@ app.get('/api/export-expo', async (req, res) => {
 		const zip = Buffer.from(zipFiles(generated.files));
 		res.set({
 			'Content-Type': 'application/zip',
-			'Content-Disposition': `attachment; filename="${generated.options.slug}-expo.zip"`,
+			'Content-Disposition': `attachment; filename="${req.query.flat === '1' ? 'expo.zip' : `${generated.options.slug}-expo.zip`}"`,
 			'Cache-Control': 'no-store',
 		});
 		res.send(zip);

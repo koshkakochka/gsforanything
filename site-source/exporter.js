@@ -967,6 +967,9 @@ const DIALOG_CSS = `
 .gs-share-expo .gs-share-expo-ads { flex-direction:row; align-items:center; gap:8px; }
 .gs-share-expo button { width:100%; margin-top:10px; border:none; border-radius:10px; padding:10px; font-weight:700; font-size:13px; color:#fff; background:#3a3c4e; cursor:pointer; }
 .gs-share-expo code { display:block; margin-top:8px; padding:8px; border-radius:8px; background:rgba(0,0,0,0.28); color:#dbe4ff; font-size:11px; line-height:1.4; white-space:pre-wrap; word-break:break-all; }
+.gs-share-expo-os { display:flex; gap:6px; margin-top:8px; }
+.gs-share-expo-os button { width:auto; margin-top:0; padding:6px 10px; font-size:12px; background:rgba(255,255,255,0.08); }
+.gs-share-expo-os button.active { background:#3a3c4e; }
 `;
 
 /**
@@ -1120,12 +1123,39 @@ export function initSceneExport(opts) {
 	 * the "Allow others to export" choice used when the scene is uploaded.
 	 * refreshShareTab() re-reads canExport() / the allow choice.
 	 */
-	function expoCliCommand(sceneUrl, name, orientation, ads) {
-		const parts = ['npm run export:expo --', sceneUrl || '<scene-url>'];
-		if (name) parts.push('--name', JSON.stringify(name));
-		if (orientation && orientation !== 'default') parts.push('--orientation', orientation);
-		if (ads) parts.push('--ads');
-		return parts.join(' ');
+	function expoSceneId(sceneUrl) {
+		const match = String(sceneUrl || '').match(/\/s\/([A-Za-z0-9_-]+)/);
+		return match ? match[1] : '';
+	}
+
+	function expoExportApiUrl(sceneUrl, name, orientation, ads) {
+		const id = expoSceneId(sceneUrl);
+		if (!id) return '';
+		const origin = (() => {
+			try { return new URL(sceneUrl).origin; } catch { return location.origin; }
+		})();
+		const params = new URLSearchParams();
+		params.set('id', id);
+		if (name) params.set('name', name);
+		if (orientation && orientation !== 'default') params.set('orientation', orientation);
+		params.set('ads', ads ? '1' : '0');
+		params.set('mode', 'offline');
+		params.set('flat', '1');
+		return `${origin}/api/export-expo?${params.toString()}`;
+	}
+
+	function expoCliCommand(sceneUrl, name, orientation, ads, shell) {
+		const apiUrl = expoExportApiUrl(sceneUrl, name, orientation, ads);
+		if (!apiUrl) return 'Share the scene first, then copy this command.';
+		if (shell === 'powershell') {
+			return `Invoke-WebRequest "${apiUrl}" -OutFile expo.zip -UseBasicParsing; Expand-Archive expo.zip -DestinationPath . -Force; Remove-Item expo.zip; npm install`;
+		}
+		return `curl -fsSL "${apiUrl}" -o expo.zip && unzip -o expo.zip && rm expo.zip && npm install`;
+	}
+
+	function defaultExpoShell() {
+		const platform = `${navigator.userAgent || ''} ${navigator.platform || ''}`;
+		return /Windows|Win32|Win64/i.test(platform) ? 'powershell' : 'bash';
 	}
 
 	function mountShareTab(container, { onShareLink, allowExport = null, ensureShare = null, getSceneName = null } = {}) {
@@ -1155,7 +1185,11 @@ export function initSceneExport(opts) {
 						</label>
 						<label class="gs-share-expo-ads"><input type="checkbox" data-share="expo-ads"> Include AdMob test ads</label>
 						<button type="button" data-share="expo-download">Download Expo app (.zip)</button>
-						<p class="gs-share-hint">The app is a full-screen view of the shareable scene. Leave ads off to open it in Expo Go.</p>
+						<p class="gs-share-hint">Paste the command in an empty folder. It downloads the offline app, unpacks it here, and runs npm install.</p>
+						<div class="gs-share-expo-os">
+							<button type="button" data-share="expo-shell-powershell">Windows</button>
+							<button type="button" data-share="expo-shell-bash">macOS / Linux</button>
+						</div>
 						<code data-share="expo-cli"></code>
 						<p class="gs-share-hint" data-share="expo-status"></p>
 					</details>
@@ -1180,10 +1214,26 @@ export function initSceneExport(opts) {
 		const expoCli = container.querySelector('[data-share="expo-cli"]');
 		const expoStatus = container.querySelector('[data-share="expo-status"]');
 		const expoDownload = container.querySelector('[data-share="expo-download"]');
+		let expoShell = defaultExpoShell();
+		const shellButtons = {
+			powershell: container.querySelector('[data-share="expo-shell-powershell"]'),
+			bash: container.querySelector('[data-share="expo-shell-bash"]'),
+		};
 		const refreshExpoCli = (sceneUrl) => {
 			const name = (expoName.value || (getSceneName && getSceneName()) || '').trim();
-			expoCli.textContent = expoCliCommand(sceneUrl || '', name, expoOrientation.value, expoAds.checked);
+			const route = location.pathname.match(/^\/[se]\/([A-Za-z0-9_-]+)/);
+			const fallbackUrl = route ? `${location.origin}/s/${route[1]}` : '';
+			expoCli.textContent = expoCliCommand(sceneUrl || fallbackUrl, name, expoOrientation.value, expoAds.checked, expoShell);
+			shellButtons.powershell.classList.toggle('active', expoShell === 'powershell');
+			shellButtons.bash.classList.toggle('active', expoShell === 'bash');
 		};
+		const setExpoShell = (shell) => {
+			expoShell = shell === 'powershell' ? 'powershell' : 'bash';
+			refreshExpoCli(expoCli.dataset.sceneUrl || '');
+			return expoShell;
+		};
+		shellButtons.powershell.addEventListener('click', () => setExpoShell('powershell'));
+		shellButtons.bash.addEventListener('click', () => setExpoShell('bash'));
 		refreshExpoCli('');
 		expoName.addEventListener('input', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
 		expoOrientation.addEventListener('change', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
@@ -1205,6 +1255,7 @@ export function initSceneExport(opts) {
 					orientation: expoOrientation.value || 'default',
 					ads: expoAds.checked ? '1' : '0',
 					mode: 'offline',
+					flat: '1',
 				});
 				const sceneUrl = share.viewUrl || `${location.origin}/s/${share.id}`;
 				expoCli.dataset.sceneUrl = sceneUrl;
@@ -1227,6 +1278,9 @@ export function initSceneExport(opts) {
 		window.gsExpoExport = {
 			download: downloadExpo,
 			refresh: () => refreshExpoCli(expoCli.dataset.sceneUrl || ''),
+			command: () => expoCli.textContent || '',
+			setShell: setExpoShell,
+			getShell: () => expoShell,
 		};
 
 		shareTabRefresh = () => {
