@@ -102,7 +102,11 @@ export function applyOfflineScene(template, scene) {
 	if (!template || !template.includes("/*__GS_OFFLINE_SCENE__*/null")) {
 		return { error: "Offline player template is missing." };
 	}
-	const json = JSON.stringify(scene).replace(/</g, "\\u003c");
+	const json = JSON.stringify(scene)
+		.replace(/<\/script/gi, "<\\/script")
+		.replace(/</g, "\\u003c")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
 	return { html: template.replace("/*__GS_OFFLINE_SCENE__*/null", () => json) };
 }
 
@@ -206,7 +210,7 @@ function appTsx(opts) {
 		return `import { WebView } from "react-native-webview";
 import { SCENE_HTML } from "./src/sceneHtml";
 
-const SCENE_BASE = ${jsString(`https://offline.gs.local/?scene=${opts.id}&view=1`)};
+const SCENE_BASE = "https://offline.gs.local/";
 
 const LOCK_ZOOM = \`
 (function () {

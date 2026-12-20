@@ -108,7 +108,7 @@ const boot = `
 <script>
 window.__GS_OFFLINE__ = true;
 window.__GS_OFFLINE_SCENE__ = /*__GS_OFFLINE_SCENE__*/null;
-window.__GS_OFFLINE_ASSETS__ = ${JSON.stringify(assets)};
+window.__GS_OFFLINE_ASSETS__ = ${JSON.stringify(assets).replace(/<\/script/gi, "<\\/script").replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")};
 (function () {
   var scene = window.__GS_OFFLINE_SCENE__;
   var assets = window.__GS_OFFLINE_ASSETS__ || {};
@@ -126,7 +126,8 @@ window.__GS_OFFLINE_ASSETS__ = ${JSON.stringify(assets)};
   window.fetch = function (input, init) {
     var raw = typeof input === "string" ? input : (input && input.url) || "";
     var url;
-    try { url = new URL(raw, location.href); } catch (e) { return nativeFetch(input, init); }
+    var base = /^https?:/i.test(location.href) ? location.href : "https://offline.gs.local/";
+    try { url = new URL(raw, base); } catch (e) { return nativeFetch(input, init); }
     var path = url.pathname.replace(/\\/+$/, "") || "/";
     if (path === "/versions.json" || path.endsWith("/versions.json")) {
       return Promise.resolve(new Response(assets.versions || "{}", { headers: { "content-type": "application/json" } }));

@@ -4312,6 +4312,9 @@ const renameConfirmBtn = document.getElementById('rename-confirm-btn');
 const editorLink = document.getElementById('editor-link');
 
 function parseShareRoute() {
+	if (window.__GS_OFFLINE__ && window.__GS_OFFLINE_SCENE__?.id) {
+		return { sceneId: window.__GS_OFFLINE_SCENE__.id, displayOnly: true };
+	}
 	const path = window.location.pathname.replace(/\/+$/, '') || '/';
 	const params = new URLSearchParams(window.location.search);
 	const pathMatch = path.match(/^\/(s|e)\/([A-Za-z0-9_-]+)$/);
@@ -5938,7 +5941,7 @@ async function sendThemeChat(queued) {
 
 async function bootSharedScene() {
 	const route = parseShareRoute();
-	if (route.displayOnly) applyDisplayOnlyMode();
+	if (route.displayOnly || window.__GS_OFFLINE__) applyDisplayOnlyMode();
 
 	try {
 		await new Promise((resolve) => {
