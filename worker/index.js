@@ -885,7 +885,8 @@ async function handleApi(request, env) {
         } catch { /* external HDRI stays listed in the README */ }
       }
       externalUrls = collectExternalUrls(scene).filter((item) => !item.startsWith("data:"));
-      const applied = applyOfflineScene(await templateRes.text(), scene);
+      const chatbotApi = url.searchParams.get("chatbotApi") || requestOrigin(request);
+      const applied = applyOfflineScene(await templateRes.text(), scene, chatbotApi);
       if (applied.error) return json({ error: applied.error }, 500);
       offlineHtml = applied.html;
     }
@@ -898,6 +899,7 @@ async function handleApi(request, env) {
       mode,
       offlineHtml,
       externalUrls,
+      chatbotApiBase: url.searchParams.get("chatbotApi") || requestOrigin(request),
     });
     if (generated.error) return json({ error: generated.error }, 400);
     const zip = zipFiles(generated.files);

@@ -77,7 +77,19 @@ export function normalizeExpoOptions(input = {}) {
 		mode: String(input.mode || "offline").toLowerCase() === "online" ? "online" : "offline",
 		offlineHtml: typeof input.offlineHtml === "string" ? input.offlineHtml : "",
 		externalUrls: Array.isArray(input.externalUrls) ? input.externalUrls.filter((u) => typeof u === "string") : [],
+		chatbotApiBase: chatbotApiBaseOf(input.chatbotApiBase || input.chatbotApi, origin),
 	};
+}
+
+function chatbotApiBaseOf(value, fallback) {
+	const raw = String(value || fallback || "").trim().replace(/\/+$/, "");
+	try {
+		const url = new URL(raw);
+		if (url.protocol !== "https:" && url.protocol !== "http:") return String(fallback || "").replace(/\/+$/, "");
+		return url.origin;
+	} catch {
+		return String(fallback || "").replace(/\/+$/, "");
+	}
 }
 
 const EXTERNAL_URL_RE = /https?:\/\/[^\s"'`<>\\)]+/gi;
@@ -98,9 +110,13 @@ export function collectExternalUrls(scene) {
 	return [...found];
 }
 
-export function applyOfflineScene(template, scene) {
+export function applyOfflineScene(template, scene, chatbotApiBase) {
 	if (!template || !template.includes("/*__GS_OFFLINE_SCENE__*/null")) {
 		return { error: "Offline player template is missing." };
+	}
+	if (template.includes("/*__GS_CHATBOT_API_BASE__*/\"\"")) {
+		const baseJson = JSON.stringify(chatbotApiBaseOf(chatbotApiBase, ""));
+		template = template.replace("/*__GS_CHATBOT_API_BASE__*/\"\"", () => baseJson);
 	}
 	const json = JSON.stringify(scene)
 		.replace(/<\/script/gi, "<\\/script")
@@ -209,6 +225,7 @@ function appTsx(opts) {
 	if (opts.mode !== "online") {
 		return `import { WebView } from "react-native-webview";
 import { SCENE_HTML } from "./src/sceneHtml";
+import { CHATBOT_API_BASE } from "./src/config";
 
 const SCENE_BASE = "https://offline.gs.local/";
 
@@ -239,6 +256,7 @@ export default function App() {
       setBuiltInZoomControls={false}
       setDisplayZoomControls={false}
       scalesPageToFit={false}
+      injectedJavaScriptBeforeContentLoaded={"window.__GS_CHATBOT_API_BASE__=" + JSON.stringify(CHATBOT_API_BASE) + ";"}
       injectedJavaScript={LOCK_ZOOM}
     />
   );
@@ -288,7 +306,7 @@ function readme(opts) {
 		: "\nThis project runs in Expo Go.\n";
 	const offlineNote = opts.mode === "online"
 		? `\nThis build loads the live scene at ${opts.sceneUrl}.\n`
-		: "\nThis build is offline. The scene and the GS runtime are inside `src/sceneHtml.ts`, and the app does not contact gsforanything.com.\n";
+		: `\nThis build is offline. The scene and the GS runtime are inside \`src/sceneHtml.ts\`.\n\nIn-scene chatbots call \`CHATBOT_API_BASE\` in \`src/config.ts\` (currently ${opts.chatbotApiBase}). Change that value to use another chatbot API. Scene loading stays local.\n`;
 	const externalNote = opts.externalUrls && opts.externalUrls.length
 		? `\nThese scene URLs could not be inlined and still need a network connection:\n\n${opts.externalUrls.map((u) => `- ${u}`).join("\n")}\n`
 		: "";
@@ -344,6 +362,7 @@ export function generateExpoProject(input) {
 	if (opts.mode !== "online") {
 		if (!opts.offlineHtml) return { error: "Offline export needs the bundled scene HTML." };
 		files["src/sceneHtml.ts"] = `export const SCENE_HTML = ${JSON.stringify(opts.offlineHtml)};\n`;
+		files["src/config.ts"] = `export const CHATBOT_API_BASE = ${JSON.stringify(opts.chatbotApiBase)};\n`;
 	}
 	return { options: opts, files };
 }

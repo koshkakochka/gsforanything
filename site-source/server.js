@@ -970,7 +970,7 @@ app.get('/api/export-expo', async (req, res) => {
 			}
 			externalUrls = collectExternalUrls(scene).filter((item) => !item.startsWith('data:'));
 			const template = await readFile(join(__dirname, '../worker/public/offline-player.html'), 'utf8');
-			const applied = applyOfflineScene(template, scene);
+			const applied = applyOfflineScene(template, scene, req.query.chatbotApi || origin);
 			if (applied.error) return res.status(500).json({ error: applied.error });
 			offlineHtml = applied.html;
 		}
@@ -983,6 +983,7 @@ app.get('/api/export-expo', async (req, res) => {
 			mode,
 			offlineHtml,
 			externalUrls,
+			chatbotApiBase: req.query.chatbotApi || origin,
 		});
 		if (generated.error) return res.status(400).json({ error: generated.error });
 		const zip = Buffer.from(zipFiles(generated.files));

@@ -21,7 +21,7 @@ import {
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function usage(code = 1) {
-	console.error(`Usage: npm run export:expo -- <scene-url-or-id> [--name NAME] [--orientation portrait|landscape|default] [--ads] [--online] [--out DIR_OR_ZIP] [--origin URL]`);
+	console.error(`Usage: npm run export:expo -- <scene-url-or-id> [--name NAME] [--orientation portrait|landscape|default] [--ads] [--online] [--chatbot-api URL] [--out DIR_OR_ZIP] [--origin URL]`);
 	process.exit(code);
 }
 
@@ -64,7 +64,7 @@ async function inlineSceneHdri(scene, origin) {
 const args = process.argv.slice(2).filter((a) => a !== "--");
 if (!args.length || args.includes("-h") || args.includes("--help")) usage(args.length ? 0 : 1);
 
-const flagged = new Set(["--name", "--orientation", "--out", "--origin", "--slug"]);
+const flagged = new Set(["--name", "--orientation", "--out", "--origin", "--slug", "--chatbot-api"]);
 const positional = args.filter((a, i) => !a.startsWith("--") && !flagged.has(args[i - 1]));
 const sceneRef = positional[0];
 if (!sceneRef) usage();
@@ -101,7 +101,7 @@ if (!online) {
 	let scene = offlineScenePayload(record, parsed.id);
 	scene = await inlineSceneHdri(scene, parsed.origin);
 	externalUrls = collectExternalUrls(scene).filter((item) => !item.startsWith("data:"));
-	const applied = applyOfflineScene(await ensureOfflinePlayer(), scene);
+	const applied = applyOfflineScene(await ensureOfflinePlayer(), scene, argValue(args, "--chatbot-api") || parsed.origin);
 	if (applied.error) {
 		console.error(applied.error);
 		process.exit(1);
@@ -119,6 +119,7 @@ const generated = generateExpoProject({
 	mode: online ? "online" : "offline",
 	offlineHtml,
 	externalUrls,
+	chatbotApiBase: argValue(args, "--chatbot-api") || parsed.origin,
 });
 if (generated.error) {
 	console.error(generated.error);

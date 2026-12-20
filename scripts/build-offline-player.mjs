@@ -107,6 +107,7 @@ const assets = {
 const boot = `
 <script>
 window.__GS_OFFLINE__ = true;
+window.__GS_CHATBOT_API_BASE__ = /*__GS_CHATBOT_API_BASE__*/"";
 window.__GS_OFFLINE_SCENE__ = /*__GS_OFFLINE_SCENE__*/null;
 window.__GS_OFFLINE_ASSETS__ = ${JSON.stringify(assets).replace(/<\/script/gi, "<\\/script").replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")};
 (function () {
@@ -138,6 +139,16 @@ window.__GS_OFFLINE_ASSETS__ = ${JSON.stringify(assets).replace(/<\/script/gi, "
     if (path === "/api/community-review") return Promise.resolve(json({ pass: true }));
     if (scene && scene.environmentHdri && scene.environmentHdri.url && raw.indexOf(scene.environmentHdri.url) !== -1 && String(scene.environmentHdri.url).indexOf("data:") === 0) {
       return Promise.resolve(nativeFetch(scene.environmentHdri.url));
+    }
+    if (path === "/api/chatbots") {
+      var chatbotBase = String(window.__GS_CHATBOT_API_BASE__ || "").replace(/\\/+$/, "");
+      if (!chatbotBase) return Promise.resolve(json({ error: "The chatbot is offline. Connect to the internet and try again." }, 503));
+      var target = chatbotBase + path + url.search;
+      var forwarded = init;
+      if (!forwarded && input && typeof input === "object") forwarded = input;
+      return nativeFetch(target, forwarded).catch(function () {
+        return json({ error: "The chatbot is offline. Connect to the internet and try again." }, 503);
+      });
     }
     if (path.indexOf("/api/") === 0) return Promise.resolve(json({ error: "offline", unavailable: true }, 503));
     if (/gsforanything\\.com$/i.test(url.hostname)) return Promise.resolve(json({ error: "offline" }, 503));
