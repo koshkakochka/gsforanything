@@ -19,6 +19,7 @@ import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refr
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
+import { adsRequested, generateExpoProject, zipFiles } from "../site-source/expoExport.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -846,6 +847,32 @@ async function handleApi(request, env) {
   const method = request.method.toUpperCase();
 
   if (method === "OPTIONS") return json({ ok: true });
+
+  if (method === "GET" && path === "/api/export-expo") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const id = (url.searchParams.get("id") || "").trim();
+    if (!SCENE_ID_RE.test(id)) return json({ error: "Scene not found" }, 404);
+    const record = await kvGetJson(env, `cs:${id}`);
+    if (!record) return json({ error: "Scene not found" }, 404);
+    const generated = generateExpoProject({
+      id,
+      origin: requestOrigin(request),
+      name: url.searchParams.get("name") || record.name || "GS Scene",
+      orientation: url.searchParams.get("orientation") || "default",
+      includeAds: adsRequested(url.searchParams.get("ads")),
+    });
+    if (generated.error) return json({ error: generated.error }, 400);
+    const zip = zipFiles(generated.files);
+    return new Response(zip, {
+      headers: {
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename="${generated.options.slug}-expo.zip"`,
+        "cache-control": "no-store",
+        "access-control-allow-origin": "*",
+      },
+    });
+  }
 
   if (path === "/api/agent" || path.startsWith("/api/agent/")) {
     // Discovery is answered here, from this script. Session traffic still goes

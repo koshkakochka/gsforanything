@@ -644,6 +644,92 @@ export function installGsSettings() {
 		},
 	});
 
+	registerSetting({
+		id: 'share.expoName',
+		group: 'Share',
+		label: 'Expo app name',
+		type: 'string',
+		aliases: ['expo app name', 'expo name', 'mobile app name'],
+		get: () => document.querySelector('[data-share="expo-name"]')?.value || '',
+		set: (value) => {
+			const input = document.querySelector('[data-share="expo-name"]');
+			if (!input) return { ok: false, error: 'Expo export is not on the Share tab.' };
+			input.value = String(value || '').slice(0, 40);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			return input.value;
+		},
+	});
+
+	registerSetting({
+		id: 'share.expoOrientation',
+		group: 'Share',
+		label: 'Expo orientation',
+		type: 'enum',
+		aliases: ['expo orientation', 'app orientation', 'mobile orientation'],
+		options: [
+			{ id: 'default', label: 'Default' },
+			{ id: 'portrait', label: 'Portrait' },
+			{ id: 'landscape', label: 'Landscape' },
+		],
+		get: () => document.querySelector('[data-share="expo-orientation"]')?.value || 'default',
+		set: (value) => {
+			const select = document.querySelector('[data-share="expo-orientation"]');
+			if (!select) return { ok: false, error: 'Expo export is not on the Share tab.' };
+			const next = String(value || 'default').toLowerCase();
+			if (![...select.options].some((opt) => opt.value === next)) return { ok: false, error: 'Orientation must be default, portrait, or landscape.' };
+			select.value = next;
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			return select.value;
+		},
+	});
+
+	registerSetting({
+		id: 'share.expoAds',
+		group: 'Share',
+		label: 'Expo AdMob test ads',
+		type: 'boolean',
+		aliases: ['expo ads', 'admob', 'include ads'],
+		get: () => !!document.querySelector('[data-share="expo-ads"]')?.checked,
+		set: (on) => {
+			const box = document.querySelector('[data-share="expo-ads"]');
+			if (!box) return { ok: false, error: 'Expo export is not on the Share tab.' };
+			if (box.checked !== !!on) {
+				box.checked = !!on;
+				box.dispatchEvent(new Event('change', { bubbles: true }));
+			}
+			return box.checked;
+		},
+	});
+
+	registerAction({
+		id: 'share.exportExpo',
+		group: 'Share',
+		label: 'Export Expo app',
+		aliases: ['export expo', 'export expo app', 'expo app', 'mobile app', 'download expo'],
+		description: 'args.name, args.orientation (default|portrait|landscape), args.ads (boolean)',
+		run: async (args) => {
+			const details = document.querySelector('[data-share="expo"]');
+			if (details) details.open = true;
+			if (args?.name != null) {
+				const set = await setSetting('share.expoName', args.name);
+				if (!set.ok) return set;
+			}
+			if (args?.orientation != null) {
+				const set = await setSetting('share.expoOrientation', args.orientation);
+				if (!set.ok) return set;
+			}
+			if (args?.ads != null) {
+				const set = await setSetting('share.expoAds', args.ads);
+				if (!set.ok) return set;
+			}
+			const api = window.gsExpoExport;
+			if (!api?.download) return { ok: false, error: 'Expo export is not ready.' };
+			const res = await api.download();
+			if (!res?.ok) return { ok: false, error: res?.error || 'Expo export did not start.' };
+			return `Started the Expo app download for ${res.sceneUrl}.`;
+		},
+	});
+
 	registerAction({
 		id: 'mcp.add',
 		group: 'MCP',

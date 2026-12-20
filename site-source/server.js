@@ -25,6 +25,7 @@ import { reviewCommunityUpload } from '../worker/sceneReview.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
+import { adsRequested, generateExpoProject, zipFiles } from './expoExport.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -937,6 +938,35 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 // Tells the client which backends are actually usable, to populate the model dropdown.
 app.get('/api/backends', (req, res) => {
 	res.json({ backends: getAvailableBackends(), default: cloudBackend(LLM_BACKEND) });
+});
+
+app.get('/api/export-expo', async (req, res) => {
+	if (!requireBlob(res)) return;
+	try {
+		const id = String(req.query.id || '').trim();
+		if (!SCENE_ID_RE.test(id)) return res.status(404).json({ error: 'Scene not found' });
+		const meta = await findCommunityBlob(id);
+		if (!meta) return res.status(404).json({ error: 'Scene not found' });
+		const origin = `${req.protocol}://${req.get('host')}`;
+		const generated = generateExpoProject({
+			id,
+			origin,
+			name: req.query.name || meta.name || 'GS Scene',
+			orientation: req.query.orientation || 'default',
+			includeAds: adsRequested(req.query.ads),
+		});
+		if (generated.error) return res.status(400).json({ error: generated.error });
+		const zip = Buffer.from(zipFiles(generated.files));
+		res.set({
+			'Content-Type': 'application/zip',
+			'Content-Disposition': `attachment; filename="${generated.options.slug}-expo.zip"`,
+			'Cache-Control': 'no-store',
+		});
+		res.send(zip);
+	} catch (error) {
+		console.error('Expo export error:', error);
+		res.status(500).json({ error: error.message });
+	}
 });
 
 // The system prompts, for the client to use when calling Ollama directly

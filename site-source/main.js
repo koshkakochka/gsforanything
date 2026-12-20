@@ -3110,7 +3110,18 @@ const sceneModelExport = initSceneExport({
 window.gsSceneExport = sceneModelExport;
 sceneModelExport.mountShareTab(document.getElementById('dchat-share'), {
 	onShareLink: () => shareCurrentScene(),
-	allowExport: { get: () => uploadAllowExport, set: (v) => setUploadAllowExport(v) }
+	allowExport: { get: () => uploadAllowExport, set: (v) => setUploadAllowExport(v) },
+	getSceneName: () => activeScene?.name || 'GS Scene',
+	ensureShare: async () => {
+		if (displayOnlyMode) {
+			const route = parseShareRoute();
+			if (!route.sceneId) return null;
+			return sharePayloadFromMeta({ id: route.sceneId, name: activeScene?.name || 'GS Scene' });
+		}
+		const existing = existingShareForCurrentScene();
+		if (existing) return existing;
+		return uploadCurrentSceneToCommunity({ showShare: false });
+	}
 });
 
 // --- Export permission (see sceneExportPolicy.js) ---

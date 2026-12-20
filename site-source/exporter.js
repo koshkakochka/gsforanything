@@ -960,6 +960,13 @@ const DIALOG_CSS = `
 .gs-share.gs-exports-locked .gs-share-allow-wrap { display:none; }
 .gs-share-allow { display:flex; align-items:center; gap:10px; min-height:36px; margin-top:8px; font-size:13px; color:rgba(255,255,255,0.85); cursor:pointer; }
 .gs-share-allow input { width:20px; height:20px; flex-shrink:0; margin:0; }
+.gs-share-expo { border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:8px 10px; background:rgba(255,255,255,0.04); }
+.gs-share-expo summary { cursor:pointer; font-size:13px; font-weight:700; color:#fff; }
+.gs-share-expo label { display:flex; flex-direction:column; gap:4px; margin-top:8px; font-size:12px; color:rgba(255,255,255,0.7); }
+.gs-share-expo input[type="text"], .gs-share-expo select { padding:8px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:rgba(255,255,255,0.08); color:#fff; font:inherit; }
+.gs-share-expo .gs-share-expo-ads { flex-direction:row; align-items:center; gap:8px; }
+.gs-share-expo button { width:100%; margin-top:10px; border:none; border-radius:10px; padding:10px; font-weight:700; font-size:13px; color:#fff; background:#3a3c4e; cursor:pointer; }
+.gs-share-expo code { display:block; margin-top:8px; padding:8px; border-radius:8px; background:rgba(0,0,0,0.28); color:#dbe4ff; font-size:11px; line-height:1.4; white-space:pre-wrap; word-break:break-all; }
 `;
 
 /**
@@ -1113,7 +1120,15 @@ export function initSceneExport(opts) {
 	 * the "Allow others to export" choice used when the scene is uploaded.
 	 * refreshShareTab() re-reads canExport() / the allow choice.
 	 */
-	function mountShareTab(container, { onShareLink, allowExport = null } = {}) {
+	function expoCliCommand(sceneUrl, name, orientation, ads) {
+		const parts = ['npm run export:expo --', sceneUrl || '<scene-url>'];
+		if (name) parts.push('--name', JSON.stringify(name));
+		if (orientation && orientation !== 'default') parts.push('--orientation', orientation);
+		if (ads) parts.push('--ads');
+		return parts.join(' ');
+	}
+
+	function mountShareTab(container, { onShareLink, allowExport = null, ensureShare = null, getSceneName = null } = {}) {
 		if (!container || container.dataset.gsShareMounted) return;
 		container.dataset.gsShareMounted = '1';
 		addCss();
@@ -1128,6 +1143,24 @@ export function initSceneExport(opts) {
 					<p class="gs-share-hint">Applies when this scene is uploaded: unchecked, people can view it but not download it as a 3D model or save its code.</p></div>` : ''}
 				</div>
 				<div class="gs-share-section">
+					<details class="gs-share-expo" data-share="expo">
+						<summary>Export Expo App (.zip)</summary>
+						<label>App name <input type="text" data-share="expo-name" maxlength="40" placeholder="Scene title"></label>
+						<label>Orientation
+							<select data-share="expo-orientation">
+								<option value="default">Default</option>
+								<option value="portrait">Portrait</option>
+								<option value="landscape">Landscape</option>
+							</select>
+						</label>
+						<label class="gs-share-expo-ads"><input type="checkbox" data-share="expo-ads"> Include AdMob test ads</label>
+						<button type="button" data-share="expo-download">Download Expo app (.zip)</button>
+						<p class="gs-share-hint">The app is a full-screen view of the shareable scene. Leave ads off to open it in Expo Go.</p>
+						<code data-share="expo-cli"></code>
+						<p class="gs-share-hint" data-share="expo-status"></p>
+					</details>
+				</div>
+				<div class="gs-share-section">
 					<h4>Export 3D model</h4>
 					<div class="gs-share-formats">
 						${EXPORT_FORMATS.map((f) => `<button type="button" class="gs-share-format" data-share-format="${f.id}"><b>${f.label}</b><span>${f.blurb}</span></button>`).join('')}
@@ -1140,6 +1173,61 @@ export function initSceneExport(opts) {
 		container.querySelectorAll('[data-share-format]').forEach((b) => b.addEventListener('click', () => open(b.dataset.shareFormat)));
 		const allowBox = container.querySelector('[data-share="allow-export"]');
 		if (allowBox && allowExport) allowBox.addEventListener('change', () => allowExport.set(allowBox.checked));
+
+		const expoName = container.querySelector('[data-share="expo-name"]');
+		const expoOrientation = container.querySelector('[data-share="expo-orientation"]');
+		const expoAds = container.querySelector('[data-share="expo-ads"]');
+		const expoCli = container.querySelector('[data-share="expo-cli"]');
+		const expoStatus = container.querySelector('[data-share="expo-status"]');
+		const expoDownload = container.querySelector('[data-share="expo-download"]');
+		const refreshExpoCli = (sceneUrl) => {
+			const name = (expoName.value || (getSceneName && getSceneName()) || '').trim();
+			expoCli.textContent = expoCliCommand(sceneUrl || '', name, expoOrientation.value, expoAds.checked);
+		};
+		refreshExpoCli('');
+		expoName.addEventListener('input', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
+		expoOrientation.addEventListener('change', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
+		expoAds.addEventListener('change', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
+
+		const downloadExpo = async () => {
+			expoStatus.textContent = 'Preparing the shareable scene…';
+			try {
+				const share = ensureShare ? await ensureShare() : null;
+				if (!share || !share.id) {
+					expoStatus.textContent = 'Share the scene first, then export the Expo app.';
+					return { ok: false, error: expoStatus.textContent };
+				}
+				const name = (expoName.value || share.name || (getSceneName && getSceneName()) || 'GS Scene').trim();
+				if (!expoName.value) expoName.value = name;
+				const params = new URLSearchParams({
+					id: share.id,
+					name,
+					orientation: expoOrientation.value || 'default',
+					ads: expoAds.checked ? '1' : '0',
+				});
+				const sceneUrl = share.viewUrl || `${location.origin}/s/${share.id}`;
+				expoCli.dataset.sceneUrl = sceneUrl;
+				refreshExpoCli(sceneUrl);
+				const href = `/api/export-expo?${params.toString()}`;
+				const link = document.createElement('a');
+				link.href = href;
+				link.download = '';
+				document.body.appendChild(link);
+				link.click();
+				link.remove();
+				expoStatus.textContent = 'Expo project download started.';
+				return { ok: true, url: href, sceneUrl };
+			} catch (err) {
+				expoStatus.textContent = err && err.message ? err.message : 'Expo export failed.';
+				return { ok: false, error: expoStatus.textContent };
+			}
+		};
+		expoDownload.addEventListener('click', () => { downloadExpo(); });
+		window.gsExpoExport = {
+			download: downloadExpo,
+			refresh: () => refreshExpoCli(expoCli.dataset.sceneUrl || ''),
+		};
+
 		shareTabRefresh = () => {
 			const locked = !canExport();
 			container.querySelector('.gs-share').classList.toggle('gs-exports-locked', locked);
