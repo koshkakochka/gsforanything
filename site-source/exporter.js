@@ -970,6 +970,12 @@ const DIALOG_CSS = `
 .gs-share-expo-os { display:flex; gap:6px; margin-top:8px; }
 .gs-share-expo-os button { width:auto; margin-top:0; padding:6px 10px; font-size:12px; background:rgba(255,255,255,0.08); }
 .gs-share-expo-os button.active { background:#3a3c4e; }
+.gs-share-expo-admob { display:none; margin:8px 0 0; padding:8px 10px 8px 28px; border-radius:8px; background:rgba(255,255,255,0.05); color:rgba(255,255,255,0.82); font-size:12px; line-height:1.45; }
+.gs-share-expo-admob.visible { display:block; }
+.gs-share-expo-admob li { margin:0 0 6px; }
+.gs-share-expo-admob li:last-child { margin:0; }
+.gs-share-expo-admob code { display:inline; margin:0; padding:0; background:none; color:#dbe4ff; font-size:11px; word-break:break-word; }
+.gs-share-expo-admob a { color:#c7d2fe; }
 `;
 
 /**
@@ -1184,6 +1190,11 @@ export function initSceneExport(opts) {
 							</select>
 						</label>
 						<label class="gs-share-expo-ads"><input type="checkbox" data-share="expo-ads"> Include AdMob test ads</label>
+						<ol class="gs-share-expo-admob" data-share="expo-admob-steps">
+							<li>Create an app and banner ad units in <a href="https://apps.admob.com" target="_blank" rel="noopener">Google AdMob</a>.</li>
+							<li>Replace the Google test App IDs in <code>app.config.ts</code> (<code>androidAppId</code>, <code>iosAppId</code>) and the banner IDs in <code>src/config/ads.ts</code> (<code>BANNER_AD_UNIT_ID</code>).</li>
+							<li>Build with EAS and install that build. AdMob uses native modules, so it does not run in Expo Go: <code>npx eas build --profile development --platform android</code> or <code>ios</code>.</li>
+						</ol>
 						<button type="button" data-share="expo-download">Download Expo app (.zip)</button>
 						<p class="gs-share-hint">Paste the command in an empty folder. It downloads the offline app, unpacks it here, and runs npm install.</p>
 						<div class="gs-share-expo-os">
@@ -1237,7 +1248,13 @@ export function initSceneExport(opts) {
 		refreshExpoCli('');
 		expoName.addEventListener('input', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
 		expoOrientation.addEventListener('change', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
-		expoAds.addEventListener('change', () => refreshExpoCli(expoCli.dataset.sceneUrl || ''));
+		const admobSteps = container.querySelector('[data-share="expo-admob-steps"]');
+		const refreshAdmobSteps = () => admobSteps.classList.toggle('visible', expoAds.checked);
+		expoAds.addEventListener('change', () => {
+			refreshExpoCli(expoCli.dataset.sceneUrl || '');
+			refreshAdmobSteps();
+		});
+		refreshAdmobSteps();
 
 		const downloadExpo = async () => {
 			expoStatus.textContent = 'Preparing the shareable scene…';
