@@ -25,7 +25,8 @@ import { reviewCommunityUpload } from '../worker/sceneReview.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
-import { adsRequested, generateExpoProject, zipFiles } from './expoExport.js';
+import { readFile } from 'fs/promises';
+import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from './expoExport.js';
 
 const descriptionPatchLimit = createRateLimiter();
 function requestClientIp(req) {
@@ -948,12 +949,40 @@ app.get('/api/export-expo', async (req, res) => {
 		const meta = await findCommunityBlob(id);
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });
 		const origin = `${req.protocol}://${req.get('host')}`;
+		const mode = req.query.mode === 'online' ? 'online' : 'offline';
+		let offlineHtml = '';
+		let externalUrls = [];
+		if (mode === 'offline') {
+			const record = await readCommunitySceneRecord(meta);
+			let scene = offlineScenePayload(record, id);
+			const hdri = scene.environmentHdri;
+			if (hdri && typeof hdri.url === 'string') {
+				const hdriUrl = hdri.url.startsWith('/') ? `${origin}${hdri.url}` : hdri.url;
+				try {
+					const hdriRes = await fetch(hdriUrl);
+					if (hdriRes.ok) {
+						const bytes = new Uint8Array(await hdriRes.arrayBuffer());
+						if (bytes.byteLength && bytes.byteLength <= 8 * 1024 * 1024) {
+							scene = withInlinedHdri(scene, bytes, hdriRes.headers.get('content-type') || 'application/octet-stream');
+						}
+					}
+				} catch { /* listed in the README if it stays external */ }
+			}
+			externalUrls = collectExternalUrls(scene).filter((item) => !item.startsWith('data:'));
+			const template = await readFile(join(__dirname, '../worker/public/offline-player.html'), 'utf8');
+			const applied = applyOfflineScene(template, scene);
+			if (applied.error) return res.status(500).json({ error: applied.error });
+			offlineHtml = applied.html;
+		}
 		const generated = generateExpoProject({
 			id,
 			origin,
 			name: req.query.name || meta.name || 'GS Scene',
 			orientation: req.query.orientation || 'default',
 			includeAds: adsRequested(req.query.ads),
+			mode,
+			offlineHtml,
+			externalUrls,
 		});
 		if (generated.error) return res.status(400).json({ error: generated.error });
 		const zip = Buffer.from(zipFiles(generated.files));

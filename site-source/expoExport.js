@@ -74,7 +74,65 @@ export function normalizeExpoOptions(input = {}) {
 		bundleId,
 		orientation: orientationOf(input.orientation),
 		includeAds: adsRequested(input.includeAds),
+		mode: String(input.mode || "offline").toLowerCase() === "online" ? "online" : "offline",
+		offlineHtml: typeof input.offlineHtml === "string" ? input.offlineHtml : "",
+		externalUrls: Array.isArray(input.externalUrls) ? input.externalUrls.filter((u) => typeof u === "string") : [],
 	};
+}
+
+const EXTERNAL_URL_RE = /https?:\/\/[^\s"'`<>\\)]+/gi;
+
+export function collectExternalUrls(scene) {
+	const found = new Set();
+	const texts = [];
+	if (scene && Array.isArray(scene.codeBlocks)) {
+		for (const block of scene.codeBlocks) texts.push(typeof block === "string" ? block : JSON.stringify(block));
+	}
+	if (scene && scene.environmentHdri && typeof scene.environmentHdri.url === "string") texts.push(scene.environmentHdri.url);
+	for (const text of texts) {
+		for (const match of String(text).match(EXTERNAL_URL_RE) || []) {
+			const url = match.replace(/[.,;]+$/, "");
+			if (!/^https?:\/\/([^/]+\.)?gsforanything\.com(\/|$)/i.test(url)) found.add(url);
+		}
+	}
+	return [...found];
+}
+
+export function applyOfflineScene(template, scene) {
+	if (!template || !template.includes("/*__GS_OFFLINE_SCENE__*/null")) {
+		return { error: "Offline player template is missing." };
+	}
+	const json = JSON.stringify(scene).replace(/</g, "\\u003c");
+	return { html: template.replace("/*__GS_OFFLINE_SCENE__*/null", () => json) };
+}
+
+export function bytesToBase64(bytes) {
+	const chunk = 0x8000;
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += chunk) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+	}
+	return btoa(binary);
+}
+
+export function withInlinedHdri(scene, bytes, contentType) {
+	if (!scene || !bytes || !bytes.length) return scene;
+	const next = { ...scene, environmentHdri: { ...(scene.environmentHdri || {}) } };
+	next.environmentHdri.url = `data:${contentType || "application/octet-stream"};base64,${bytesToBase64(bytes)}`;
+	return next;
+}
+
+export function offlineScenePayload(record, id) {
+	const scene = { ...(record || {}) };
+	scene.id = id || scene.id;
+	delete scene.ownerKeyHash;
+	delete scene.creationContext;
+	delete scene.thumbnail;
+	delete scene.thumbUrl;
+	delete scene.editorUrl;
+	delete scene.viewUrl;
+	delete scene.url;
+	return scene;
 }
 
 function packageJson(opts) {
@@ -144,6 +202,45 @@ export const BANNER_AD_UNIT_ID = {
 }
 
 function appTsx(opts) {
+	if (opts.mode !== "online") {
+		return `import { WebView } from "react-native-webview";
+import { SCENE_HTML } from "./src/sceneHtml";
+
+const SCENE_BASE = ${jsString(`https://offline.gs.local/?scene=${opts.id}&view=1`)};
+
+const LOCK_ZOOM = \`
+(function () {
+  var meta = document.querySelector('meta[name="viewport"]');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.setAttribute('name', 'viewport');
+    document.head.appendChild(meta);
+  }
+  meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no');
+})();
+true;
+\`;
+
+export default function App() {
+  return (
+    <WebView
+      source={{ html: SCENE_HTML, baseUrl: SCENE_BASE }}
+      originWhitelist={["*"]}
+      style={{ flex: 1 }}
+      javaScriptEnabled
+      domStorageEnabled
+      allowsInlineMediaPlayback
+      mediaPlaybackRequiresUserAction={false}
+      allowsBackForwardNavigationGestures={false}
+      setBuiltInZoomControls={false}
+      setDisplayZoomControls={false}
+      scalesPageToFit={false}
+      injectedJavaScript={LOCK_ZOOM}
+    />
+  );
+}
+`;
+	}
 	return `import { WebView } from "react-native-webview";
 
 const SCENE_URL = ${jsString(opts.sceneUrl)};
@@ -185,9 +282,16 @@ function readme(opts) {
 	const adsNote = opts.includeAds
 		? "\nAdMob is configured with Google test ids in `src/config/ads.ts`. That native module needs a development build, not Expo Go:\n\n```bash\nnpx eas build --profile development --platform android\n```\n"
 		: "\nThis project runs in Expo Go.\n";
+	const offlineNote = opts.mode === "online"
+		? `\nThis build loads the live scene at ${opts.sceneUrl}.\n`
+		: "\nThis build is offline. The scene and the GS runtime are inside `src/sceneHtml.ts`, and the app does not contact gsforanything.com.\n";
+	const externalNote = opts.externalUrls && opts.externalUrls.length
+		? `\nThese scene URLs could not be inlined and still need a network connection:\n\n${opts.externalUrls.map((u) => `- ${u}`).join("\n")}\n`
+		: "";
 	return `# ${opts.name}
 
-Expo app that opens the GS scene ${opts.sceneUrl} full screen.
+Expo app that shows the GS scene ${opts.sceneUrl} full screen.
+${offlineNote}${externalNote}
 
 ## Expo Go
 
@@ -233,6 +337,10 @@ export function generateExpoProject(input) {
 		".gitignore": "node_modules/\n.expo/\ndist/\n",
 	};
 	if (opts.includeAds) files["src/config/ads.ts"] = adsConfig();
+	if (opts.mode !== "online") {
+		if (!opts.offlineHtml) return { error: "Offline export needs the bundled scene HTML." };
+		files["src/sceneHtml.ts"] = `export const SCENE_HTML = ${JSON.stringify(opts.offlineHtml)};\n`;
+	}
 	return { options: opts, files };
 }
 

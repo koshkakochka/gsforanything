@@ -19,7 +19,7 @@ import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refr
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
-import { adsRequested, generateExpoProject, zipFiles } from "../site-source/expoExport.js";
+import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from "../site-source/expoExport.js";
 import { CHAT_PROMPT_REQUIRED as MCP_CHAT_REQUIRED, FIX_CODE_PROMPT as MCP_FIX_PROMPT, MAX_CUSTOM_PROMPT_CHARS as MCP_MAX_PROMPT, SYSTEM_PROMPT as MCP_SYSTEM_PROMPT, THEME_SYSTEM_PROMPT as MCP_THEME_PROMPT } from "./prompts.js";
 
 export { AgentHub };
@@ -855,12 +855,49 @@ async function handleApi(request, env) {
     if (!SCENE_ID_RE.test(id)) return json({ error: "Scene not found" }, 404);
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
+    if (!exportAllowed(record)) return json({ error: "The creator of this scene turned off exports." }, 403);
+    const mode = url.searchParams.get("mode") === "online" ? "online" : "offline";
+    let offlineHtml = "";
+    let externalUrls = [];
+    if (mode === "offline") {
+      if (!env.ASSETS) return json({ error: "Offline player is not available." }, 503);
+      const assetUrl = new URL(request.url);
+      assetUrl.pathname = "/offline-player.html";
+      assetUrl.search = "";
+      const templateRes = await env.ASSETS.fetch(new Request(assetUrl, { method: "GET" }));
+      if (!templateRes.ok) return json({ error: "Offline player is not available." }, 503);
+      let scene = offlineScenePayload(publicSceneRecord(record), id);
+      const hdri = scene.environmentHdri;
+      if (hdri && hdri.kind === "file") {
+        try {
+          const stored = await env.SCENES.get(hdriKey(id), "arrayBuffer");
+          if (stored) scene = withInlinedHdri(scene, new Uint8Array(stored), hdriContentType(hdri.format));
+        } catch { /* keep going and note the URL below */ }
+      } else if (hdri && hdri.kind === "url" && /^https?:\/\//i.test(hdri.url || "")) {
+        try {
+          const hdriRes = await fetch(hdri.url);
+          if (hdriRes.ok) {
+            const bytes = new Uint8Array(await hdriRes.arrayBuffer());
+            if (bytes.byteLength && bytes.byteLength <= 8 * 1024 * 1024) {
+              scene = withInlinedHdri(scene, bytes, hdriRes.headers.get("content-type") || hdriContentType(hdri.format));
+            }
+          }
+        } catch { /* external HDRI stays listed in the README */ }
+      }
+      externalUrls = collectExternalUrls(scene).filter((item) => !item.startsWith("data:"));
+      const applied = applyOfflineScene(await templateRes.text(), scene);
+      if (applied.error) return json({ error: applied.error }, 500);
+      offlineHtml = applied.html;
+    }
     const generated = generateExpoProject({
       id,
       origin: requestOrigin(request),
       name: url.searchParams.get("name") || record.name || "GS Scene",
       orientation: url.searchParams.get("orientation") || "default",
       includeAds: adsRequested(url.searchParams.get("ads")),
+      mode,
+      offlineHtml,
+      externalUrls,
     });
     if (generated.error) return json({ error: generated.error }, 400);
     const zip = zipFiles(generated.files);

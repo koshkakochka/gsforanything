@@ -1204,6 +1204,7 @@ export function initSceneExport(opts) {
 					name,
 					orientation: expoOrientation.value || 'default',
 					ads: expoAds.checked ? '1' : '0',
+					mode: 'offline',
 				});
 				const sceneUrl = share.viewUrl || `${location.origin}/s/${share.id}`;
 				expoCli.dataset.sceneUrl = sceneUrl;

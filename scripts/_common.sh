@@ -61,6 +61,7 @@ gs_prepare_worker_assets() {
   # Must be run from anywhere; paths are absolute via GS_ROOT.
   (cd "$GS_ROOT/worker" && ./sync-public.sh && node gen-prompts.mjs)
   node "$GS_ROOT/scripts/stamp-version.mjs"
+  node "$GS_ROOT/scripts/build-offline-player.mjs" "$GS_ROOT/worker/public/offline-player.html"
 }
 
 gs_host_ok() {
