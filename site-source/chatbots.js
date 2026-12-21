@@ -1,6 +1,7 @@
-// In-scene chatbots. Scene code calls GS.chatbots.create. Replies are asked
-// from POST /api/chatbots so the model key stays on the server. The Chatbots
-// tab is one subtab per bot plus a Group view of every message.
+// In-scene chatbots. Scene code calls GS.chatbots.create. Built-in models
+// answer through POST /api/chatbots. External agent mode posts the turn to
+// the paired agent and never calls a cloud model. The Chatbots tab is one
+// subtab per bot plus a Group view of every message.
 
 import { callEnabledTool, enabledToolDefs, fillMcpCall, MCP_MAX_STEPS } from "./mcpChat.js";
 import { isAbortError, iterateNormalizedSse } from "./llmStream.js";
@@ -220,7 +221,9 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 	function useAgent() {
 		const model = document.getElementById("gs-chatbots-model")?.value || "";
 		if (model) return model === "agent";
-		return !!document.getElementById("gs-chatbots-use-agent")?.checked;
+		const box = document.getElementById("gs-chatbots-use-agent");
+		if (box) return !!box.checked;
+		return true;
 	}
 
 	function selectedModel() {
@@ -302,7 +305,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 	async function askAgent(bot) {
 		const link = agentLinkFor(bot);
 		if (!link?.isPaired?.()) {
-			throw new Error("No external agent is paired for this chatbot. Pair one on the Chatbots tab, use the main chat agent, or choose a built-in chatbot model.");
+			throw new Error("No external agent is paired for this chatbot. Pair an external agent on the Chatbots tab, or use the main chat agent, then send again.");
 		}
 		const payload = {
 			id: bot.id,
@@ -312,7 +315,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 			messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 		};
 		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Pass botId ${bot.id}. Do not include vr-exec.`;
-		const raw = await link.waitForAssistant("user", text, 20000, { channel: "chatbot", botId: bot.id, botName: bot.name });
+		const raw = await link.waitForAssistant("user", text, 90000, { channel: "chatbot", botId: bot.id, botName: bot.name });
 		const reply = chatbotReplyText(raw);
 		if (!reply) throw new Error("The external agent returned nothing.");
 		bot.model = "agent";
@@ -377,17 +380,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 		};
 		try {
 			if (useAgent()) {
-				try {
-					reply = await askAgent(bot);
-				} catch (err) {
-					if (isAbortError(err) || chatbotAbort?.signal.aborted) throw err;
-					const fallback = await askModel(bot, takeDelta);
-					reply = `${err.message || "The external agent did not reply."} Answering with the chatbot model instead.\n${fallback.text || ""}`;
-					if (live) {
-						live.streaming = false;
-						live = null;
-					}
-				}
+				reply = await askAgent(bot);
 			} else if (botUsesMcp(bot)) {
 				let steps = 0;
 				let turn = await askModel(bot, takeDelta);

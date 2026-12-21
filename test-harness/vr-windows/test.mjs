@@ -251,34 +251,37 @@ const kb = await p.evaluate(() => ({
 	system: window.__gsXrTextInput?.system?.() === true,
 	available: window.__gsXrTextInput?.available?.() !== false,
 	focused: document.activeElement === window.__gsXrTextInput?.proxy?.(),
-	sessionFlag: renderer.xr.getSession()?.isSystemKeyboardSupported
+	sessionFlag: renderer.xr.getSession()?.isSystemKeyboardSupported,
+	proxy: (() => {
+		const el = window.__gsXrTextInput?.proxy?.();
+		if (!el) return null;
+		const r = el.getBoundingClientRect();
+		return { tag: el.tagName, readOnly: !!el.readOnly, w: Math.round(r.width), h: Math.round(r.height), left: Math.round(r.left), top: Math.round(r.top), inView: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
+	})()
 }));
-if (kb.available) {
-	check('Ray click on chat input opens the system keyboard path', kb.system && kb.focused && !kb.custom, kb);
-	check('Typing target shows the focus ring', kb.typing);
-	await p.keyboard.type('hi');
-	await p.keyboard.press('Backspace');
-	await p.keyboard.type('i');
-	const typed = await p.evaluate(() => document.getElementById('desktop-chat-input').value);
-	check('System keyboard typing and backspace sync into the field', /hi$/i.test(typed), typed);
-	await p.evaluate(() => window.__gsXrTextInput.proxy()?.blur());
-	await frame(200);
-	check('Blur closes VR typing', await p.evaluate(() => !document.getElementById('desktop-chat-input').classList.contains('gs-vr-typing') && !__t.win('keyboard').mesh.visible));
-} else {
-	check('Ray click on chat input opens the fallback keyboard window', kb.custom);
-	check('Typing target shows the focus ring', kb.typing);
-	for (const ch of ['h', 'i']) {
-		await p.evaluate((c) => { const k = [...document.querySelectorAll('#gs-vr-keyboard [data-kb-value]')].find((e) => e.dataset.kbValue.toLowerCase() === c); __t.aimAt('right', k, 'keyboard'); }, ch);
-		await frame(400);
-		if (ch === 'h') check('Ray hover highlights keys on the keyboard window', await p.evaluate(() => !!document.querySelector('#gs-vr-keyboard .gs-ray-hover')));
-		await click();
-	}
-	const typed = await p.evaluate(() => document.getElementById('desktop-chat-input').value);
-	check('Ray clicks on keyboard keys type into the field', /hi$/i.test(typed), typed);
-	await p.evaluate(() => __t.aimAt('right', document.querySelector('#gs-vr-keyboard .gs-vr-kb-done'), 'keyboard'));
-	await frame(400); await click();
-	check('Done closes the keyboard', await p.evaluate(() => !__t.win('keyboard').mesh.visible));
-}
+check('Ray click on chat input opens the system keyboard path', kb.system && kb.focused && !kb.custom, kb);
+check('System keyboard proxy is a real in-viewport field', kb.proxy && kb.proxy.tag === 'TEXTAREA' && !kb.proxy.readOnly && kb.proxy.w >= 40 && kb.proxy.h >= 24 && kb.proxy.inView, kb.proxy);
+check('Typing target shows the focus ring', kb.typing);
+await p.keyboard.type('hi');
+await p.keyboard.press('Backspace');
+await p.keyboard.type('i');
+const typed = await p.evaluate(() => document.getElementById('desktop-chat-input').value);
+check('System keyboard typing and backspace sync into the field', /hi$/i.test(typed), typed);
+await p.evaluate(() => window.__gsXrTextInput.proxy()?.blur());
+await frame(200);
+check('Blur closes VR typing', await p.evaluate(() => !document.getElementById('desktop-chat-input').classList.contains('gs-vr-typing') && !__t.win('keyboard').mesh.visible));
+await p.evaluate(() => { const s = renderer.xr.getSession(); if (s) Object.defineProperty(s, 'isSystemKeyboardSupported', { configurable: true, get: () => false }); });
+await p.evaluate(() => __t.aimAt('right', document.getElementById('desktop-chat-input'), 'menu'));
+await frame(400); await click();
+const kbUnsupported = await p.evaluate(() => ({
+	custom: __t.win('keyboard').mesh.visible,
+	system: window.__gsXrTextInput?.system?.() === true,
+	focused: document.activeElement === window.__gsXrTextInput?.proxy?.()
+}));
+check('Focusing a text field still uses the system keyboard when the session flag is false', kbUnsupported.system && kbUnsupported.focused && !kbUnsupported.custom, kbUnsupported);
+await p.evaluate(() => window.__gsXrTextInput.proxy()?.blur());
+await frame(200);
+await p.evaluate(() => { const s = renderer.xr.getSession(); if (s) Object.defineProperty(s, 'isSystemKeyboardSupported', { configurable: true, get: () => true }); });
 
 // ---- Chat → Prompt (0.980 editor) inside the VR menu window ----
 let dialogs = 0; p.on('dialog', (d) => { dialogs++; d.dismiss(); });
@@ -291,22 +294,11 @@ check('VR Prompt view shows the default prompt', await p.evaluate(() => /lightin
 // short draft; the keyboard still has to edit it and Save still has to store it.
 await p.evaluate(() => { const e = document.getElementById('dchat-prompt-editor'); e.value = 'Short VR prompt. '; e.dispatchEvent(new Event('input', { bubbles: true })); });
 await rayClick('#dchat-prompt-editor');
-const promptKb = await p.evaluate(() => ({ custom: __t.win('keyboard').mesh.visible, system: window.__gsXrTextInput?.system?.() === true, available: window.__gsXrTextInput?.available?.() !== false }));
-check('Ray click on the prompt editor opens VR typing', promptKb.available ? promptKb.system && !promptKb.custom : promptKb.custom, promptKb);
-if (promptKb.available) {
-	await p.keyboard.type('ok');
-} else {
-	for (const ch of ['o', 'k']) {
-		await p.evaluate((c) => { const k = [...document.querySelectorAll('#gs-vr-keyboard [data-kb-value]')].find((e) => e.dataset.kbValue.toLowerCase() === c); __t.aimAt('right', k, 'keyboard'); }, ch);
-		await frame(400); await click();
-	}
-}
+const promptKb = await p.evaluate(() => ({ custom: __t.win('keyboard').mesh.visible, system: window.__gsXrTextInput?.system?.() === true, focused: document.activeElement === window.__gsXrTextInput?.proxy?.() }));
+check('Ray click on the prompt editor opens VR typing', promptKb.system && promptKb.focused && !promptKb.custom, promptKb);
+await p.keyboard.type('ok');
 check('VR typing edits the prompt editor', await p.evaluate(() => /short vr prompt\.\s*ok/i.test(document.getElementById('dchat-prompt-editor').value)));
-if (promptKb.available) await p.evaluate(() => window.__gsXrTextInput.proxy()?.blur());
-else {
-	await p.evaluate(() => __t.aimAt('right', document.querySelector('#gs-vr-keyboard .gs-vr-kb-done'), 'keyboard'));
-	await frame(400); await click();
-}
+await p.evaluate(() => window.__gsXrTextInput.proxy()?.blur());
 await rayClick('#dchat-prompt-save');
 check('Ray click on Save stores the custom prompt', await p.evaluate(() => window.GSChatPrompt.isCustom() && localStorage.getItem('gs.customChatPrompt.v1') !== null));
 await rayClick('#dchat-prompt-reset');

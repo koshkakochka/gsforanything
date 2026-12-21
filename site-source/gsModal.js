@@ -22,7 +22,7 @@
  * focus trap, Escape closes unless opts.closable is false). In an immersive
  * session the same card is shown as a VR window; the painted field is not
  * focused in place (it is parked off-screen). main.js opens the headset
- * system keyboard through a viewport proxy. The window is wired through
+ * system keyboard through a real in-viewport proxy. The window is wired through
  * configureModals().
  */
 

@@ -3,7 +3,7 @@ import { XRButton } from './threejsAddons/XRButton.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { mountButtonsToDOM } from './menuSystem.js';
 import { paintElementToCanvas } from './htmlInCanvas.js';
-import { createVrWindowManager, createVrHtmlPanelBinder, faceMeshYawOnly, isHtmlTextField, scrollBoxTo, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
+import { createVrWindowManager, createVrHtmlPanelBinder, faceMeshYawOnly, isHtmlTextField, scrollBoxTo, setHtmlTextFieldFocusHandler, VR_WINDOW_DISTANCE, VR_PANEL_CLICK_MOVE } from './vrWindows.js';
 import { measureDorsalStroke, createDorsalStroke } from './vrDorsalStroke.js';
 import { XRHandModelFactory } from './vendor_modules/three/examples/jsm/webxr/XRHandModelFactory.js';
 import { mountCodeHighlight } from './syntaxHighlight.js';
@@ -927,7 +927,7 @@ let photoCapture = null; // 📷 camera preview (photoCapture.js), set up with t
 let vrKeyboardWindow = null;
 let vrHudWindow = null;
 let vrDialogWindow = null;   // in-app dialog (gsDialog.js) as a VR window
-let vrKeyboardOpen = false;   // a text field is being typed into (system or fallback keyboard)
+let vrKeyboardOpen = false;   // a text field is being typed into with the headset system keyboard
 let vrKeyboardTarget = null;  // the <input>/<textarea> VR typing edits
 let vrSystemKeyboard = false; // headset/system keyboard is the active VR text path
 let rayVisible = true;        // controller ray lines shown (cursor always shows)
@@ -1834,14 +1834,13 @@ function renderDomChat() {
 }
 
 // ============================================================================
-// VR text entry (headset system keyboard, with the in-scene keyboard as fallback)
+// VR text entry (headset system keyboard)
 // ============================================================================
-// Clicking a text field in a VR window focuses a viewport proxy so the headset
-// system keyboard opens (WebXR: focus() on an HTML field while the session is
-// presenting). The painted field stays the source of truth: proxy input/blur
-// sync typing, editing, backspace and Enter back into that field. The in-scene
-// QWERTY window (#gs-vr-keyboard) is kept only when XRSession.isSystemKeyboardSupported
-// is false.
+// Clicking a text field in a VR window focuses a real in-viewport HTML field
+// so the headset system keyboard opens (WebXR: focus() on an HTML field while
+// the session is presenting). The painted field stays the source of truth:
+// proxy input/blur sync typing, editing, backspace and Enter back into that
+// field. Focusing a text field never opens the in-scene QWERTY window.
 //
 // Each row is laid out left-to-right; a key's `w` is a relative width weight. A
 // plain string is a character key; an object declares a control key or a char key
@@ -14093,6 +14092,8 @@ renderer.xr.addEventListener('sessionend', () => {
 	renderDomEnv();
 	renderXrModeToggle();
 	setImmersiveUiMode(false);
+	if (xrKbHost?.isConnected) xrKbHost.remove();
+	xrKbHost = xrKbInput = xrKbArea = xrKbProxy = null;
 	resetCameraView(); // back to the default desktop view (not the headset pose)
 	photoCapture?.restartForMode();
 	scheduleRendererResize();
@@ -14283,17 +14284,18 @@ function ensureXrKeyboardProxy() {
 	if (xrKbHost) return xrKbHost;
 	xrKbHost = document.createElement('div');
 	xrKbHost.id = 'gs-xr-kb-proxy';
-	xrKbHost.setAttribute('aria-hidden', 'true');
 	xrKbInput = document.createElement('input');
 	xrKbInput.type = 'text';
 	xrKbInput.autocomplete = 'off';
 	xrKbInput.autocapitalize = 'off';
 	xrKbInput.spellcheck = false;
+	xrKbInput.setAttribute('aria-label', 'VR text input');
 	xrKbArea = document.createElement('textarea');
 	xrKbArea.autocomplete = 'off';
 	xrKbArea.autocapitalize = 'off';
 	xrKbArea.spellcheck = false;
 	xrKbArea.rows = 1;
+	xrKbArea.setAttribute('aria-label', 'VR text input');
 	xrKbHost.append(xrKbInput, xrKbArea);
 	document.body.appendChild(xrKbHost);
 	for (const el of [xrKbInput, xrKbArea]) {
@@ -14357,6 +14359,10 @@ function prepareXrKeyboardProxy(field) {
 	if (field.maxLength > 0) proxy.maxLength = field.maxLength;
 	else proxy.removeAttribute('maxlength');
 	proxy.placeholder = field.placeholder || '';
+	proxy.readOnly = false;
+	proxy.disabled = false;
+	proxy.removeAttribute('readonly');
+	proxy.setAttribute('aria-label', vrFieldLabel(field) || 'VR text input');
 	proxy.value = field.value;
 	try { proxy.setSelectionRange(field.selectionStart ?? field.value.length, field.selectionEnd ?? field.value.length); } catch { /* ignore */ }
 	return proxy;
@@ -14411,40 +14417,21 @@ function openVrSystemKeyboard(field) {
 	let proxy = null;
 	try { proxy = prepareXrKeyboardProxy(field); } catch (err) {
 		console.warn('[GS] system keyboard proxy failed', err);
-		openVrCustomKeyboard(field);
 		return;
 	}
-	applyXrPanelVisibility();
-	layoutVrWindows();
+	// Focus in the same turn as the trigger release so Quest Browser can
+	// open the headset system keyboard. Layout after that must not steal it.
 	focusXrKeyboardProxy(proxy);
-}
-
-// A text field in a VR window was pointed at: summon the headset system
-// keyboard when the session supports it, otherwise the in-scene fallback.
-function openVrKeyboard(field) {
-	if (!field) return;
-	if (xrSystemKeyboardAvailable()) {
-		openVrSystemKeyboard(field);
-		return;
-	}
-	openVrCustomKeyboard(field);
-}
-
-function openVrCustomKeyboard(field) {
-	if (vrKeyboardTarget && vrKeyboardTarget !== field) vrKeyboardTarget.classList.remove('gs-vr-typing');
-	vrKeyboardTarget = field;
-	field.classList.add('gs-vr-typing');
-	try { field.setSelectionRange(field.value.length, field.value.length); } catch { /* type=number etc. */ }
-	keyboardShift = false;
-	keyboardSymbols = false;
-	vrSystemKeyboard = false;
-	vrKeyboardOpen = true;
-	bindXrKeyboardTarget(null);
-	if (xrKbProxy) { try { xrKbProxy.blur(); } catch { /* ignore */ } }
-	xrKbProxy = null;
-	renderVrKeyboard();
 	applyXrPanelVisibility();
 	layoutVrWindows();
+	if (document.activeElement !== proxy) focusXrKeyboardProxy(proxy);
+}
+
+// A text field in a VR window was pointed at: always summon the headset
+// system keyboard. The in-scene QWERTY is never opened from this path.
+function openVrKeyboard(field) {
+	if (!field || !xrSessionActive()) return;
+	openVrSystemKeyboard(field);
 }
 
 function closeVrKeyboard({ apply = true } = {}) {
@@ -14542,6 +14529,7 @@ function initVrWindows() {
 		onTextFieldFocus: (field) => openVrKeyboard(field),
 		onActivate: onVrWindowActivate
 	});
+	setHtmlTextFieldFocusHandler((field) => openVrKeyboard(field));
 	// Window chrome that only makes sense with a mouse is not clickable in VR.
 	const blockDesktopChrome = (el) => !!el.closest('#desktop-chat-minimize, .dchat-resize');
 	vrMainWindow = vrWindows.createWindow({ name: 'menu', source: desktopChat, parent: panelAnchor, blocked: blockDesktopChrome });

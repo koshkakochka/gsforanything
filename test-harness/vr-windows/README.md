@@ -1,6 +1,6 @@
 # VR windows: one html-in-canvas path + contrast
 
-Every VR window (the menu, the in-scene keyboard fallback, the head-locked Hide/Show UI
+Every VR window (the menu, the unused in-scene keyboard, the head-locked Hide/Show UI
 button) is a DOM element painted by `htmlInCanvas.js` and shown by
 `vrWindows.js`. `test.mjs` runs an IWER-emulated Meta Quest 3 session and checks:
 

@@ -282,7 +282,7 @@ scene
 │   └── controller 0 / controller 1    ← with ray lines
 ├── panelAnchor (identity when Fixed, eases after the head when Follow)
 │   ├── vrWindow:menu      ← the same #desktop-chat menu as desktop (all tabs)
-│   └── vrWindow:keyboard  ← in-scene QWERTY fallback (#gs-vr-keyboard), only if the headset has no system keyboard
+│   └── vrWindow:keyboard  ← unused in-scene QWERTY (#gs-vr-keyboard); focusing a field opens the headset system keyboard
 └── reticles (amber cursor rings)
 ```
 
@@ -338,12 +338,11 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
 
 ### Text & voice input
 
-- **Headset system keyboard**: clicking a text field in VR focuses an
+- **Headset system keyboard**: clicking a text field in VR focuses a real
   in-viewport proxy (`#gs-xr-kb-proxy`) so the headset / browser keyboard
   opens. Typed text, edits, backspace and Enter sync back into the painted
   field. The painted field itself stays parked off-screen (focusing it would
-  scroll the page). If `XRSession.isSystemKeyboardSupported` is false, the
-  in-scene QWERTY window (`vrWindow:keyboard`) is the fallback.
+  scroll the page). Focusing a text field does not open the in-scene QWERTY.
 - **Speech-to-text** prefers the browser Web Speech API
   (`SpeechRecognition` / `webkitSpeechRecognition`): continuous recognition,
   interim results, each final phrase sent to chat. If that API is missing
@@ -388,11 +387,11 @@ any user animation callbacks in `window._vrAnimations`, and renders the scene.
   rather than relying on DOM elements being visible in-headset.
 - **System keyboard in immersive sessions:** Quest Browser opens it when an
   HTML field is focused (`XRSession.isSystemKeyboardSupported`). GS focuses a
-  viewport proxy because VR window sources are parked off-screen. While the
-  keyboard is up the session is `visible-blurred`. DOM overlay is not required
-  for this path and is unreliable on Quest 3. Some Browser builds have frozen
-  or crashed when the sample keyboard was requested; if a session reports no
-  system keyboard, GS falls back to the in-scene QWERTY.
+  viewport proxy because VR window sources are parked off-screen. The proxy
+  is a real focusable field in the viewport, not a 2px hidden control. While
+  the keyboard is up the session is `visible-blurred`. DOM overlay is not
+  required for this path and is unreliable on Quest 3. Focusing a text field
+  opens that system keyboard and does not open the in-scene QWERTY.
 - **`window.requestAnimationFrame` is paused during immersive sessions** — anything
   frame-driven (VAD, locomotion) runs from `renderer.setAnimationLoop` instead.
 - **Head-locked content** (`hud` children) relies on camera-child rendering; the
