@@ -234,7 +234,9 @@ export function installAccountUi() {
 	const style = document.createElement("style");
 	style.id = "gs-account-style";
 	style.textContent = `
-		#gs-account-btn, #gs-account-vr { border: 0; border-radius: 8px; padding: 6px 10px; background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; font: inherit; }
+		#gs-account-btn, #gs-account-vr { border: 0; border-radius: 8px; padding: 6px 8px; background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; font: inherit; white-space: nowrap; flex: 0 0 auto; }
+		#desktop-chat-header-buttons { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+		#gs-menu-current-tab { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 		#gs-account-vr[hidden] { display: none !important; }
 		#gs-account-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 4000; align-items: center; justify-content: center; }
 		#gs-account-modal.visible { display: flex; }
