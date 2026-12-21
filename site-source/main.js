@@ -3146,6 +3146,13 @@ function ownerHeaders(id, extra = {}) {
 	const key = ownerKeyFor(id);
 	return key ? { ...extra, [OWNER_KEY_HEADER]: key } : extra;
 }
+function forgetOwnerKey(id) {
+	if (!id) return;
+	const all = ownedSceneKeys();
+	if (!(id in all)) return;
+	delete all[id];
+	try { localStorage.setItem(OWNED_SCENES_KEY, JSON.stringify(all)); } catch { /* storage blocked */ }
+}
 /** The community upload this scene was loaded from, when this browser holds its owner key. */
 function ownedUploadTarget() {
 	const id = activeScene?.communityId;
@@ -5102,8 +5109,51 @@ function fillCommunityOwnerActions(actions, cs) {
 		toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
 		toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
 		actions.appendChild(toggle);
+		const del = document.createElement('button');
+		del.type = 'button';
+		del.className = 'dchat-btn secondary dchat-community-delete-btn';
+		del.dataset.communityDelete = cs.id;
+		del.textContent = 'Delete';
+		del.title = 'You uploaded this scene: remove it from Community';
+		del.addEventListener('click', () => { deleteCommunityScene(cs); });
+		actions.appendChild(del);
 	}
 	GSMerge.decorateCommunityRow(actions, cs);
+}
+
+/** Creator-only: confirm, then DELETE with the owner key and refresh the list. */
+async function deleteCommunityScene(cs) {
+	if (!cs?.id || !ownerKeyFor(cs.id)) return false;
+	const name = cs.name || 'this scene';
+	const ok = await gsConfirm(
+		`Delete "${name}" from Community? The share link will stop working.`,
+		{ title: 'Delete scene', okLabel: 'Delete', cancelLabel: 'Cancel', danger: true }
+	);
+	if (!ok) return false;
+	try {
+		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
+			method: 'DELETE',
+			headers: ownerHeaders(cs.id),
+		});
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+		forgetOwnerKey(cs.id);
+		communityScenesCache = communityScenesCache.filter((s) => s && s.id !== cs.id);
+		if (communityListTotal > 0) communityListTotal -= 1;
+		const list = dchatCommunityList;
+		if (list && list._gsStore && list._gsStore.detailId === cs.id) list._gsStore.detailId = '';
+		const genres = document.getElementById('dchat-community-genres-list');
+		if (genres && genres._gsStore && genres._gsStore.detailId === cs.id) genres._gsStore.detailId = '';
+		renderCommunitySceneList(communityScenesCache);
+		refreshCommunityScenes();
+		updateStatus(`Deleted "${name}" from Community`, 'connected');
+		return true;
+	} catch (err) {
+		const message = (err && err.message) || 'Could not delete this scene';
+		updateStatus(`Delete error: ${message}`, 'error');
+		gsAlert(message, { title: 'Could not delete scene' });
+		return false;
+	}
 }
 
 function liveCommunityThumb(cs) {
