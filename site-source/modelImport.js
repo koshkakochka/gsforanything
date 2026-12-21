@@ -559,6 +559,7 @@ function fitAndPlace(root, transform, { splatPly = false } = {}) {
 	if (transform && Array.isArray(transform.position)) {
 		root.position.fromArray(transform.position);
 		if (transform.quaternion) root.quaternion.fromArray(transform.quaternion);
+		if (typeof transform.visible === 'boolean') root.visible = transform.visible;
 		if (transform.scale) {
 			const s = transform.scale;
 			root.scale.set(s[0] ?? 1, s[1] ?? s[0] ?? 1, s[2] ?? s[0] ?? 1);
@@ -593,7 +594,8 @@ function currentTransform(root) {
 	return {
 		position: root.position.toArray(),
 		quaternion: root.quaternion.toArray(),
-		scale: root.scale.toArray()
+		scale: root.scale.toArray(),
+		visible: root.visible !== false
 	};
 }
 
@@ -605,6 +607,7 @@ function applyTransformToObject(root, transform) {
 		const s = transform.scale;
 		root.scale.set(s[0] ?? 1, s[1] ?? 1, s[2] ?? 1);
 	}
+	if (typeof transform.visible === 'boolean') root.visible = transform.visible;
 }
 
 function buildCodeBlock(opts) {
@@ -626,7 +629,7 @@ function buildCodeBlock(opts) {
 		});
 		lines.push('\t},');
 	}
-	lines.push(`\ttransform: ${JSON.stringify(transform)}`);
+	lines.push(`\ttransform: ${transform ? JSON.stringify(transform) : 'null'}`);
 	lines.push('});');
 	return lines.join('\n');
 }
@@ -635,12 +638,17 @@ function replaceTransformInCode(code, transform) {
 	const needle = 'transform:';
 	const idx = code.lastIndexOf(needle);
 	if (idx < 0) return code;
-	// Replace the following JSON object.
+	// Replace the following JSON object, or the null/undefined placeholder
+	// written before the first placement is known.
 	let i = idx + needle.length;
 	while (i < code.length && /\s/.test(code[i])) i++;
+	const start = i;
+	if (code.startsWith('undefined', i) || code.startsWith('null', i)) {
+		const token = code.startsWith('undefined', i) ? 'undefined' : 'null';
+		return code.slice(0, start) + JSON.stringify(transform) + code.slice(i + token.length);
+	}
 	if (code[i] !== '{') return code;
 	let depth = 0;
-	const start = i;
 	for (; i < code.length; i++) {
 		const c = code[i];
 		if (c === '{') depth++;
@@ -1180,6 +1188,10 @@ async function addImportBlock({ id, name, format, data, files, transform }) {
 	const persistFiles = files ? persistableFiles(files) : undefined;
 	const code = buildCodeBlock({ id, name, format, data: persistData, files: persistFiles, transform });
 	await window.gsSessionCode.add(code);
+	// The block runs before a pose exists, so write the placed transform
+	// back now. Save and Re-run then restore this model where the user left it.
+	const handle = models.get(id);
+	if (handle) persistHandle(handle);
 }
 
 async function importUserFiles(fileList) {
