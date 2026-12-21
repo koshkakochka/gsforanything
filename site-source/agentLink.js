@@ -187,6 +187,8 @@ export function createAgentLink(hooks) {
 		const pairStatus = document.getElementById("gs-chatbots-pair-status");
 		const pairCode = document.getElementById("gs-chatbots-pair-code");
 		const pairBtn = document.getElementById("gs-chatbots-pair");
+		const botsSummary = document.getElementById("gs-chatbots-agent-summary");
+		if (botsSummary) botsSummary.textContent = agentSummary();
 		if (pairStatus) pairStatus.textContent = view.status;
 		if (pairCode) {
 			pairCode.textContent = view.showCode ? (view.code || "") : "";

@@ -6,7 +6,8 @@ import { callEnabledTool, enabledToolDefs, fillMcpCall, MCP_MAX_STEPS } from "./
 import { isAbortError, iterateNormalizedSse } from "./llmStream.js";
 
 const COLORS = ["#f472b6", "#38bdf8", "#a3e635", "#fbbf24", "#c4b5fd", "#fb7185", "#2dd4bf", "#fdba74"];
-const CHATBOT_MODEL_DEFAULT = "openai-sol";
+const CHATBOT_MODEL_DEFAULT = "agent";
+const CHATBOT_MODEL_FALLBACK = "openai-sol";
 const GENERATED = ["Nova", "Pip", "Lumen", "Moss", "Quinn", "Wren", "Sable", "Indy"];
 
 export function splitEmotion(raw) {
@@ -179,12 +180,33 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	}
 
 	function useAgent() {
+		const model = document.getElementById("gs-chatbots-model")?.value || "";
+		if (model) return model === "agent";
 		return !!document.getElementById("gs-chatbots-use-agent")?.checked;
 	}
 
 	function selectedModel() {
 		const chosen = document.getElementById("gs-chatbots-model")?.value || "";
-		return chosen || CHATBOT_MODEL_DEFAULT;
+		if (chosen && chosen !== "agent") return chosen;
+		return CHATBOT_MODEL_FALLBACK;
+	}
+
+	function syncAgentChoice(fromModel) {
+		const modelSel = document.getElementById("gs-chatbots-model");
+		const useBox = document.getElementById("gs-chatbots-use-agent");
+		if (!modelSel || !useBox) return;
+		if (fromModel) useBox.checked = modelSel.value === "agent";
+		else if (useBox.checked) modelSel.value = "agent";
+		else if (modelSel.value === "agent") {
+			const fallback = [...modelSel.options].find((opt) => opt.value === CHATBOT_MODEL_FALLBACK && !opt.disabled)
+				|| [...modelSel.options].find((opt) => opt.value !== "agent" && !opt.disabled);
+			if (fallback) modelSel.value = fallback.value;
+		}
+		modelSel.disabled = false;
+		try {
+			localStorage.setItem("gs.chatbots.useAgent", useBox.checked ? "1" : "0");
+			if (modelSel.value) localStorage.setItem("gs.chatbots.model", modelSel.value);
+		} catch { /* storage blocked */ }
 	}
 
 	function botUsesMcp(bot) {
@@ -236,7 +258,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	async function askAgent(bot) {
 		const link = typeof getAgent === "function" ? getAgent() : null;
 		if (!link?.isPaired?.()) {
-			throw new Error("No external agent is paired. Use Pair agent, or turn off Use external agent.");
+			throw new Error("No external agent is paired. Use Pair agent, or choose a built-in chatbot model.");
 		}
 		const payload = {
 			id: bot.id,
@@ -545,6 +567,25 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		}
 	});
 
+	const bindFold = (toggleId, rowId) => {
+		const toggle = document.getElementById(toggleId);
+		const row = document.getElementById(rowId);
+		toggle?.addEventListener("click", () => {
+			const open = !row.classList.contains("is-open");
+			if (open) {
+				for (const other of document.querySelectorAll("#dchat-panel-chatbots .gs-chatbots-fold.is-open")) {
+					if (other === row) continue;
+					other.classList.remove("is-open");
+					other.querySelector(".gs-chatbots-fold-toggle")?.setAttribute("aria-expanded", "false");
+				}
+			}
+			row.classList.toggle("is-open", open);
+			toggle.setAttribute("aria-expanded", open ? "true" : "false");
+		});
+	};
+	bindFold("gs-chatbots-agent-toggle", "gs-chatbots-agent-row");
+	bindFold("gs-chatbots-mcp-toggle", "gs-chatbots-mcp-row");
+
 	document.getElementById("gs-chatbots-pair")?.addEventListener("click", () => {
 		const connect = document.getElementById("desktop-agent-connect");
 		const newer = document.getElementById("desktop-agent-new");
@@ -561,16 +602,12 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	const useBox = document.getElementById("gs-chatbots-use-agent");
 	const modelSel = document.getElementById("gs-chatbots-model");
 	if (useBox) {
-		try { useBox.checked = localStorage.getItem("gs.chatbots.useAgent") === "1"; } catch { /* storage blocked */ }
-		useBox.addEventListener("change", () => {
-			try { localStorage.setItem("gs.chatbots.useAgent", useBox.checked ? "1" : "0"); } catch { /* storage blocked */ }
-			if (modelSel) modelSel.disabled = useBox.checked;
-		});
-		if (modelSel) modelSel.disabled = useBox.checked;
+		useBox.addEventListener("change", () => syncAgentChoice(false));
 	}
 	if (modelSel) {
 		fetch("/api/backends").then((res) => res.json()).then((data) => {
 			const savedRaw = (() => { try { return localStorage.getItem("gs.chatbots.model") || ""; } catch { return ""; } })();
+			const savedAgent = (() => { try { return localStorage.getItem("gs.chatbots.useAgent"); } catch { return null; } })();
 			const saved = savedRaw === "ollama" ? "" : savedRaw;
 			modelSel.innerHTML = "";
 			let first = "";
@@ -588,15 +625,15 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			window.gsRegroupModelSelect?.(modelSel);
 			window.gsRefreshTokenBudget?.();
 			const usable = (id) => id && id !== "ollama" && [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
-			const fallbackDefault = (data.default === "ollama" ? "" : data.default) || "";
-			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || fallbackDefault || ""));
-			if (savedRaw === "ollama" && modelSel.value) {
-				try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }
-			}
+			const fallbackDefault = (data.default === "ollama" || data.default === "agent" ? "" : data.default) || "";
+			let wanted = CHATBOT_MODEL_DEFAULT;
+			if (usable(saved)) wanted = saved;
+			else if (savedAgent === "0") wanted = usable(CHATBOT_MODEL_FALLBACK) ? CHATBOT_MODEL_FALLBACK : (first || fallbackDefault || "");
+			modelSel.value = usable(wanted) ? wanted : (usable(CHATBOT_MODEL_FALLBACK) ? CHATBOT_MODEL_FALLBACK : (first || fallbackDefault || ""));
+			if (useBox) useBox.checked = modelSel.value === "agent";
+			modelSel.disabled = false;
 		}).catch(() => {});
-		modelSel.addEventListener("change", () => {
-			try { localStorage.setItem("gs.chatbots.model", modelSel.value); } catch { /* storage blocked */ }
-		});
+		modelSel.addEventListener("change", () => syncAgentChoice(true));
 	}
 
 	window.GS = window.GS || {};
