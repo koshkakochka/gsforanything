@@ -7,7 +7,7 @@ The agent can use the normal GS MCP tools. Main chat and chatbot chat stay on se
 - `gs_wait` / `gs_transcript` with `channel=chatbot` see `GS_CHATBOT_TURN`. Omit `channel` to see both main chat and chatbot events.
 - `gs_reply`, `gs_send`, and `gs_mirror` default to the main Scene chat.
 - `gs_chatbot_reply` answers the chatbot and can pass `botId`.
-- If the agent does not poll, save a webhook with `gs_set_chat_webhook` or the webhook field on that agent. GS POSTs the turn, including `channel`, so the agent can wake, then reply.
+- If the agent does not poll, save a webhook with `gs_set_chat_webhook` or the webhook field on that agent. GS POSTs the turn, including `channel`, so the agent can wake, then reply. Pass `secret` when the receiver requires `Authorization: Bearer <secret>`.
 
 ## Live check
 

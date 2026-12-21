@@ -271,6 +271,7 @@ export function createAgentHub(options = {}) {
 				scene: s.scene,
 				clientIds: s.clientIds,
 				chatWebhook: s.chatWebhook || null,
+				chatWebhookSecret: s.chatWebhookSecret || null,
 			})),
 		};
 	}
@@ -302,6 +303,7 @@ export function createAgentHub(options = {}) {
 				scene: row.scene || null,
 				clientIds: Array.isArray(row.clientIds) ? row.clientIds : [],
 				chatWebhook: typeof row.chatWebhook === "string" ? row.chatWebhook : null,
+				chatWebhookSecret: typeof row.chatWebhookSecret === "string" && row.chatWebhookSecret ? row.chatWebhookSecret : null,
 			};
 			sessions.set(session.id, session);
 			if (session.pairingCode && session.pairingExpiresAt > now()) indexCode(session);
@@ -449,6 +451,7 @@ export function createAgentHub(options = {}) {
 			expiresAt: new Date(session.hardExpiresAt).toISOString(),
 			cursor: session.cursor,
 			chatWebhook: session.chatWebhook || "",
+			chatWebhookHasSecret: !!session.chatWebhookSecret,
 			messageCount: session.events.filter((ev) => ev.type === "message").length,
 			scene: publicSceneStub(session.scene),
 			store: storeLabel,
@@ -515,6 +518,7 @@ export function createAgentHub(options = {}) {
 			scene: null,
 			clientIds: [],
 			chatWebhook: null,
+			chatWebhookSecret: null,
 		};
 		sessions.set(session.id, session);
 		indexCode(session);
@@ -628,6 +632,7 @@ export function createAgentHub(options = {}) {
 		session.mcpClientToken = null;
 		session.agentName = null;
 		session.chatWebhook = null;
+		session.chatWebhookSecret = null;
 		session.lastActivity = now();
 		pushEvent(session, { type: "status", paired: false, agentName: null });
 		mutate();
@@ -654,6 +659,16 @@ export function createAgentHub(options = {}) {
 		if (url.username || url.password) return { error: "Webhook URL cannot include a username or password." };
 		if (!url.hostname) return { error: "Webhook URL needs a host." };
 		return { url: url.toString() };
+	}
+
+	function parseChatWebhookSecret(value) {
+		if (value === undefined) return { omitted: true };
+		if (value == null || String(value).trim() === "") return { secret: "" };
+		if (typeof value !== "string") return { error: "Webhook secret must be a string." };
+		const secret = value.trim();
+		if (secret.length > 2048) return { error: "Webhook secret is too long." };
+		if (/[\r\n]/.test(secret)) return { error: "Webhook secret cannot include line breaks." };
+		return { secret };
 	}
 
 	function channelMatches(session, channel, message) {
@@ -706,12 +721,23 @@ export function createAgentHub(options = {}) {
 		return pending.filter((ev) => ev.cursor > after).map((ev) => publicPending(ev, "chatbot"));
 	}
 
-	function setChatWebhook(sessionId, token, url) {
+	function setChatWebhook(sessionId, token, url, secret) {
 		const found = requireSession(sessionId, token);
 		if (!found.ok) return found;
 		const parsed = parseChatWebhookUrl(url);
 		if (parsed.error) return fail(400, parsed.error);
-		found.session.chatWebhook = parsed.url || null;
+		if (!parsed.url) {
+			found.session.chatWebhook = null;
+			found.session.chatWebhookSecret = null;
+		} else {
+			const parsedSecret = parseChatWebhookSecret(secret);
+			if (parsedSecret.error) return fail(400, parsedSecret.error);
+			found.session.chatWebhook = parsed.url;
+			// Omitting secret keeps a previously stored key so a URL-only save
+			// (the GS window, older MCP clients) does not drop Bearer auth.
+			// Pass secret: "" to clear the key while leaving the URL in place.
+			if (!parsedSecret.omitted) found.session.chatWebhookSecret = parsedSecret.secret || null;
+		}
 		found.session.lastActivity = now();
 		mutate();
 		return {
@@ -719,6 +745,7 @@ export function createAgentHub(options = {}) {
 			url: found.session.chatWebhook || "",
 			sessionId: found.session.id,
 			agentName: found.session.agentName || "",
+			chatWebhookHasSecret: !!found.session.chatWebhookSecret,
 		};
 	}
 
@@ -755,9 +782,11 @@ export function createAgentHub(options = {}) {
 			...(message.botName ? { botName: message.botName } : {}),
 		};
 		try {
+			const headers = { "content-type": "application/json", "user-agent": "GS-chat-webhook" };
+			if (session.chatWebhookSecret) headers.authorization = `Bearer ${session.chatWebhookSecret}`;
 			const res = await fetchImpl(session.chatWebhook, {
 				method: "POST",
-				headers: { "content-type": "application/json", "user-agent": "GS-chat-webhook" },
+				headers,
 				body: JSON.stringify(payload),
 				signal: AbortSignal.timeout(8000),
 			});
