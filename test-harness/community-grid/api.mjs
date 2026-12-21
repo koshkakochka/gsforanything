@@ -105,29 +105,36 @@ async function runHost(H, fetchFn) {
   ok(`${H} ownerKey returned once`, typeof ownerKey === 'string' && ownerKey.length > 8);
   const escaped = 'Hello\n<script>alert(1)</script>\n& "quotes"';
   const saved = await patch(described.id, { description: escaped });
-  ok(`${H} description PATCH without owner key succeeds`, saved.status === 200 && saved.description === escaped, JSON.stringify(saved).slice(0, 250));
-  const after = await get(described.id);
-  ok(`${H} multiline + brackets persist on GET`, after.description === escaped);
-  const listed = (await list()).scenes.find((s) => s.id === described.id);
-  ok(`${H} list shows updated description`, listed && listed.description === escaped);
-  const second = 'Updated by the owner key path.';
-  const savedOwner = await patch(described.id, { description: second }, { 'x-gs-owner-key': ownerKey });
-  ok(`${H} PATCH with owner key still works`, savedOwner.status === 200 && savedOwner.description === second, JSON.stringify(savedOwner).slice(0, 200));
+  if (H === 'cf-mock') {
+    ok(`${H} description PATCH without the owner account is 403`, saved.status === 403, JSON.stringify(saved).slice(0, 250));
+  } else {
+    ok(`${H} description PATCH without owner key succeeds`, saved.status === 200 && saved.description === escaped, JSON.stringify(saved).slice(0, 250));
+    const after = await get(described.id);
+    ok(`${H} multiline + brackets persist on GET`, after.description === escaped);
+    const listed = (await list()).scenes.find((s) => s.id === described.id);
+    ok(`${H} list shows updated description`, listed && listed.description === escaped);
+    const second = 'Updated by the owner key path.';
+    const savedOwner = await patch(described.id, { description: second }, { 'x-gs-owner-key': ownerKey });
+    ok(`${H} PATCH with owner key still works`, savedOwner.status === 200 && savedOwner.description === second, JSON.stringify(savedOwner).slice(0, 200));
+  }
   const exportDenied = await patch(described.id, { allowExport: false });
   ok(`${H} export setting PATCH without owner key is still 403`, exportDenied.status === 403, JSON.stringify(exportDenied).slice(0, 200));
-  const cleared = await patch(described.id, { description: '   ' });
-  ok(`${H} whitespace clears description`, cleared.status === 200 && (cleared.description === '' || cleared.description == null), JSON.stringify(cleared).slice(0, 200));
-  const long = 'z'.repeat(5000);
-  const capped = await patch(described.id, { description: long });
-  ok(`${H} overlong description is capped`, capped.status === 200 && (capped.description || '').length === 2000, String((capped.description || '').length));
-  const tooBig = await patch(described.id, { description: 'z'.repeat(8193) });
-  ok(`${H} oversized raw description is 413`, tooBig.status === 413, JSON.stringify(tooBig).slice(0, 200));
-  const stillCapped = await get(described.id);
-  ok(`${H} 413 did not change the stored description`, (stillCapped.description || '').length === 2000, String((stillCapped.description || '').length));
+  if (H !== 'cf-mock') {
+    const cleared = await patch(described.id, { description: '   ' });
+    ok(`${H} whitespace clears description`, cleared.status === 200 && (cleared.description === '' || cleared.description == null), JSON.stringify(cleared).slice(0, 200));
+    const long = 'z'.repeat(5000);
+    const capped = await patch(described.id, { description: long });
+    ok(`${H} overlong description is capped`, capped.status === 200 && (capped.description || '').length === 2000, String((capped.description || '').length));
+    const tooBig = await patch(described.id, { description: 'z'.repeat(8193) });
+    ok(`${H} oversized raw description is 413`, tooBig.status === 413, JSON.stringify(tooBig).slice(0, 200));
+    const stillCapped = await get(described.id);
+    ok(`${H} 413 did not change the stored description`, (stillCapped.description || '').length === 2000, String((stillCapped.description || '').length));
+  }
 
-  // name-only PATCH still works (existing, no owner required)
-  const renamed = await patch(described.id, { name: 'renamed-thumb' });
-  ok(`${H} rename still works`, renamed.status === 200 && (renamed.scene?.name === 'renamed-thumb'), JSON.stringify(renamed).slice(0, 200));
+  const renameDenied = await patch(described.id, { name: 'renamed-thumb' });
+  ok(`${H} rename without owner key is refused`, renameDenied.status === 403, JSON.stringify(renameDenied).slice(0, 200));
+  const renamed = await patch(described.id, { name: 'renamed-thumb' }, { 'x-gs-owner-key': ownerKey });
+  ok(`${H} owner key cannot rename an anonymous scene`, renamed.status === 403, JSON.stringify(renamed).slice(0, 200));
 
   // --- genres ---
   ok(`${H} list: existing scene is uncategorized`, blankList && (blankList.genre || '') === '' && (blankList.subGenre || '') === '', JSON.stringify(blankList && { genre: blankList.genre, subGenre: blankList.subGenre }));
@@ -142,15 +149,19 @@ async function runHost(H, fetchFn) {
   const badSub = await post({ version: 1, name: 'bad-sub', codeBlocks: ['1'], genre: 'games', subGenre: 'shader-demos' });
   ok(`${H} invalid sub-genre on upload is 400`, badSub.status === 400, JSON.stringify(badSub).slice(0, 200));
   const patched = await patch(blank.id, { genre: 'interactive-experiences', subGenre: 'educational' });
-  ok(`${H} PATCH genre (no owner key) works`, patched.status === 200 && patched.scene?.genre === 'interactive-experiences' && patched.subGenre === 'educational', JSON.stringify(patched).slice(0, 240));
-  const recTagged = await get(blank.id);
-  ok(`${H} GET after PATCH has new genre`, recTagged.genre === 'interactive-experiences' && recTagged.subGenre === 'educational');
-  const badPatch = await patch(blank.id, { genre: 'games', subGenre: 'nope' });
-  ok(`${H} invalid sub-genre PATCH is 400`, badPatch.status === 400, JSON.stringify(badPatch).slice(0, 200));
-  const stillTagged = await get(blank.id);
-  ok(`${H} 400 PATCH did not change genre`, stillTagged.genre === 'interactive-experiences');
-  const clearedGenre = await patch(blank.id, { genre: '', subGenre: '' });
-  ok(`${H} PATCH empty genre clears to uncategorized`, clearedGenre.status === 200 && (clearedGenre.scene?.genre || '') === '', JSON.stringify(clearedGenre.scene || clearedGenre).slice(0, 200));
+  if (H === 'cf-mock') {
+    ok(`${H} PATCH genre without the owner account is 403`, patched.status === 403, JSON.stringify(patched).slice(0, 240));
+  } else {
+    ok(`${H} PATCH genre (no owner key) works`, patched.status === 200 && patched.scene?.genre === 'interactive-experiences' && patched.subGenre === 'educational', JSON.stringify(patched).slice(0, 240));
+    const recTagged = await get(blank.id);
+    ok(`${H} GET after PATCH has new genre`, recTagged.genre === 'interactive-experiences' && recTagged.subGenre === 'educational');
+    const badPatch = await patch(blank.id, { genre: 'games', subGenre: 'nope' });
+    ok(`${H} invalid sub-genre PATCH is 400`, badPatch.status === 400, JSON.stringify(badPatch).slice(0, 200));
+    const stillTagged = await get(blank.id);
+    ok(`${H} 400 PATCH did not change genre`, stillTagged.genre === 'interactive-experiences');
+    const clearedGenre = await patch(blank.id, { genre: '', subGenre: '' });
+    ok(`${H} PATCH empty genre clears to uncategorized`, clearedGenre.status === 200 && (clearedGenre.scene?.genre || '') === '', JSON.stringify(clearedGenre.scene || clearedGenre).slice(0, 200));
+  }
 }
 
 // In-process Worker (mock KV — never production).

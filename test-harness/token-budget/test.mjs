@@ -69,9 +69,12 @@ const models = modelsFromBackends({
   claude: { provider: 'claude', label: 'Claude' },
   'openai-sol': { provider: 'openai', label: 'GPT' },
   agent: { provider: 'agent', label: 'Agent' },
+  'gemini-flash': { provider: 'gemini', label: 'Gemini Flash' },
 }, after.providers);
 assert.equal(models.claude.remaining, 5_000_000 - 1200);
 assert.equal(models['openai-sol'].outOfCredits, true);
 assert.equal(models.agent, undefined);
+assert.equal(models['gemini-flash'].provider, 'google');
+assert.equal(models['gemini-flash'].remaining, after.providers.google.remaining);
 
 console.log('token-budget unit tests passed');

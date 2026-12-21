@@ -93,7 +93,7 @@ for (const [H, base] of HOSTS) {
   await tab(a, 'share'); await a.click('[data-share="link"]'); await sleep(1200); await a.click('#share-close-btn').catch(() => {});
   ok(`${H} unchanged scene + HDRI share reuses the upload`, morePosts === 0, String(morePosts));
   await a.browserContext().close();
-  await fetch(`${base}/api/community-scenes/${up.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: FILE_NAME }) });
+  await fetch(`${base}/api/community-scenes/${up.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-gs-owner-key': up.ownerKey }, body: JSON.stringify({ name: FILE_NAME }) });
 
   // 2. Fresh browser opens the editor link: HDRI restored
   const e = await newPage(base, `/e/${up.id}`);

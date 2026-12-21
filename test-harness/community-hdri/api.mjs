@@ -45,7 +45,7 @@ for (const [H, base] of HOSTS) {
   const bigRes = await fetch(`${base}/api/community-scenes/${big.id}/hdri`, { method: 'PUT', body: Buffer.alloc(21 * 1024 * 1024, 1) });
   ok(`${H} >20 MB HDRI refused (413)`, bigRes.status === 413, String(bigRes.status));
   // Rename keeps environmentHdri
-  await fetch(`${base}/api/community-scenes/${fl.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'hdri-file-renamed' }) });
+  await fetch(`${base}/api/community-scenes/${fl.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-gs-owner-key': fl.ownerKey }, body: JSON.stringify({ name: 'hdri-file-renamed' }) });
   const rr = await get(base, fl.id);
   ok(`${H} rename keeps environmentHdri + HDRI`, rr.name === 'hdri-file-renamed' && rr.environmentHdri?.url === frec.environmentHdri.url && (await fetch(`${base}${rr.environmentHdri.url}`)).ok);
   if (H.startsWith('vercel')) {

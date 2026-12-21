@@ -33,6 +33,7 @@ import { installTts } from './tts.js';
 import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
+import { installAccountUi } from './userAccountUi.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -1210,8 +1211,7 @@ refocusBtn.addEventListener('click', (e) => {
 	refocusCamera();
 });
 xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
-document.body.appendChild(refocusBtn);
-refocusBtn.classList.add('gs-refocus-float');
+if (gsDock) gsDock.insertBefore(refocusBtn, rerunBtn);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -3146,10 +3146,32 @@ function ownerHeaders(id, extra = {}) {
 	const key = ownerKeyFor(id);
 	return key ? { ...extra, [OWNER_KEY_HEADER]: key } : extra;
 }
+function sceneOwnerId(cs) {
+	return String(cs?.ownerId || cs?.ownerUserId || '').trim();
+}
+function listedCommunityScene(id) {
+	if (!id) return null;
+	const listed = communityScenesCache.find((s) => s && s.id === id);
+	if (listed) return listed;
+	if (activeScene?.communityId === id) return activeScene;
+	return null;
+}
+function communitySceneOwned(cs) {
+	const user = window.gsAccount?.user?.();
+	const ownerId = sceneOwnerId(cs);
+	return !!(ownerId && user?.id && ownerId === user.id);
+}
+function forgetOwnerKey(id) {
+	if (!id) return;
+	const all = ownedSceneKeys();
+	if (!(id in all)) return;
+	delete all[id];
+	try { localStorage.setItem(OWNED_SCENES_KEY, JSON.stringify(all)); } catch { /* storage blocked */ }
+}
 /** The community upload this scene was loaded from, when this browser holds its owner key. */
 function ownedUploadTarget() {
 	const id = activeScene?.communityId;
-	if (!id || !ownerKeyFor(id)) return null;
+	if (!id || !communitySceneOwned(listedCommunityScene(id))) return null;
 	const listed = communityScenesCache.find((s) => s.id === id) || null;
 	const version = listed?.version || activeScene.communityVersion || 1;
 	return {
@@ -4428,6 +4450,10 @@ function hideShareModal() {
 let renameHandle = null;
 function showRenameModal(cs, kind = 'scene') {
 	if (displayOnlyMode || !cs) return;
+	if (kind !== 'theme' && !communitySceneOwned(cs)) {
+		updateStatus('Only the scene\'s creator can rename it', 'error');
+		return;
+	}
 	pendingRename = cs;
 	pendingRenameKind = kind === 'theme' ? 'theme' : 'scene';
 	renameHandle = openGsModal({
@@ -4577,7 +4603,8 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		thumbWarning = (err && err.message) || 'Thumbnail capture failed';
 	}
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
-	const authorName = communityDisplayName();
+	const account = window.gsAccount?.user?.();
+	const authorName = (account && (account.name || account.handle || account.username)) || communityDisplayName();
 	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };
 	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
 	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
@@ -4698,7 +4725,7 @@ function shareCurrentScene() {
 
 /** Creator-only: turn exports on/off for an uploaded scene (PATCH with the owner key). */
 async function setCommunitySceneAllowExport(cs, allowExport) {
-	if (!cs?.id || !ownerKeyFor(cs.id)) return false;
+	if (!cs?.id || !communitySceneOwned(cs)) return false;
 	try {
 		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
 			method: 'PATCH',
@@ -4862,7 +4889,7 @@ function autosizeCommunityDesc(ta) {
 
 /** Save a Community scene's description (PATCH). Same as rename: no owner key required. The key is still sent when this browser has it. */
 async function setCommunitySceneDescription(cs, description) {
-	if (!cs?.id) return false;
+	if (!cs?.id || !communitySceneOwned(cs)) return false;
 	const text = sanitizeDescription(description);
 	try {
 		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
@@ -4931,7 +4958,7 @@ function bindCommunityDescription(wrap, cs) {
 		ta.classList.add('is-readonly');
 		ta.classList.toggle('is-empty', !saved);
 		ta.value = saved;
-		editBtn.hidden = false;
+		editBtn.hidden = !communitySceneOwned(cs);
 		saveBtn.hidden = true;
 		cancelBtn.hidden = true;
 		wrap.classList.remove('is-dirty', 'is-editing');
@@ -4940,6 +4967,7 @@ function bindCommunityDescription(wrap, cs) {
 	};
 
 	const applyEdit = () => {
+		if (!communitySceneOwned(cs)) return;
 		if (editing) return;
 		editing = true;
 		ta.readOnly = false;
@@ -5007,7 +5035,7 @@ function bindCommunityDescription(wrap, cs) {
 
 /** Save a Community scene's genre (PATCH). Same permission as descriptions: anyone can tag or retag. */
 async function setCommunitySceneGenre(cs, tagged) {
-	if (!cs?.id) return false;
+	if (!cs?.id || !communitySceneOwned(cs)) return false;
 	const value = sanitizeGenre(tagged);
 	if (value.error) {
 		updateStatus(`Genre error: ${value.error}`, 'error');
@@ -5066,7 +5094,7 @@ function communityThumbUrl(cs) {
 }
 
 function fillCommunityOwnerActions(actions, cs) {
-	const owned = !!ownerKeyFor(cs.id);
+	const owned = communitySceneOwned(cs);
 	const exportsOff = cs.allowExport === false;
 	if (exportsOff) {
 		const badge = document.createElement('span');
@@ -5102,8 +5130,53 @@ function fillCommunityOwnerActions(actions, cs) {
 		toggle.title = exportsOff ? 'You uploaded this scene: let others export it' : 'You uploaded this scene: stop others exporting it';
 		toggle.addEventListener('click', () => setCommunitySceneAllowExport(cs, exportsOff));
 		actions.appendChild(toggle);
+		const del = document.createElement('button');
+		del.type = 'button';
+		del.className = 'dchat-btn secondary dchat-community-delete-btn';
+		del.dataset.communityDelete = cs.id;
+		del.textContent = 'Delete';
+		del.title = 'You uploaded this scene: remove it from Community';
+		del.addEventListener('click', () => { deleteCommunityScene(cs); });
+		actions.appendChild(del);
 	}
 	GSMerge.decorateCommunityRow(actions, cs);
+}
+
+/** Creator-only: confirm, then DELETE with the owner key or signed-in account. */
+async function deleteCommunityScene(cs) {
+	if (!cs?.id || !communitySceneOwned(cs)) return false;
+	const name = cs.name || 'this scene';
+	const ok = await gsConfirm(
+		`Delete "${name}" from Community? The share link will stop working.`,
+		{ title: 'Delete scene', okLabel: 'Delete', cancelLabel: 'Cancel', danger: true }
+	);
+	if (!ok) return false;
+	try {
+		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
+			method: 'DELETE',
+			credentials: 'include',
+			headers: ownerHeaders(cs.id),
+		});
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+		forgetOwnerKey(cs.id);
+		communityScenesCache = communityScenesCache.filter((s) => s && s.id !== cs.id);
+		if (communityListTotal > 0) communityListTotal -= 1;
+		const list = dchatCommunityList;
+		if (list && list._gsStore && list._gsStore.detailId === cs.id) list._gsStore.detailId = '';
+		const genres = document.getElementById('dchat-community-genres-list');
+		if (genres && genres._gsStore && genres._gsStore.detailId === cs.id) genres._gsStore.detailId = '';
+		renderCommunitySceneList(communityScenesCache);
+		refreshCommunityScenes();
+		window.gsAccount?.refresh?.();
+		updateStatus(`Deleted "${name}" from Community`, 'connected');
+		return true;
+	} catch (err) {
+		const message = (err && err.message) || 'Could not delete this scene';
+		updateStatus(`Delete error: ${message}`, 'error');
+		gsAlert(message, { title: 'Could not delete scene' });
+		return false;
+	}
 }
 
 function liveCommunityThumb(cs) {
@@ -5156,7 +5229,7 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 			const key = communitySceneKeyFrom(cs);
 			return !!(key && activeScene?.communityKey === key);
 		},
-		isOwner: (cs) => !!ownerKeyFor(cs.id),
+		isOwner: (cs) => communitySceneOwned(cs),
 		onPlay: (cs) => { loadCommunityScene(cs).catch(() => {}); },
 		onShare: (cs) => showShareModal(sharePayloadFromMeta(cs)),
 		onRename: (cs) => showRenameModal(cs),
@@ -5304,6 +5377,10 @@ function communitySceneFields(data, key) {
 		exportLocked: !communityAllowExport && !data.isOwner,
 		communityKey: key,
 		communityId: data.id || (key.startsWith('id:') ? key.slice(3) : null),
+		ownerId: data.ownerId || data.ownerUserId || '',
+		ownerUserId: data.ownerUserId || data.ownerId || '',
+		ownerName: data.ownerName || '',
+		authorName: data.authorName || '',
 		communityVersion: uploadVersionOf(data),
 		communityGenre: data.genre || '',
 		communitySubGenre: data.subGenre || '',
@@ -5403,6 +5480,11 @@ async function renameCommunityScene() {
 		hideRenameModal();
 		return;
 	}
+	if (kind !== 'theme' && !communitySceneOwned(cs)) {
+		hideRenameModal();
+		updateStatus('Only the scene\'s creator can rename it', 'error');
+		return;
+	}
 	if (!name) {
 		updateStatus('Name cannot be empty', 'error');
 		return;
@@ -5423,7 +5505,8 @@ async function renameCommunityScene() {
 		}
 		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
 			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json' },
+			credentials: 'include',
+			headers: ownerHeaders(cs.id, { 'Content-Type': 'application/json' }),
 			body: JSON.stringify({ name })
 		});
 		const data = await res.json();
@@ -8900,72 +8983,15 @@ function syncVisualViewportPin() {
 window.gsSyncVisualViewportPin = syncVisualViewportPin;
 
 function placeRefocusButton() {
-	const pin = syncVisualViewportPin();
+	syncVisualViewportPin();
 	touchGame.place();
 	const btn = refocusBtn;
-	if (!btn) return;
-	const chat = document.getElementById('desktop-chat');
-	const chatOpen = chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode;
 	const dock = document.getElementById('gs-dock');
-	// While the chat is open, sit in its header next to Re-run. A floating
-	// button on a phone lands on top of the messages.
-	if (chatOpen && dock) {
-		btn.classList.remove('gs-refocus-float');
-		btn.style.left = '';
-		btn.style.top = '';
-		btn.style.right = '';
-		btn.style.bottom = '';
-		btn.style.transform = '';
-		const rerun = document.getElementById('gs-rerun-btn');
-		if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
-			dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
-		}
-		return;
+	if (!btn || !dock) return;
+	const rerun = document.getElementById('gs-rerun-btn');
+	if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
+		dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
 	}
-	btn.classList.add('gs-refocus-float');
-	if (btn.parentNode !== document.body) document.body.appendChild(btn);
-	const margin = 16;
-	const vw = pin.width;
-	const vh = pin.height;
-	btn.style.right = 'auto';
-	btn.style.transform = 'none';
-	const blockers = [];
-	const add = (el) => {
-		if (!el) return;
-		const style = getComputedStyle(el);
-		if (style.display === 'none' || style.visibility === 'hidden') return;
-		const r = el.getBoundingClientRect();
-		if (r.width < 2 || r.height < 2) return;
-		blockers.push(r);
-	};
-	if (chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode) add(chat);
-	add(document.getElementById('ui-toggle'));
-	add(document.getElementById('gs-stick-left'));
-	add(document.getElementById('gs-stick-right'));
-	add(document.getElementById('gs-touch-stick'));
-	add(document.getElementById('gs-touch-dpad'));
-	add(document.getElementById('gs-touch-actions'));
-	add(document.getElementById('mobile-xr-walk'));
-	add(document.getElementById('mobile-xr-exit'));
-	const bw = btn.offsetWidth || 96;
-	const bh = btn.offsetHeight || 44;
-	const hits = (x, y) => blockers.some((r) => x < r.right && x + bw > r.left && y < r.bottom && y + bh > r.top);
-	const spots = [
-		[(vw - bw) / 2, vh - bh - margin],
-		[(vw - bw) / 2, vh - bh - margin - 120],
-		[vw - bw - margin, (vh - bh) / 2],
-		[margin, vh - bh - margin],
-		[vw - bw - margin, margin],
-	];
-	let spot = spots[0];
-	for (const candidate of spots) {
-		const x = Math.max(margin, Math.min(vw - bw - margin, candidate[0]));
-		const y = Math.max(margin, Math.min(vh - bh - margin, candidate[1]));
-		if (!hits(x, y)) { spot = [x, y]; break; }
-	}
-	btn.style.left = `${Math.round(pin.left + spot[0])}px`;
-	btn.style.top = `${Math.round(pin.top + spot[1])}px`;
-	btn.style.bottom = 'auto';
 }
 window.addEventListener('resize', () => placeRefocusButton());
 placeRefocusButton();
@@ -11681,10 +11707,12 @@ async function initModelSelect() {
 			const opt = document.createElement('option');
 			opt.value = id;
 			opt.dataset.gsLabel = info.label || id;
+			opt.dataset.gsProvider = info.provider || '';
 			opt.textContent = usable ? info.label : `${info.label} — no API key set`;
 			opt.disabled = !usable;
 			desktopModelSelect.appendChild(opt);
 		}
+		regroupModelSelect(desktopModelSelect);
 
 		const usableId = (id) => {
 			const info = backends[id];
@@ -11741,18 +11769,93 @@ function tokenBlockMessage(backendId) {
 	return '';
 }
 
+function budgetProviderId(provider) {
+	if (provider === 'claude') return 'anthropic';
+	if (provider === 'gemini') return 'google';
+	return provider || '';
+}
+
+function providerBudgetRow(provider) {
+	const id = budgetProviderId(provider);
+	return tokenBudget?.providers?.[id] || null;
+}
+
+function providerGroupLabel(provider, fallback) {
+	const row = providerBudgetRow(provider);
+	const name = row?.label || fallback || provider || 'Models';
+	const status = tokenStatusText(row);
+	return status ? `${name} · ${status}` : name;
+}
+
+function regroupModelSelect(sel) {
+	if (!sel) return;
+	const value = sel.value;
+	const items = [...sel.options].map((opt) => ({
+		value: opt.value,
+		label: opt.dataset.gsLabel || opt.textContent,
+		provider: opt.dataset.gsProvider || '',
+		disabled: opt.disabled,
+		text: opt.disabled ? opt.textContent : (opt.dataset.gsLabel || opt.textContent),
+	}));
+	const order = ['claude', 'openai', 'xai', 'gemini', 'google'];
+	const groups = new Map();
+	const loose = [];
+	for (const item of items) {
+		if (!item.provider || item.provider === 'agent' || item.provider === 'ollama') loose.push(item);
+		else {
+			if (!groups.has(item.provider)) groups.set(item.provider, []);
+			groups.get(item.provider).push(item);
+		}
+	}
+	sel.innerHTML = '';
+	const keys = [...order.filter((key) => groups.has(key)), ...[...groups.keys()].filter((key) => !order.includes(key))];
+	for (const key of keys) {
+		const group = document.createElement('optgroup');
+		group.dataset.gsProvider = key;
+		group.label = providerGroupLabel(key, key);
+		for (const item of groups.get(key)) {
+			const opt = document.createElement('option');
+			opt.value = item.value;
+			opt.dataset.gsLabel = item.label;
+			opt.dataset.gsProvider = item.provider;
+			opt.textContent = item.text;
+			opt.disabled = item.disabled;
+			group.appendChild(opt);
+		}
+		sel.appendChild(group);
+	}
+	for (const item of loose) {
+		const opt = document.createElement('option');
+		opt.value = item.value;
+		opt.dataset.gsLabel = item.label;
+		opt.dataset.gsProvider = item.provider;
+		opt.textContent = item.text;
+		opt.disabled = item.disabled;
+		sel.appendChild(opt);
+	}
+	if ([...sel.options].some((opt) => opt.value === value)) sel.value = value;
+}
+
 function paintTokenBudget() {
 	const pill = document.getElementById('gs-token-pill');
 	const list = document.getElementById('gs-token-list');
+	const selected = desktopModelSelect?.selectedOptions?.[0];
+	const selectedRow = providerBudgetRow(selected?.dataset.gsProvider || backendProviders[desktopModelSelect?.value] || '');
 	if (pill) {
-		const total = tokenBudget?.total;
-		const providers = Object.values(tokenBudget?.providers || {});
-		const allOut = providers.length > 0 && providers.every((row) => row.outOfCredits || row.remaining === 0);
-		if (total == null) pill.textContent = 'Tokens…';
-		else if (allOut && total === 0) pill.textContent = 'Out of credits';
-		else pill.textContent = `${formatTokenCount(total)} left`;
-		pill.dataset.state = allOut ? 'empty' : '';
-		pill.title = 'Community tokens left. Open for each provider.';
+		if (!selectedRow) {
+			pill.textContent = 'Tokens…';
+			pill.dataset.state = '';
+		} else if (selectedRow.outOfCredits || selectedRow.remaining === 0) {
+			pill.textContent = `${selectedRow.label}: out of credits`;
+			pill.dataset.state = 'empty';
+		} else if (selectedRow.remaining == null) {
+			pill.textContent = `${selectedRow.label}: tokens`;
+			pill.dataset.state = '';
+		} else {
+			pill.textContent = `${selectedRow.label}: ${formatTokenCount(selectedRow.remaining)} left`;
+			pill.dataset.state = '';
+		}
+		pill.title = 'Shared token pool for the selected model’s provider. Open for each provider.';
 	}
 	if (list) {
 		list.innerHTML = '';
@@ -11768,14 +11871,16 @@ function paintTokenBudget() {
 			list.appendChild(li);
 		}
 	}
-	for (const sel of [desktopModelSelect, document.getElementById('gs-chatbots-model')]) {
+	for (const sel of [desktopModelSelect, document.getElementById('gs-chatbots-model'), document.getElementById('gs-merge-model')]) {
 		if (!sel) continue;
+		if (!sel.querySelector('optgroup') && sel.options.length) regroupModelSelect(sel);
+		for (const group of sel.querySelectorAll('optgroup')) {
+			group.label = providerGroupLabel(group.dataset.gsProvider, group.dataset.gsProvider);
+		}
 		for (const opt of sel.options) {
 			const base = opt.dataset.gsLabel;
 			if (!base || opt.disabled) continue;
-			const fig = tokenBudget?.models?.[opt.value];
-			const status = tokenStatusText(fig);
-			opt.textContent = status ? `${base} · ${status}` : base;
+			opt.textContent = base;
 		}
 	}
 }
@@ -11791,6 +11896,7 @@ async function refreshTokenBudget() {
 
 window.gsRefreshTokenBudget = refreshTokenBudget;
 window.gsTokenBlockMessage = tokenBlockMessage;
+window.gsRegroupModelSelect = regroupModelSelect;
 
 function initTokenPill() {
 	const pill = document.getElementById('gs-token-pill');
@@ -11822,6 +11928,7 @@ desktopModelSelect?.addEventListener('change', () => {
 	selectedBackend = next;
 	agentLink?.syncBackend(selectedBackend);
 	syncThemeAgentNote();
+	paintTokenBudget();
 });
 
 let agentSceneRevision = 0;
@@ -15187,6 +15294,18 @@ document.addEventListener('visibilitychange', () => {
 		gsRequestFrames(1000);
 	}
 });
+
+window.gsAccountScenes = {
+	currentId: () => activeScene?.communityId || null,
+	currentName: () => activeScene?.name || 'this scene',
+	update: (scene) => uploadCurrentSceneToCommunity({
+		showShare: false,
+		updateTarget: { id: scene.id, name: scene.name || 'this upload', version: scene.version || 1 },
+	}),
+	uploadNew: () => uploadCurrentSceneToCommunity({ showShare: true, updateTarget: null }),
+	refreshCommunity: () => refreshCommunityScenes(),
+};
+installAccountUi();
 
 // Scene chat changes settings through this registry (gs_setting tool and
 // gs-setting blocks). New controls are registered in gsSettings.js.

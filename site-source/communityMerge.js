@@ -294,7 +294,8 @@ let dialog = null;
 let busy = false;
 
 const CSS = `
-#gs-merge-bar { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+#gs-merge-bar { display: flex; gap: 8px; align-items: center; margin: 0; flex-wrap: wrap; }
+#gs-merge-bar[hidden] { display: none !important; }
 #gs-merge-bar .gs-merge-sel { font-size: 12px; opacity: 0.8; }
 .dchat-btn.gs-merge-row-btn.picked { background: #f59e0b; color: #111; }
 #gs-merge-modal { display: none; position: fixed; inset: 0; z-index: 3150; background: rgba(0,0,0,0.6); align-items: center; justify-content: center; pointer-events: auto; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -440,7 +441,15 @@ export async function openMergeDialog() {
 	const model = el('select', { id: 'gs-merge-model', 'aria-label': 'Model' });
 	const src = host?.getModelSelect?.();
 	if (src) {
-		for (const o of src.options) model.appendChild(el('option', { value: o.value, ...(o.disabled ? { disabled: true } : {}) }, o.textContent));
+		for (const node of src.children) {
+			if (node.tagName === 'OPTGROUP') {
+				const group = el('optgroup', { label: node.label });
+				for (const o of node.children) group.appendChild(el('option', { value: o.value, ...(o.disabled ? { disabled: true } : {}) }, o.textContent));
+				model.appendChild(group);
+			} else if (node.tagName === 'OPTION') {
+				model.appendChild(el('option', { value: node.value, ...(node.disabled ? { disabled: true } : {}) }, node.textContent));
+			}
+		}
 		model.value = src.value;
 		model.addEventListener('change', () => { src.value = model.value; src.dispatchEvent(new Event('change', { bubbles: true })); });
 	}

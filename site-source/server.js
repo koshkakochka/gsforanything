@@ -10,9 +10,9 @@ import selfsigned from 'selfsigned';
 import { randomBytes } from 'crypto';
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from './sceneHdri.js';
 import { normalizeSceneEnvironment } from './sceneEnvironment.js';
-import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
+import { allowExportFromBody, authorizeSceneDelete, authorizeSceneRename, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
 import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PREFIX, thumbPathname, thumbStub } from './sceneThumbnail.js';
-import { historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
+import { THUMB_HISTORY_BLOB_PREFIX, historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
 import { sanitizeSceneName } from './sceneName.js';
 import { sanitizeGenre, genreListFields, applyGenreToRecord } from './sceneGenre.js';
@@ -1978,8 +1978,8 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });
 		const record = await readCommunitySceneRecord(meta);
 		if (meta.allowExport === false) record.allowExport = false;
-		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
-		if (!isOwner) return res.status(403).json({ error: 'Only the scene\'s creator can update it' });
+		const updateAuth = await authorizeSceneRename(record, req.get(OWNER_KEY_HEADER));
+		if (!updateAuth.ok) return res.status(403).json({ error: 'Only the scene\'s creator can update it' });
 		const split = splitCommunityUpdate(body);
 		if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
 			return res.status(413).json({ error: 'Description is too large' });
@@ -2089,11 +2089,11 @@ app.patch('/api/community-scenes/:id', async (req, res) => {
 		}
 		const record = await readCommunitySceneRecord(meta);
 		if (meta.allowExport === false) record.allowExport = false;
-		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
-		// Only the uploader (owner key) can change the export setting.
-		// Descriptions are editable by anyone, same as rename; sanitize + rate/size-guard them.
-		if (req.body.allowExport != null && !isOwner) {
-			return res.status(403).json({ error: 'Only the scene\'s creator can change its export setting' });
+		// Rename, export setting, and other updates require the signed-in owner.
+		// Anonymous and legacy scenes have no owner id, so those updates are 403.
+		if (req.body.name != null || req.body.allowExport != null) {
+			const renameAuth = await authorizeSceneRename(record, req.get(OWNER_KEY_HEADER));
+			if (!renameAuth.ok) return res.status(403).json({ error: req.body.name != null ? renameAuth.error : 'Only the scene\'s creator can change its export setting' });
 		}
 		if (req.body.description != null) {
 			if (descriptionPayloadTooLarge(req.body.description)) {
@@ -2144,6 +2144,60 @@ app.patch('/api/community-scenes/:id', async (req, res) => {
 		});
 	} catch (error) {
 		console.error('Community rename error:', error);
+		res.status(500).json({ error: error.message });
+	}
+});
+
+async function deleteBlobsByPathnames(pathnames) {
+	for (const pathname of pathnames) {
+		if (!pathname) continue;
+		const b = await findBlobByPathname(pathname);
+		if (b) await blobDelete(b.url);
+	}
+}
+
+/** Drop the scene record and every blob stored beside it. */
+async function deleteCommunitySceneAssets(id, meta) {
+	const { blobs } = await blobList(COMMUNITY_PREFIX);
+	for (const b of blobs || []) {
+		const parsed = parseCommunityPathname(b.pathname);
+		if (parsed && parsed.id === id) await blobDelete(b.url);
+	}
+	if (meta && meta.url) await blobDelete(meta.url);
+	await deleteBlobsByPathnames([
+		thumbPathname(id),
+		`${CONTEXT_PREFIX}${id}.json`,
+		`${HDRI_PREFIX}${id}`,
+		historyBlobPath(id),
+		`${COMMENT_BLOB_PREFIX}${id}.json`,
+	]);
+	try {
+		const { blobs: histThumbs } = await blobList(`${THUMB_HISTORY_BLOB_PREFIX}${id}-v`);
+		for (const b of histThumbs || []) await blobDelete(b.url);
+	} catch { /* history thumbs are best-effort if listing fails */ }
+	const index = await readSceneMetaIndex();
+	if (index[id]) {
+		delete index[id];
+		await blobPut(SCENE_META_PATH, JSON.stringify(index), 'application/json');
+	}
+}
+
+// Only the original uploader (x-gs-owner-key) may delete a Community scene.
+// Legacy records with no ownerKeyHash cannot be deleted by anyone.
+app.delete('/api/community-scenes/:id', async (req, res) => {
+	if (!requireBlob(res)) return;
+	try {
+		const id = req.params.id;
+		if (!SCENE_ID_RE.test(id)) return res.status(404).json({ error: 'Scene not found' });
+		const meta = await findCommunityBlob(id);
+		if (!meta) return res.status(404).json({ error: 'Scene not found' });
+		const record = await readCommunitySceneRecord(meta);
+		const auth = await authorizeSceneDelete(record, req.get(OWNER_KEY_HEADER));
+		if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+		await deleteCommunitySceneAssets(id, meta);
+		res.json({ ok: true, id });
+	} catch (error) {
+		console.error('Community delete error:', error);
 		res.status(500).json({ error: error.message });
 	}
 });

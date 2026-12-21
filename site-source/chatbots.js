@@ -579,11 +579,14 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				const opt = document.createElement("option");
 				opt.value = id;
 				opt.dataset.gsLabel = info.label || id;
+				opt.dataset.gsProvider = info.provider || "";
 				opt.textContent = info.available ? (info.label || id) : `${info.label || id} — no API key`;
 				opt.disabled = !info.available;
 				if (!first && info.available) first = id;
 				modelSel.appendChild(opt);
 			}
+			window.gsRegroupModelSelect?.(modelSel);
+			window.gsRefreshTokenBudget?.();
 			const usable = (id) => id && id !== "ollama" && [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
 			const fallbackDefault = (data.default === "ollama" ? "" : data.default) || "";
 			modelSel.value = usable(saved) ? saved : (usable(CHATBOT_MODEL_DEFAULT) ? CHATBOT_MODEL_DEFAULT : (first || fallbackDefault || ""));

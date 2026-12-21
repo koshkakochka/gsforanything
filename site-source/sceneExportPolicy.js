@@ -63,6 +63,42 @@ export function publicSceneRecord(record, { isOwner = false } = {}) {
 	return { ...rest, allowExport: exportAllowed(record), isOwner: !!isOwner };
 }
 
+/** Header value, trimmed. Empty means the caller sent no owner key. */
+export function presentedOwnerKey(key) {
+	return typeof key === 'string' ? key.trim() : '';
+}
+
+/** Account id stored on a scene. Legacy ownerUserId counts as the same id. */
+export function sceneOwnerId(record) {
+	return String(record?.ownerId || record?.ownerUserId || '').trim();
+}
+
+/**
+ * Only the signed-in account whose id matches the scene owner may rename,
+ * update, or delete it. Anonymous and legacy scenes have no owner id.
+ */
+export function sceneOwnedByAccount(record, user) {
+	const ownerId = sceneOwnerId(record);
+	return !!(ownerId && user && user.id && ownerId === user.id);
+}
+
+/**
+ * Who may delete a Community scene. Only the signed-in owner account.
+ * Anonymous scenes, a different account, and a signed-out caller are 403.
+ */
+export async function authorizeSceneDelete(record, key, user = null) {
+	if (sceneOwnedByAccount(record, user)) return { ok: true };
+	return { ok: false, status: 403, error: "Only the scene's creator can delete it" };
+}
+
+/**
+ * Who may rename a Community scene. Same account check as delete.
+ */
+export async function authorizeSceneRename(record, key, user = null) {
+	if (sceneOwnedByAccount(record, user)) return { ok: true };
+	return { ok: false, status: 403, error: "Only the scene's creator can rename it" };
+}
+
 // Embedding was removed. Old <iframe src="/embed/:id"> snippets
 // and links get a 302 to the scene's view-only share link (/s/:id), so they
 // still show the scene instead of breaking. 302 (not 301) so browsers don't

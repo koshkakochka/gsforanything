@@ -219,7 +219,7 @@ function createdLabel(cs) {
 }
 
 function authorOf(cs) {
-	return (cs && cs.authorName) || 'Anonymous';
+	return (cs && (cs.ownerName || cs.authorName || cs.ownerHandle)) || 'Anonymous';
 }
 
 function inDateRange(cs, when) {
@@ -420,7 +420,7 @@ function makeTile(cs, hooks, container) {
 	name.textContent = cs.name || 'Untitled';
 	const meta = document.createElement('span');
 	meta.className = 'gs-store-tile-meta';
-	meta.textContent = `${authorOf(cs)} · ${cat.label}`;
+	meta.textContent = `by ${authorOf(cs)} · ${cat.label}`;
 	btn.append(name, meta, createdEl(cs, 'gs-store-tile-when'));
 	btn.addEventListener('click', () => openDetail(container, cs.id));
 	return btn;
@@ -661,7 +661,13 @@ function renderDetail(container, cs, hooks) {
 	hooks.appendDates?.(dates, cs);
 	const genreRow = document.createElement('div');
 	genreRow.className = 'gs-store-genre-row';
-	mountCategorySelect(genreRow, cs, hooks);
+	if (hooks.isOwner?.(cs)) mountCategorySelect(genreRow, cs, hooks);
+	else {
+		const genre = document.createElement('p');
+		genre.className = 'gs-store-genre-label';
+		genre.textContent = storeCategoryOf(cs).label;
+		genreRow.appendChild(genre);
+	}
 	const actions = document.createElement('div');
 	actions.className = 'dchat-scene-actions dchat-community-scene-actions-row gs-store-actions';
 	const play = document.createElement('button');
@@ -674,12 +680,16 @@ function renderDetail(container, cs, hooks) {
 	share.className = 'dchat-btn';
 	share.textContent = 'Share';
 	share.addEventListener('click', () => hooks.onShare(cs));
-	const rename = document.createElement('button');
-	rename.type = 'button';
-	rename.className = 'dchat-btn';
-	rename.textContent = 'Rename';
-	rename.addEventListener('click', () => hooks.onRename(cs));
-	actions.append(play, share, rename);
+	actions.append(play, share);
+	if (hooks.isOwner?.(cs)) {
+		const rename = document.createElement('button');
+		rename.type = 'button';
+		rename.className = 'dchat-btn';
+		rename.dataset.communityRename = cs.id || '';
+		rename.textContent = 'Rename';
+		rename.addEventListener('click', () => hooks.onRename(cs));
+		actions.appendChild(rename);
+	}
 	hooks.fillActions?.(actions, cs);
 	const descWrap = document.createElement('div');
 	descWrap.className = 'dchat-community-desc-wrap';
