@@ -661,7 +661,13 @@ function renderDetail(container, cs, hooks) {
 	hooks.appendDates?.(dates, cs);
 	const genreRow = document.createElement('div');
 	genreRow.className = 'gs-store-genre-row';
-	mountCategorySelect(genreRow, cs, hooks);
+	if (hooks.isOwner?.(cs)) mountCategorySelect(genreRow, cs, hooks);
+	else {
+		const genre = document.createElement('p');
+		genre.className = 'gs-store-genre-label';
+		genre.textContent = storeCategoryOf(cs).label;
+		genreRow.appendChild(genre);
+	}
 	const actions = document.createElement('div');
 	actions.className = 'dchat-scene-actions dchat-community-scene-actions-row gs-store-actions';
 	const play = document.createElement('button');

@@ -4844,7 +4844,7 @@ function autosizeCommunityDesc(ta) {
 
 /** Save a Community scene's description (PATCH). Same as rename: no owner key required. The key is still sent when this browser has it. */
 async function setCommunitySceneDescription(cs, description) {
-	if (!cs?.id) return false;
+	if (!cs?.id || !communitySceneOwned(cs)) return false;
 	const text = sanitizeDescription(description);
 	try {
 		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
@@ -4913,7 +4913,7 @@ function bindCommunityDescription(wrap, cs) {
 		ta.classList.add('is-readonly');
 		ta.classList.toggle('is-empty', !saved);
 		ta.value = saved;
-		editBtn.hidden = false;
+		editBtn.hidden = !communitySceneOwned(cs);
 		saveBtn.hidden = true;
 		cancelBtn.hidden = true;
 		wrap.classList.remove('is-dirty', 'is-editing');
@@ -4922,6 +4922,7 @@ function bindCommunityDescription(wrap, cs) {
 	};
 
 	const applyEdit = () => {
+		if (!communitySceneOwned(cs)) return;
 		if (editing) return;
 		editing = true;
 		ta.readOnly = false;
@@ -4989,7 +4990,7 @@ function bindCommunityDescription(wrap, cs) {
 
 /** Save a Community scene's genre (PATCH). Same permission as descriptions: anyone can tag or retag. */
 async function setCommunitySceneGenre(cs, tagged) {
-	if (!cs?.id) return false;
+	if (!cs?.id || !communitySceneOwned(cs)) return false;
 	const value = sanitizeGenre(tagged);
 	if (value.error) {
 		updateStatus(`Genre error: ${value.error}`, 'error');

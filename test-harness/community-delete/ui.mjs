@@ -92,6 +92,9 @@ try {
 	ok('owner key does not show Rename on an anonymous scene', !(await page.$(`[data-community-rename="${owned.id}"]`)));
 	ok('owner key does not show Delete on an anonymous scene', !(await page.$(`[data-community-delete="${owned.id}"]`)));
 	ok('owner key does not show Update on an anonymous scene', !(await page.$('.dchat-community-update-btn')));
+	const editHidden = await page.$eval('.dchat-community-desc-edit', (el) => el.hidden || getComputedStyle(el).display === 'none').catch(() => true);
+	ok('owner key does not show description Edit on an anonymous scene', editHidden);
+	ok('owner key does not show a genre editor on an anonymous scene', !(await page.$('.gs-genre-select')));
 	const byline = await page.$eval('.gs-store-byline', (el) => el.textContent);
 	ok('anonymous scene detail shows by Anonymous', /^by Anonymous\b/.test(byline || ''), byline);
 	ok('anonymous scene stays listed', (await fetch(`${base}/api/community-scenes/${owned.id}`)).status === 200);
