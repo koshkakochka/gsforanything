@@ -378,6 +378,86 @@ test('MCP stdio answers initialize and tools/list as newline-delimited JSON', as
 	assert.deepEqual(pong?.result, {});
 });
 
+test('MCP callTool forwards chatbotId, chatbotName, and replyTo', async () => {
+	const hub = createAgentHub();
+	const { server, base } = await listen(hub);
+	const home = await mkdtemp(path.join(tmpdir(), 'gs-agent-mcp-'));
+	const created = await (await fetch(base + '/api/agent/sessions', { method: 'POST', body: '{}' })).json();
+	const paired = await (await fetch(base + '/api/agent/pair', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ pairingCode: created.pairingCode, agentName: 'mcp-forward' }),
+	})).json();
+	const { writeFile } = await import('node:fs/promises');
+	await writeFile(path.join(home, 'agent-session.json'), JSON.stringify({
+		sessionId: paired.sessionId,
+		agentToken: paired.agentToken,
+		baseUrl: base,
+	}));
+	const child = spawn(process.execPath, [script, 'mcp'], {
+		stdio: ['pipe', 'pipe', 'pipe'],
+		env: { ...process.env, GS_AGENT_HOME: home, GS_BASE_URL: base },
+	});
+	const messages = [];
+	let raw = '';
+	child.stdout.on('data', (chunk) => {
+		raw += chunk.toString('utf8');
+		let nl;
+		while ((nl = raw.indexOf('\n')) >= 0) {
+			const line = raw.slice(0, nl).trim();
+			raw = raw.slice(nl + 1);
+			if (line) messages.push(JSON.parse(line));
+		}
+	});
+	const send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
+	const waitFor = async (id) => {
+		const deadline = Date.now() + 8000;
+		while (Date.now() < deadline) {
+			const found = messages.find((m) => m.id === id);
+			if (found) return found;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		throw new Error(`MCP response ${id} timed out`);
+	};
+	send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } });
+	await waitFor(1);
+	send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'gs_mirror', arguments: { userText: 'hello elena', replyText: 'hi from elena', channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena', replyTo: 'm_prompt1' } } });
+	const mirrored = await waitFor(2);
+	assert.equal(mirrored.error, undefined, JSON.stringify(mirrored));
+	send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'gs_reply', arguments: { text: 'reply line', channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena', replyTo: 'm_prompt1' } } });
+	await waitFor(3);
+	send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'gs_send', arguments: { text: 'send line', channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena', replyTo: 'm_prompt1' } } });
+	await waitFor(4);
+	await fetch(`${base}/api/agent/sessions/${paired.sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${created.browserToken}` },
+		body: JSON.stringify({ role: 'user', text: 'other bot', channel: 'chatbot', chatbotId: 'bot_other', chatbotName: 'Other' }),
+	});
+	await fetch(`${base}/api/agent/sessions/${paired.sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', authorization: `Bearer ${created.browserToken}` },
+		body: JSON.stringify({ role: 'user', text: 'elena wait line', channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena' }),
+	});
+	send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'gs_wait', arguments: { after: 0, waitFor: 'user', timeoutMs: 2000, channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena' } } });
+	const waited = await waitFor(5);
+	child.kill();
+	const events = await (await fetch(`${base}/api/agent/sessions/${paired.sessionId}/events?after=0&channel=chatbot`, {
+		headers: { authorization: `Bearer ${paired.agentToken}` },
+	})).json();
+	server.close();
+	const posted = (events.events || []).map((ev) => ev.message).filter((m) => m && ['hello elena', 'hi from elena', 'reply line', 'send line'].includes(m.text));
+	assert.equal(posted.length, 4);
+	for (const message of posted) {
+		assert.equal(message.botId, 'bot_elena');
+		assert.equal(message.botName, 'Elena');
+		assert.equal(message.replyTo, 'm_prompt1');
+		assert.equal(message.channel, 'chatbot');
+	}
+	const waitBody = JSON.parse(waited.result.content[0].text);
+	assert.equal(waitBody.events.some((ev) => ev.message?.text === 'elena wait line'), true);
+	assert.equal(waitBody.events.some((ev) => ev.message?.text === 'other bot'), false);
+});
+
 test('new pairing code while connected does not drop the current agent', async () => {
 	const hub = createAgentHub();
 	const created = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
@@ -998,6 +1078,34 @@ test('two sessions stay independent and chatbot turns keep botId', async () => {
 	const stillMain = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${main.sessionId}`, { token: main.browserToken }));
 	assert.equal(stillMain.status, 200);
 	assert.equal(stillMain.body.paired, true);
+});
+
+test('chatbot mirror aliases land on the chatbot channel with the bot id', async () => {
+	const hub = createAgentHub();
+	const created = hub.createSession('203.0.113.9');
+	const paired = hub.pair(created.pairingCode, 'mirror-bot', '203.0.113.9');
+	const posted = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'user', text: 'hello from grok', channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena' },
+	}));
+	assert.equal(posted.status, 200);
+	assert.equal(posted.body.message.channel, 'chatbot');
+	assert.equal(posted.body.message.botId, 'bot_elena');
+	assert.equal(posted.body.message.chatbotId, 'bot_elena');
+	assert.equal(posted.body.message.chatbotName, 'Elena');
+	const reply = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'assistant', text: 'Hi, I am Elena.', channel: 'chatbot', chatbotName: 'Elena', replyTo: posted.body.message.id },
+	}));
+	assert.equal(reply.body.message.replyTo, posted.body.message.id);
+	const scene = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}/events?after=0&channel=scene`, {
+		token: created.browserToken,
+	}));
+	assert.equal(scene.body.events.some((ev) => ev.message?.text === 'hello from grok'), false);
+	const bots = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}/events?after=0&channel=chatbot&chatbotName=Elena`, {
+		token: created.browserToken,
+	}));
+	assert.equal(bots.body.events.filter((ev) => ev.message?.channel === 'chatbot').length, 2);
 });
 
 test('worker memory hub can create two agent sessions', async () => {
