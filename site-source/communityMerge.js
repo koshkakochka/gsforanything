@@ -294,7 +294,8 @@ let dialog = null;
 let busy = false;
 
 const CSS = `
-#gs-merge-bar { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+#gs-merge-bar { display: flex; gap: 8px; align-items: center; margin: 0; flex-wrap: wrap; }
+#gs-merge-bar[hidden] { display: none !important; }
 #gs-merge-bar .gs-merge-sel { font-size: 12px; opacity: 0.8; }
 .dchat-btn.gs-merge-row-btn.picked { background: #f59e0b; color: #111; }
 #gs-merge-modal { display: none; position: fixed; inset: 0; z-index: 3150; background: rgba(0,0,0,0.6); align-items: center; justify-content: center; pointer-events: auto; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
