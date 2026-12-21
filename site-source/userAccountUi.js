@@ -76,6 +76,7 @@ async function refreshAccount() {
 	paintButtons();
 	paintShareChoice();
 	if (document.getElementById("gs-account-modal")?.classList.contains("visible")) renderModal();
+	window.gsAccountScenes?.refreshCommunity?.();
 	return state;
 }
 

@@ -1978,8 +1978,8 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });
 		const record = await readCommunitySceneRecord(meta);
 		if (meta.allowExport === false) record.allowExport = false;
-		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
-		if (!isOwner) return res.status(403).json({ error: 'Only the scene\'s creator can update it' });
+		const updateAuth = await authorizeSceneRename(record, req.get(OWNER_KEY_HEADER));
+		if (!updateAuth.ok) return res.status(403).json({ error: 'Only the scene\'s creator can update it' });
 		const split = splitCommunityUpdate(body);
 		if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
 			return res.status(413).json({ error: 'Description is too large' });
@@ -2089,15 +2089,11 @@ app.patch('/api/community-scenes/:id', async (req, res) => {
 		}
 		const record = await readCommunitySceneRecord(meta);
 		if (meta.allowExport === false) record.allowExport = false;
-		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
-		// Only the uploader (owner key) can rename or change the export setting.
-		// Descriptions and genres stay editable by anyone; sanitize + rate/size-guard them.
-		if (req.body.name != null) {
+		// Rename, export setting, and other updates require the signed-in owner.
+		// Anonymous and legacy scenes have no owner id, so those updates are 403.
+		if (req.body.name != null || req.body.allowExport != null) {
 			const renameAuth = await authorizeSceneRename(record, req.get(OWNER_KEY_HEADER));
-			if (!renameAuth.ok) return res.status(renameAuth.status).json({ error: renameAuth.error });
-		}
-		if (req.body.allowExport != null && !isOwner) {
-			return res.status(403).json({ error: 'Only the scene\'s creator can change its export setting' });
+			if (!renameAuth.ok) return res.status(403).json({ error: req.body.name != null ? renameAuth.error : 'Only the scene\'s creator can change its export setting' });
 		}
 		if (req.body.description != null) {
 			if (descriptionPayloadTooLarge(req.body.description)) {

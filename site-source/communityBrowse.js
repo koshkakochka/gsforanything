@@ -219,7 +219,7 @@ function createdLabel(cs) {
 }
 
 function authorOf(cs) {
-	return (cs && cs.authorName) || 'Anonymous';
+	return (cs && (cs.ownerName || cs.authorName || cs.ownerHandle)) || 'Anonymous';
 }
 
 function inDateRange(cs, when) {
@@ -420,7 +420,7 @@ function makeTile(cs, hooks, container) {
 	name.textContent = cs.name || 'Untitled';
 	const meta = document.createElement('span');
 	meta.className = 'gs-store-tile-meta';
-	meta.textContent = `${authorOf(cs)} · ${cat.label}`;
+	meta.textContent = `by ${authorOf(cs)} · ${cat.label}`;
 	btn.append(name, meta, createdEl(cs, 'gs-store-tile-when'));
 	btn.addEventListener('click', () => openDetail(container, cs.id));
 	return btn;

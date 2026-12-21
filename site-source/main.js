@@ -3146,9 +3146,20 @@ function ownerHeaders(id, extra = {}) {
 	const key = ownerKeyFor(id);
 	return key ? { ...extra, [OWNER_KEY_HEADER]: key } : extra;
 }
+function sceneOwnerId(cs) {
+	return String(cs?.ownerId || cs?.ownerUserId || '').trim();
+}
+function listedCommunityScene(id) {
+	if (!id) return null;
+	const listed = communityScenesCache.find((s) => s && s.id === id);
+	if (listed) return listed;
+	if (activeScene?.communityId === id) return activeScene;
+	return null;
+}
 function communitySceneOwned(cs) {
-	const id = cs && cs.id;
-	return !!(id && (ownerKeyFor(id) || window.gsAccount?.owns?.(id)));
+	const user = window.gsAccount?.user?.();
+	const ownerId = sceneOwnerId(cs);
+	return !!(ownerId && user?.id && ownerId === user.id);
 }
 function forgetOwnerKey(id) {
 	if (!id) return;
@@ -3160,7 +3171,7 @@ function forgetOwnerKey(id) {
 /** The community upload this scene was loaded from, when this browser holds its owner key. */
 function ownedUploadTarget() {
 	const id = activeScene?.communityId;
-	if (!id || (!ownerKeyFor(id) && !window.gsAccount?.owns?.(id))) return null;
+	if (!id || !communitySceneOwned(listedCommunityScene(id))) return null;
 	const listed = communityScenesCache.find((s) => s.id === id) || null;
 	const version = listed?.version || activeScene.communityVersion || 1;
 	return {
@@ -4565,7 +4576,8 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	let thumb = '';
 	try { thumb = captureCommunityThumbnail({ initial: true }); } catch (err) { console.warn('Community thumbnail capture failed:', err); }
 	sceneData = { ...sceneData, thumbnail: thumb || '' };
-	const authorName = communityDisplayName();
+	const account = window.gsAccount?.user?.();
+	const authorName = (account && (account.name || account.handle || account.username)) || communityDisplayName();
 	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };
 	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
 	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
@@ -5319,6 +5331,10 @@ function communitySceneFields(data, key) {
 		exportLocked: !communityAllowExport && !data.isOwner,
 		communityKey: key,
 		communityId: data.id || (key.startsWith('id:') ? key.slice(3) : null),
+		ownerId: data.ownerId || data.ownerUserId || '',
+		ownerUserId: data.ownerUserId || data.ownerId || '',
+		ownerName: data.ownerName || '',
+		authorName: data.authorName || '',
 		communityVersion: uploadVersionOf(data),
 		communityGenre: data.genre || '',
 		communitySubGenre: data.subGenre || '',

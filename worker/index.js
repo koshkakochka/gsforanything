@@ -1,6 +1,6 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
-import { allowExportFromBody, authorizeSceneDelete, authorizeSceneRename, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
+import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
@@ -1395,16 +1395,18 @@ async function handleApi(request, env) {
     const name = sanitizeSceneName(sceneData.name);
     const now = new Date().toISOString();
     const { creationContext, ...sceneFields } = sceneData;
-    const { allowExport: allowExportRaw, ownerKey: _ignoredOwnerKey, ownerKeyHash: _ignoredHash, isOwner: _ignoredIsOwner, ownerUserId: _ignoredOwnerUser, ownerName: _ignoredOwnerName, ownerHandle: _ignoredOwnerHandle, ownerAvatar: _ignoredOwnerAvatar, thumbnail: thumbRaw, description: descRaw, genre: genreRaw, subGenre: subGenreRaw, ...cleanFields } = sceneFields;
+    const { allowExport: allowExportRaw, ownerKey: _ignoredOwnerKey, ownerKeyHash: _ignoredHash, isOwner: _ignoredIsOwner, ownerId: _ignoredOwnerId, ownerUserId: _ignoredOwnerUser, ownerName: _ignoredOwnerName, ownerHandle: _ignoredOwnerHandle, ownerAvatar: _ignoredOwnerAvatar, thumbnail: thumbRaw, description: descRaw, genre: genreRaw, subGenre: subGenreRaw, ...cleanFields } = sceneFields;
     const allowExport = allowExportFromBody(allowExportRaw);
     const ownerKey = newOwnerKey();
     const record = { ...cleanFields, id, name, createdAt: sceneData.createdAt || now, updatedAt: now, allowExport, ownerKeyHash: await ownerKeyHash(ownerKey) };
     const publisher = await readSessionUser(request, env, env.SCENES);
     if (publisher) {
+      record.ownerId = publisher.id;
       record.ownerUserId = publisher.id;
-      record.ownerName = publisher.name || "";
+      record.ownerName = publisher.name || publisher.username || "";
       record.ownerHandle = publisher.username || "";
       record.ownerAvatar = publisher.avatarUrl || "";
+      record.authorName = record.ownerName || record.ownerHandle;
     }
     // Environment HDRI (see site-source/sceneHdri.js): keep a clean copy or drop it.
     delete record.environmentHdri;
@@ -1463,22 +1465,31 @@ async function handleApi(request, env) {
     const missing = requireStore(env);
     if (missing) return missing;
     const index = await readIndex(env, "cs-index");
-    const scenes = index.map((s) => ({
-      id: s.id,
-      name: s.name,
-      url: `${requestOrigin(request)}/api/community-scenes/${s.id}`,
-      pathname: s.pathname,
-      uploadedAt: s.uploadedAt,
-      size: s.size,
-      allowExport: exportAllowed(s),
-      description: descriptionForList(s.description),
-      ...genreListFields(s),
-      ...versionedThumbFields(s.id, s.hasThumbnail, s.version, s.thumbRev),
-      ...listIdentityFields(s),
-      ...listItemTimestamps(s),
-      version: uploadVersionOf(s),
-      ...sceneUrls(request, s.id),
-    }));
+    const scenes = [];
+    for (const s of index) {
+      let identity = listIdentityFields(s);
+      if (!identity.ownerId || !(identity.ownerName || identity.authorName)) {
+        const record = await kvGetJson(env, `cs:${s.id}`);
+        if (record) identity = { ...listIdentityFields(record), ...identity, ...listIdentityFields({ ...record, ...identity }) };
+      }
+      if (!identity.authorName && identity.ownerName) identity.authorName = identity.ownerName;
+      scenes.push({
+        id: s.id,
+        name: s.name,
+        url: `${requestOrigin(request)}/api/community-scenes/${s.id}`,
+        pathname: s.pathname,
+        uploadedAt: s.uploadedAt,
+        size: s.size,
+        allowExport: exportAllowed(s),
+        description: descriptionForList(s.description),
+        ...genreListFields(s),
+        ...versionedThumbFields(s.id, s.hasThumbnail, s.version, s.thumbRev),
+        ...identity,
+        ...listItemTimestamps(s),
+        version: uploadVersionOf(s),
+        ...sceneUrls(request, s.id),
+      });
+    }
     const query = {};
     url.searchParams.forEach((value, key) => { query[key] = value; });
     return json(pageCommunityList(scenes, query));
@@ -1501,7 +1512,11 @@ async function handleApi(request, env) {
     if (pub.description == null) pub.description = descriptionForList(record.description);
     Object.assign(pub, genreListFields(record));
     pub.sceneMode = effectiveSceneMode(record);
-    pub.authorName = sanitizeDisplayName(record.authorName) || "";
+    pub.authorName = sanitizeDisplayName(record.authorName || record.ownerName) || "";
+    const ownerId = record.ownerId || record.ownerUserId || "";
+    if (ownerId) pub.ownerId = ownerId;
+    else delete pub.ownerId;
+    if (record.ownerName) pub.ownerName = record.ownerName;
     const hasThumb = !!(record.thumbnail && record.thumbnail.stored === "separate") || !!thumb;
     return json({ ...pub, ...versionedThumbFields(id, hasThumb, pub.version, record.thumbnail && record.thumbnail.rev), ...sceneUrls(request, id) });
   }
@@ -1527,8 +1542,7 @@ async function handleApi(request, env) {
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
     const updater = await readSessionUser(request, env, env.SCENES);
-    const isOwner = (await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER))) || sceneOwnedByUser(record, updater);
-    if (!isOwner) return json({ error: "Only the scene's creator can update it" }, 403);
+    if (!sceneOwnedByUser(record, updater)) return json({ error: "Only the scene's creator can update it" }, 403);
     const split = splitCommunityUpdate(body);
     if (split.hasDescription && descriptionPayloadTooLarge(split.descRaw)) {
       return json({ error: "Description is too large" }, 413);
@@ -1565,8 +1579,9 @@ async function handleApi(request, env) {
       version,
       allowExport,
       ownerKeyHash: record.ownerKeyHash,
-      ...(record.ownerUserId ? {
-        ownerUserId: record.ownerUserId,
+      ...((record.ownerId || record.ownerUserId) ? {
+        ownerId: record.ownerId || record.ownerUserId,
+        ownerUserId: record.ownerUserId || record.ownerId,
         ownerName: record.ownerName || "",
         ownerHandle: record.ownerHandle || "",
         ownerAvatar: record.ownerAvatar || "",
@@ -1639,14 +1654,10 @@ async function handleApi(request, env) {
     if (!record) return json({ error: "Scene not found" }, 404);
     if (body == null || (body.name == null && body.allowExport == null && body.description == null && body.genre == null && body.subGenre == null)) return json({ error: "Missing name" }, 400);
     const patchUser = await readSessionUser(request, env, env.SCENES);
-    const ownerKey = request.headers.get(OWNER_KEY_HEADER);
-    const isOwner = (await isSceneOwner(record, ownerKey)) || sceneOwnedByUser(record, patchUser);
-    if (body.name != null && !isOwner) {
-      const renameAuth = await authorizeSceneRename(record, ownerKey, patchUser);
-      const error = renameAuth.status === 401 ? renameAuth.error : "Only the scene's creator can rename it";
-      return json({ error }, renameAuth.status);
+    if (!sceneOwnedByUser(record, patchUser)) {
+      const error = body.name != null ? "Only the scene's creator can rename it" : "Only the scene's creator can update it";
+      return json({ error }, 403);
     }
-    if (!isOwner) return json({ error: "Only the scene's creator can update it" }, 403);
     if (body.description != null) {
       if (descriptionPayloadTooLarge(body.description)) {
         return json({ error: "Description is too large" }, 413);
@@ -1705,16 +1716,13 @@ async function handleApi(request, env) {
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
     const deleter = await readSessionUser(request, env, env.SCENES);
-    const ownerKey = request.headers.get(OWNER_KEY_HEADER);
-    const isOwner = (await isSceneOwner(record, ownerKey)) || sceneOwnedByUser(record, deleter);
-    if (!isOwner) {
-      const auth = await authorizeSceneDelete(record, ownerKey, deleter);
-      const error = auth.status === 401 ? auth.error : "Only the scene's creator can delete it";
-      return json({ error }, auth.status);
+    if (!sceneOwnedByUser(record, deleter)) {
+      return json({ error: "Only the scene's creator can delete it" }, 403);
     }
     try {
       await deleteCommunitySceneAssets(env, id);
-      if (record.ownerUserId) await forgetUserScene(env.SCENES, record.ownerUserId, id);
+      const ownerId = record.ownerId || record.ownerUserId;
+      if (ownerId) await forgetUserScene(env.SCENES, ownerId, id);
     } catch (error) {
       return json({ error: error.message }, 500);
     }

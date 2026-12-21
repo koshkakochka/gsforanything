@@ -68,43 +68,34 @@ export function presentedOwnerKey(key) {
 	return typeof key === 'string' ? key.trim() : '';
 }
 
+/** Account id stored on a scene. Legacy ownerUserId counts as the same id. */
+export function sceneOwnerId(record) {
+	return String(record?.ownerId || record?.ownerUserId || '').trim();
+}
+
 /**
- * Who may delete a Community scene. The creator is the browser that holds
- * the owner key minted at upload, or the signed-in account stored as
- * ownerUserId. No key and no session is 401. A wrong key, a different
- * account, or a legacy record with no owner is 403.
+ * Only the signed-in account whose id matches the scene owner may rename,
+ * update, or delete it. Anonymous and legacy scenes have no owner id.
+ */
+export function sceneOwnedByAccount(record, user) {
+	const ownerId = sceneOwnerId(record);
+	return !!(ownerId && user && user.id && ownerId === user.id);
+}
+
+/**
+ * Who may delete a Community scene. Only the signed-in owner account.
+ * Anonymous scenes, a different account, and a signed-out caller are 403.
  */
 export async function authorizeSceneDelete(record, key, user = null) {
-	if (record && user && record.ownerUserId && record.ownerUserId === user.id) {
-		return { ok: true };
-	}
-	const presented = presentedOwnerKey(key);
-	if (presented && (await isSceneOwner(record, presented))) {
-		return { ok: true };
-	}
-	if (!presented && !user) {
-		return { ok: false, status: 401, error: 'Sign in or send the owner key to delete this scene' };
-	}
+	if (sceneOwnedByAccount(record, user)) return { ok: true };
 	return { ok: false, status: 403, error: "Only the scene's creator can delete it" };
 }
 
 /**
- * Who may rename a Community scene. Same creator check as delete: the owner
- * key minted at upload, or the signed-in account stored as ownerUserId.
- * No key and no session is 401. A wrong key, a different account, or a
- * legacy record with no owner is 403.
+ * Who may rename a Community scene. Same account check as delete.
  */
 export async function authorizeSceneRename(record, key, user = null) {
-	if (record && user && record.ownerUserId && record.ownerUserId === user.id) {
-		return { ok: true };
-	}
-	const presented = presentedOwnerKey(key);
-	if (presented && (await isSceneOwner(record, presented))) {
-		return { ok: true };
-	}
-	if (!presented && !user) {
-		return { ok: false, status: 401, error: 'Sign in or send the owner key to rename this scene' };
-	}
+	if (sceneOwnedByAccount(record, user)) return { ok: true };
 	return { ok: false, status: 403, error: "Only the scene's creator can rename it" };
 }
 

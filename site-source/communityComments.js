@@ -92,6 +92,10 @@ export function listIdentityFields(item) {
 	if (mode) out.sceneMode = mode;
 	const author = typeof item?.authorName === 'string' ? sanitizeDisplayName(item.authorName) : '';
 	if (author) out.authorName = author;
+	const ownerId = String(item?.ownerId || item?.ownerUserId || '').trim();
+	if (ownerId) out.ownerId = ownerId;
+	const ownerName = sanitizeDisplayName(item?.ownerName || '');
+	if (ownerName) out.ownerName = ownerName;
 	return out;
 }
 

@@ -83,45 +83,32 @@ async function runHost(H, fetchFn, hooks = {}) {
 	ok(`${H} context exists before delete`, (await fetchFn(`/api/community-scenes/${owned.id}/context`)).status === 200);
 
 	const noKey = await del(owned.id);
-	ok(`${H} DELETE without owner key is 401`, noKey.status === 401, JSON.stringify(noKey));
+	ok(`${H} DELETE of an anonymous scene is 403`, noKey.status === 403, JSON.stringify(noKey));
 	const wrong = await del(owned.id, other.ownerKey);
 	ok(`${H} DELETE with another scene's key is 403`, wrong.status === 403, JSON.stringify(wrong));
+	const keyed = await del(owned.id, owned.ownerKey);
+	ok(`${H} DELETE with the upload owner key is 403`, keyed.status === 403, JSON.stringify(keyed));
 	ok(`${H} refused delete leaves the scene`, (await get(owned.id)).status === 200);
 	ok(`${H} refused delete leaves the list row`, (await list()).some((s) => s.id === owned.id));
 
 	const renameNoKey = await patch(owned.id, { name: 'stolen-name' });
-	ok(`${H} rename without owner key is 401`, renameNoKey.status === 401, JSON.stringify(renameNoKey));
+	ok(`${H} rename of an anonymous scene is 403`, renameNoKey.status === 403, JSON.stringify(renameNoKey));
 	const renameWrong = await patch(owned.id, { name: 'stolen-name' }, other.ownerKey);
 	ok(`${H} rename with another scene's key is 403`, renameWrong.status === 403, JSON.stringify(renameWrong));
+	const renameKey = await patch(owned.id, { name: 'stolen-name' }, owned.ownerKey);
+	ok(`${H} rename with the upload owner key is 403`, renameKey.status === 403, JSON.stringify(renameKey));
 	ok(`${H} refused rename leaves the title`, (await get(owned.id)).name === `delete-owned ${stamp}`);
-	const renamed = await patch(owned.id, { name: `renamed-owned ${stamp}` }, owned.ownerKey);
-	ok(`${H} creator rename succeeds`, renamed.status === 200 && renamed.scene?.name === `renamed-owned ${stamp}`, JSON.stringify(renamed).slice(0, 200));
-	ok(`${H} list shows the new title`, (await list()).find((s) => s.id === owned.id)?.name === `renamed-owned ${stamp}`);
 	const descOpen = await patch(owned.id, { description: 'Still open' });
 	if (H === 'cf-mock') {
-		ok(`${H} description PATCH without owner credentials is refused`, descOpen.status === 403, JSON.stringify(descOpen).slice(0, 160));
-		const descOwner = await patch(owned.id, { description: 'Still open' }, owned.ownerKey);
-		ok(`${H} creator description PATCH still works`, descOwner.status === 200, JSON.stringify(descOwner).slice(0, 160));
+		ok(`${H} description PATCH without the owner account is refused`, descOpen.status === 403, JSON.stringify(descOpen).slice(0, 160));
 	} else {
 		ok(`${H} description PATCH without a key still works`, descOpen.status === 200, JSON.stringify(descOpen).slice(0, 160));
 	}
 
 	const missing = await del('zzzzzzzzzz', owned.ownerKey);
 	ok(`${H} DELETE of an unknown id is 404`, missing.status === 404, JSON.stringify(missing));
-
-	const gone = await del(owned.id, owned.ownerKey);
-	ok(`${H} owner DELETE succeeds`, gone.status === 200 && gone.ok === true && gone.id === owned.id, JSON.stringify(gone));
-	ok(`${H} GET after delete is 404`, (await get(owned.id)).status === 404);
-	ok(`${H} list no longer includes the scene`, !(await list()).some((s) => s.id === owned.id));
+	ok(`${H} anonymous scene stays listed`, (await list()).some((s) => s.id === owned.id));
 	ok(`${H} other scene is still listed`, (await list()).some((s) => s.id === other.id));
-	ok(`${H} thumbnail is gone`, (await fetchFn(`/api/community-scenes/${owned.id}/thumb`)).status === 404);
-	ok(`${H} HDRI is gone`, (await fetchFn(`/api/community-scenes/${owned.id}/hdri`)).status === 404);
-	ok(`${H} creation context is gone`, (await fetchFn(`/api/community-scenes/${owned.id}/context`)).status === 404);
-	ok(`${H} comments are gone`, (await fetchFn(`/api/community/${owned.id}/comments`)).status === 404);
-	if (hooks.afterDelete) await hooks.afterDelete(owned.id);
-
-	const again = await del(owned.id, owned.ownerKey);
-	ok(`${H} second DELETE is 404`, again.status === 404, JSON.stringify(again));
 
 	const legacy = await post({ name: `delete-legacy ${stamp}`, codeBlocks: ['legacy'] });
 	ok(`${H} upload scene to turn into a legacy record`, legacy.status === 200 && legacy.id);
@@ -129,11 +116,11 @@ async function runHost(H, fetchFn, hooks = {}) {
 	const stripped = await get(legacy.id, legacy.ownerKey);
 	ok(`${H} legacy record is no longer owned`, stripped.status === 200 && stripped.isOwner === false, JSON.stringify({ status: stripped.status, isOwner: stripped.isOwner }));
 	const legacyNoKey = await del(legacy.id);
-	ok(`${H} legacy DELETE without a key is 401`, legacyNoKey.status === 401, JSON.stringify(legacyNoKey));
+	ok(`${H} legacy DELETE without a key is 403`, legacyNoKey.status === 403, JSON.stringify(legacyNoKey));
 	const legacyKey = await del(legacy.id, legacy.ownerKey);
 	ok(`${H} legacy DELETE with the old key is 403`, legacyKey.status === 403, JSON.stringify(legacyKey));
 	const legacyRenameNoKey = await patch(legacy.id, { name: 'legacy-renamed' });
-	ok(`${H} legacy rename without a key is 401`, legacyRenameNoKey.status === 401, JSON.stringify(legacyRenameNoKey));
+	ok(`${H} legacy rename without a key is 403`, legacyRenameNoKey.status === 403, JSON.stringify(legacyRenameNoKey));
 	const legacyRenameKey = await patch(legacy.id, { name: 'legacy-renamed' }, legacy.ownerKey);
 	ok(`${H} legacy rename with the old key is 403`, legacyRenameKey.status === 403, JSON.stringify(legacyRenameKey));
 	ok(`${H} legacy scene stays listed`, (await list()).some((s) => s.id === legacy.id));

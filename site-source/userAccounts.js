@@ -225,8 +225,13 @@ export async function forgetUserScene(store, userId, sceneId) {
 	await store.put(userScenesKey(userId), JSON.stringify(ids));
 }
 
+export function sceneOwnerId(record) {
+	return String(record?.ownerId || record?.ownerUserId || "").trim();
+}
+
 export function sceneOwnedByUser(record, user) {
-	return !!(record && user && record.ownerUserId && record.ownerUserId === user.id);
+	const ownerId = sceneOwnerId(record);
+	return !!(ownerId && user && user.id && ownerId === user.id);
 }
 
 let jwksCache = { exp: 0, keys: [] };
@@ -462,7 +467,7 @@ export async function handleAuthRequest(request, env, store, fetchImpl = fetch) 
 		const scenes = [];
 		for (const id of ids) {
 			const record = await store.get(`cs:${id}`, "json");
-			if (!record || record.ownerUserId !== user.id) continue;
+			if (!record || !sceneOwnedByUser(record, user)) continue;
 			scenes.push({
 				id,
 				name: record.name || "Untitled",

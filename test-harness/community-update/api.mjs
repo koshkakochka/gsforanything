@@ -62,8 +62,9 @@ function mockKv() {
 			const e = store.get(key);
 			if (!e) return null;
 			if (type === 'arrayBuffer') return asBuffer(e.value);
-			if (typeof e.value === 'string') return e.value;
-			return new TextDecoder().decode(asBuffer(e.value));
+			const text = typeof e.value === 'string' ? e.value : new TextDecoder().decode(asBuffer(e.value));
+			if (type === 'json') return JSON.parse(text);
+			return text;
 		},
 		async getWithMetadata(key, type) {
 			const e = store.get(key);
@@ -80,13 +81,13 @@ function mockKv() {
 	};
 }
 
-async function runHost(H, fetchFn, readHistory) {
-	const post = (body) => fetchFn('/api/community-scenes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
+async function runHost(H, fetchFn, readHistory, authHeaders = null) {
+	const post = (body) => fetchFn('/api/community-scenes', { method: 'POST', headers: { 'content-type': 'application/json', ...(authHeaders || {}) }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
 	const get = (id, headers = {}) => fetchFn(`/api/community-scenes/${id}`, { headers }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
 	const list = () => fetchFn('/api/community-scenes').then((r) => r.json());
-	const put = (id, body, key) => fetchFn(`/api/community-scenes/${id}`, {
+	const put = (id, body, key, { auth = true } = {}) => fetchFn(`/api/community-scenes/${id}`, {
 		method: 'PUT',
-		headers: { 'content-type': 'application/json', ...(key ? { 'x-gs-owner-key': key } : {}) },
+		headers: { 'content-type': 'application/json', ...(auth && authHeaders ? authHeaders : {}), ...(key ? { 'x-gs-owner-key': key } : {}) },
 		body: JSON.stringify(body),
 	}).then(async (r) => ({ status: r.status, ...(await r.json()) }));
 
@@ -108,16 +109,17 @@ async function runHost(H, fetchFn, readHistory) {
 	const share = { editorUrl: created.editorUrl, viewUrl: created.viewUrl };
 	ok(`${H} upload still returns one owner key`, typeof key === 'string' && /^[0-9a-f]{48}$/.test(key));
 
-	const denied = await put(id, { codeBlocks: ['nope'] });
+	const denied = await put(id, { codeBlocks: ['nope'] }, undefined, { auth: false });
 	ok(`${H} PUT without the owner key is 403`, denied.status === 403, JSON.stringify(denied).slice(0, 180));
-	const wrong = await put(id, { codeBlocks: ['nope'] }, 'ab'.repeat(24));
+	const wrong = await put(id, { codeBlocks: ['nope'] }, 'ab'.repeat(24), { auth: false });
 	ok(`${H} PUT with the wrong key is 403`, wrong.status === 403);
-	const missing = await put('zzzzzzzz', { codeBlocks: ['nope'] }, key);
+	const missing = await put('zzzzzzzz', { codeBlocks: ['nope'] }, key, { auth: false });
 	ok(`${H} PUT of an unknown id is 404`, missing.status === 404);
 	const bad = await put(id, { name: 'No code' }, key);
 	ok(`${H} PUT without codeBlocks is 400`, bad.status === 400);
 	const still = await get(id, { 'x-gs-owner-key': key });
 	ok(`${H} a refused PUT does not change the scene`, still.codeBlocks?.[0] === 'block-v1' && still.version === 1 && still.isOwner === true && !('ownerKeyHash' in still));
+	if (!authHeaders) return;
 
 	const updated = await put(id, {
 		version: 1,
@@ -185,8 +187,25 @@ async function runHost(H, fetchFn, readHistory) {
 }
 
 const kv = mockKv();
-const workerFetch = (path, init = {}) => worker.fetch(new Request('http://community-update.test' + path, init), { SCENES: kv, ASSETS: { fetch: async () => new Response('ok') } });
-await runHost('cf-mock', workerFetch, async (id) => JSON.parse(await kv.get(`scene:${id}:prev`)));
+const workerEnv = {
+	SCENES: kv,
+	ASSETS: { fetch: async () => new Response('ok') },
+	SESSION_SECRET: 'test-session-secret',
+	GOOGLE_CLIENT_ID: 'test-client',
+	GOOGLE_TEST_USERS: JSON.stringify({ 'google-token': { sub: 'g-1', name: 'Ada', avatarUrl: 'https://example.com/ada.png' } }),
+};
+let uploadIp = 1;
+const workerFetch = (path, init = {}) => {
+	const headers = new Headers(init.headers || {});
+	if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip', `203.0.113.${(uploadIp++ % 200) + 1}`);
+	return worker.fetch(new Request('http://community-update.test' + path, { ...init, headers }), workerEnv);
+};
+const signedIn = await workerFetch('/api/auth/google', {
+	method: 'POST',
+	headers: { 'content-type': 'application/json' },
+	body: JSON.stringify({ credential: 'google-token' }),
+}).then((r) => r.json());
+await runHost('cf-mock', workerFetch, async (id) => JSON.parse(await kv.get(`scene:${id}:prev`)), { authorization: `Bearer ${signedIn.token}` });
 ok('cf-mock archived the v1 thumbnail and dropped it after it aged out', !kv.store.has(`scene:${(await (await workerFetch('/api/community-scenes')).json()).scenes.find((s) => s.name === 'Sixth').id}:thumb:v1`));
 
 const port = Number(process.env.SIM_PORT || 3641);
