@@ -1098,7 +1098,8 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		const tagged = genrePicker.getValue();
 		if (tagged.error) {
 			showPublishError(publishGenreBlockMessage(tagged.error));
-			// Page only: focusing a field in the headset opens the system keyboard.
+			// Page only: the VR field is painted off-screen, so a headset click
+			// opens the system keyboard through main.js instead of focusing here.
 			if (publishMode !== 'xr' && /sub-genre/i.test(String(tagged.error))) {
 				document.getElementById('gs-ctx-publish-subgenre')?.focus();
 			}

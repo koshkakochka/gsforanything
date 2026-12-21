@@ -80,7 +80,7 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 
 ## The AI loop (chat → code → scene)
 
-1. You send a message (typed, spoken, or via the in-scene keyboard). `sendMessage`
+1. You send a message (typed, spoken, or via the headset system keyboard). `sendMessage`
    in `main.js` sets the loading state, shows **"Claude is thinking..."**, and
    POSTs the conversation to `/api/chat`.
 2. `server.js` forwards it to Anthropic with the **`claude-sonnet-5`** model and a
@@ -280,7 +280,7 @@ scene
 │   └── controller 0 / controller 1    ← with ray lines
 ├── panelAnchor (identity when Fixed, eases after the head when Follow)
 │   ├── vrWindow:menu      ← the same #desktop-chat menu as desktop (all tabs)
-│   └── vrWindow:keyboard  ← in-scene QWERTY (#gs-vr-keyboard), shown while typing
+│   └── vrWindow:keyboard  ← in-scene QWERTY fallback (#gs-vr-keyboard), only if the headset has no system keyboard
 └── reticles (amber cursor rings)
 ```
 
@@ -297,7 +297,7 @@ so VR shows exactly the desktop menu, with the same styles. All windows share on
 (head-locked ones scaled by distance), the same frame, and the same ray
 behaviour: hover (amber `.gs-ray-hover` ring + amber reticle), trigger click,
 trigger-drag scroll, thumbstick scroll (locomotion off), and text fields that
-open the in-scene keyboard (cyan `.gs-vr-typing` ring). Repaints are throttled
+open the headset system keyboard (cyan `.gs-vr-typing` ring). Repaints are throttled
 (~15/s while the DOM changes, every 2 s otherwise); p5/2D surfaces are scene
 content and still redraw every frame. `layoutVrWindows()` places the menu
 1.5 m ahead at eye level, the keyboard under it, the HUD top-right.
@@ -336,10 +336,12 @@ Speeds are the `MOVE_SPEED` / `TURN_SPEED` constants.
 
 ### Text & voice input
 
-- **In-scene keyboard** (`vrWindow:keyboard`): an html-in-canvas QWERTY window
-  that opens when the ray clicks a text field (and closes with **Done**) — used
-  instead of the Quest system keyboard, which crashes the browser inside an
-  immersive session. Text fields are not DOM-focused in VR for the same reason.
+- **Headset system keyboard**: clicking a text field in VR focuses an
+  in-viewport proxy (`#gs-xr-kb-proxy`) so the headset / browser keyboard
+  opens. Typed text, edits, backspace and Enter sync back into the painted
+  field. The painted field itself stays parked off-screen (focusing it would
+  scroll the page). If `XRSession.isSystemKeyboardSupported` is false, the
+  in-scene QWERTY window (`vrWindow:keyboard`) is the fallback.
 - **Speech-to-text** prefers the browser Web Speech API
   (`SpeechRecognition` / `webkitSpeechRecognition`): continuous recognition,
   interim results, each final phrase sent to chat. If that API is missing
@@ -382,7 +384,13 @@ any user animation callbacks in `window._vrAnimations`, and renders the scene.
 - **`dom-overlay` is unreliable on Quest 3**, so critical feedback is mirrored into
   the 3D scene by painting the DOM itself into the VR windows (`vrWindows.js`)
   rather than relying on DOM elements being visible in-headset.
-- **The system keyboard crashes immersive sessions** — hence the in-scene keyboard.
+- **System keyboard in immersive sessions:** Quest Browser opens it when an
+  HTML field is focused (`XRSession.isSystemKeyboardSupported`). GS focuses a
+  viewport proxy because VR window sources are parked off-screen. While the
+  keyboard is up the session is `visible-blurred`. DOM overlay is not required
+  for this path and is unreliable on Quest 3. Some Browser builds have frozen
+  or crashed when the sample keyboard was requested; if a session reports no
+  system keyboard, GS falls back to the in-scene QWERTY.
 - **`window.requestAnimationFrame` is paused during immersive sessions** — anything
   frame-driven (VAD, locomotion) runs from `renderer.setAnimationLoop` instead.
 - **Head-locked content** (`hud` children) relies on camera-child rendering; the

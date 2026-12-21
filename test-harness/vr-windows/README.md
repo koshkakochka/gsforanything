@@ -1,6 +1,6 @@
 # VR windows: one html-in-canvas path + contrast
 
-Every VR window (the menu, the in-scene keyboard, the head-locked Hide/Show UI
+Every VR window (the menu, the in-scene keyboard fallback, the head-locked Hide/Show UI
 button) is a DOM element painted by `htmlInCanvas.js` and shown by
 `vrWindows.js`. `test.mjs` runs an IWER-emulated Meta Quest 3 session and checks:
 
@@ -18,7 +18,8 @@ button) is a DOM element painted by `htmlInCanvas.js` and shown by
   menu, keyboard and HUD (plus the hidden in-app dialog window); click switches tabs; Fixed/Follow by ray (Follow swings
   the menu after a head turn, Fixed keeps it); trigger-drag and thumbstick
   (locomotion off via right grip) scroll the chat log; clicking the chat input
-  opens the keyboard with a focus ring, key clicks type, Done closes it; the HUD
+  opens the headset system keyboard with a focus ring, typed text and
+  backspace sync into the field, blur ends typing; the HUD
   button hides/shows the menu; leaving VR hides every window.
 - "Lay down" is gone: no menu option, no code, a stored lay-down key is removed
   on load and the view is upright.

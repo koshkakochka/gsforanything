@@ -26,8 +26,7 @@ Screenshots go to `SHOT_DIR` (default `/workspace/gs-multiline-shots`). `/api/ch
   stays, back to 44px); with the keyboard up the input and Send stay visible and the
   input takes at most about a third of the visible height, still fills its row, and the
   newest message stays in view.
-- VR (`vr.mjs`): ray click on the chat textarea opens the in-scene keyboard with the
-  focus ring and a "Send" Enter key; keys type into it; it grows; the menu texture paints
+- VR (`vr.mjs`): ray click on the chat textarea opens the headset system keyboard
+  with the focus ring; typed text grows the field; the menu texture paints
   the wrapped lines and the cyan focus ring; capped and scrolled to the caret; fills its row up to Send and leaves the history its
-  share; the
-  keyboard's Send sends the whole message and the field returns to one line.
+  share; Enter sends the whole message and the field returns to one line.
