@@ -13,9 +13,10 @@
 //   await gsImportModel({ id, name, format, data, files, transform })
 // so it is saved / uploaded with the scene, appears in the Code tab, and
 // re-runs when the scene loads. Moving the model updates `transform` in
-// that block without re-importing. Larger files (over the Cloudflare KV
-// 25 MB value limit once base64-wrapped) load in-session only, with a
-// non-blocking notice, and are not embedded in the scene code.
+// that block without re-importing. Larger files stay out of the scene JSON
+// (Cloudflare KV caps a value at 25 MB once base64-wrapped). Their bytes
+// stay in memory for Re-run and in IndexedDB so a reload on this browser
+// can put them back, including while signed out.
 //
 // Desktop: click a model to attach three.js TransformControls. M moves,
 // R rotates, S scales (W and E still move and rotate). Delete or Backspace
@@ -44,18 +45,21 @@ import { unzipSync, strFromU8 } from 'three/examples/jsm/libs/fflate.module.js';
 // wrapping, so only embed raw payloads that stay comfortably under that.
 const MAX_PERSIST_BYTES = 12 * 1024 * 1024;
 const PROGRESS_MIN_BYTES = 4 * 1024 * 1024;
-const SESSION_ONLY_NOTICE = 'This model is too large to save in the scene (Cloudflare KV limit is 25 MB). It will stay in this session only — re-import it after a reload.';
+const SESSION_ONLY_NOTICE = 'This model is too large to embed in a saved scene file. It stays through Re-run, and this browser keeps it for reload.';
 let lastNotice = '';
 let lastError = null;
 const DEFAULT_POS = [0, 1.2, -2];
 const DEFAULT_TARGET_SIZE = 1.4;
-const MODEL_ACCEPT = '.ply,.glb,.gltf,.fbx,.obj,.mtl,.zip,.spz,.splat,.ksplat,model/gltf-binary,model/gltf+json,application/zip';
-const MODEL_EXT = /\.(ply|glb|gltf|fbx|obj|mtl|zip|spz|splat|ksplat)$/i;
+const MODEL_ACCEPT = '.ply,.glb,.gltf,.vrm,.fbx,.obj,.mtl,.zip,.spz,.splat,.ksplat,model/gltf-binary,model/gltf+json,application/zip';
+const MODEL_EXT = /\.(ply|glb|gltf|vrm|fbx|obj|mtl|zip|spz|splat|ksplat)$/i;
 const SCENE_EXT = /\.(vrscene\.json|vrscene|json)$/i;
 const SPLAT_EXT = /\.(ply|spz|splat|ksplat)$/i;
 const SH_C0 = 0.28209479177387814;
 
 const models = new Map(); // id -> handle
+const sources = new Map(); // id -> { id, name, format, data, files, bytes, blob, sessionOnly, transform }
+const IDB_NAME = 'gs-imported-models';
+const IDB_STORE = 'models';
 let hooks = {};
 let fileInput = null;
 let toolbar = null;
@@ -533,7 +537,7 @@ async function loadByFormat(format, recs, primaryName, extra = {}) {
 	if (fmt === 'zip' || fmt === 'blender' || fmt === 'blender-zip') {
 		return loadFromZip(bytes, name);
 	}
-	if (fmt === 'glb' || fmt === 'gltf') {
+	if (fmt === 'glb' || fmt === 'gltf' || fmt === 'vrm') {
 		if (fmt === 'gltf' && typeof primary === 'string') {
 			return { object: await loadGltf(new TextEncoder().encode(primary), ''), format: 'gltf', label: name };
 		}
@@ -666,6 +670,11 @@ function persistHandle(handle) {
 	if (!handle?.id || !handle.root) return;
 	const transform = currentTransform(handle.root);
 	handle.transform = transform;
+	const src = sources.get(handle.id);
+	if (src) {
+		src.transform = transform;
+		void writeStoredModel(src);
+	}
 	const api = window.gsSessionCode;
 	if (api && typeof api.patchWhere === 'function') {
 		api.patchWhere(
@@ -673,6 +682,228 @@ function persistHandle(handle) {
 			(code) => replaceTransformInCode(code, transform)
 		);
 	}
+}
+
+function rememberSource(id, opts, handle) {
+	const prev = sources.get(id) || {};
+	const src = {
+		id,
+		name: handle.name,
+		format: handle.format,
+		data: opts.data || prev.data,
+		files: opts.files || prev.files,
+		bytes: opts.bytes || prev.bytes,
+		blob: opts.blob || opts.data?.file || prev.blob || null,
+		sessionOnly: !!handle.sessionOnly,
+		transform: currentTransform(handle.root)
+	};
+	sources.set(id, src);
+	void writeStoredModel(src);
+}
+
+function openModelDb() {
+	return new Promise((resolve, reject) => {
+		if (typeof indexedDB === 'undefined') { resolve(null); return; }
+		const req = indexedDB.open(IDB_NAME, 1);
+		req.onupgradeneeded = () => {
+			const db = req.result;
+			if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+		};
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error);
+	});
+}
+
+function recordForStore(rec) {
+	if (!rec || typeof rec === 'string') return rec || null;
+	const bytes = recordToBytes(rec);
+	return {
+		name: rec.name || 'model',
+		mime: rec.mime || 'application/octet-stream',
+		bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+	};
+}
+
+async function writeStoredModel(src) {
+	if (!src?.id) return;
+	try {
+		const db = await openModelDb();
+		if (!db) return;
+		const files = {};
+		if (src.files) {
+			for (const [name, rec] of Object.entries(src.files)) files[name] = recordForStore(rec);
+		}
+		const row = {
+			id: src.id,
+			name: src.name,
+			format: src.format,
+			sessionOnly: !!src.sessionOnly,
+			transform: src.transform || null,
+			data: src.data ? recordForStore(src.data) : null,
+			files: src.files ? files : null,
+			bytes: src.bytes ? recordForStore({ name: src.name, bytes: src.bytes })?.bytes : null
+		};
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readwrite');
+			tx.objectStore(IDB_STORE).put(row);
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch (err) {
+		console.warn('[gs import] could not keep model for reload', err);
+	}
+}
+
+async function deleteStoredModel(id) {
+	try {
+		const db = await openModelDb();
+		if (!db) return;
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readwrite');
+			tx.objectStore(IDB_STORE).delete(id);
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch { /* storage blocked */ }
+}
+
+async function clearStoredModels() {
+	try {
+		const db = await openModelDb();
+		if (!db) return;
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readwrite');
+			tx.objectStore(IDB_STORE).clear();
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch { /* storage blocked */ }
+}
+
+async function readStoredModels() {
+	try {
+		const db = await openModelDb();
+		if (!db) return [];
+		const rows = await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readonly');
+			const req = tx.objectStore(IDB_STORE).getAll();
+			req.onsuccess = () => resolve(req.result || []);
+			req.onerror = () => reject(req.error);
+		});
+		db.close();
+		return rows;
+	} catch {
+		return [];
+	}
+}
+
+function sourceFromStored(row) {
+	const revive = (rec) => {
+		if (!rec) return undefined;
+		if (rec.bytes) return { name: rec.name, mime: rec.mime, bytes: new Uint8Array(rec.bytes) };
+		return rec;
+	};
+	const files = {};
+	if (row.files) {
+		for (const [name, rec] of Object.entries(row.files)) files[name] = revive(rec);
+	}
+	return {
+		id: row.id,
+		name: row.name,
+		format: row.format,
+		sessionOnly: !!row.sessionOnly,
+		transform: row.transform || null,
+		data: revive(row.data),
+		files: row.files ? files : undefined,
+		bytes: row.bytes ? new Uint8Array(row.bytes) : undefined
+	};
+}
+
+async function importFromSource(src) {
+	if (!src?.id) return null;
+	return gsImportModel({
+		id: src.id,
+		name: src.name,
+		format: src.format,
+		data: src.data,
+		files: src.files,
+		bytes: src.bytes,
+		blob: src.blob,
+		transform: src.transform,
+		sessionOnly: !!src.sessionOnly
+	});
+}
+
+function holdImportedModels() {
+	const held = [];
+	for (const handle of models.values()) {
+		if (!handle?.root?.parent) continue;
+		persistHandle(handle);
+		handle.root.parent.remove(handle.root);
+		held.push(handle);
+	}
+	return held;
+}
+
+function releaseImportedModels(held) {
+	const parent = worldParent();
+	for (const handle of held || []) {
+		if (!handle?.root) continue;
+		parent.add(handle.root);
+		models.set(handle.id, handle);
+	}
+}
+
+async function restoreMissingImportedModels() {
+	for (const src of [...sources.values()]) {
+		const live = models.get(src.id);
+		if (live?.root?.parent) continue;
+		try {
+			await importFromSource(src);
+		} catch (err) {
+			console.error('[gs import] could not restore', src.name, err);
+		}
+	}
+}
+
+async function restoreStoredImportedModels(ids) {
+	const want = ids ? new Set(ids) : null;
+	const rows = await readStoredModels();
+	for (const row of rows) {
+		if (want && !want.has(row.id)) continue;
+		if (models.get(row.id)?.root?.parent) continue;
+		const src = sourceFromStored(row);
+		sources.set(src.id, src);
+		try {
+			await importFromSource(src);
+		} catch (err) {
+			console.error('[gs import] could not reload stored model', src.name, err);
+		}
+	}
+	if (typeof hooks.onModelsChanged === 'function') hooks.onModelsChanged();
+}
+
+function dropImportedModelMemory() {
+	for (const id of [...models.keys()]) forget(id);
+	sources.clear();
+}
+
+function clearImportedModels() {
+	dropImportedModelMemory();
+	void clearStoredModels();
+}
+
+function importedModelManifest() {
+	return [...sources.values()].map((src) => ({
+		id: src.id,
+		name: src.name,
+		format: src.format,
+		sessionOnly: !!src.sessionOnly,
+		transform: src.transform || null
+	}));
 }
 
 function disposeObject(obj) {
@@ -705,8 +936,12 @@ function forget(id, { persist = false } = {}) {
 	if (handle.root?.parent) handle.root.parent.remove(handle.root);
 	disposeObject(handle.root);
 	models.delete(id);
-	if (persist && window.gsSessionCode?.removeWhere) {
-		window.gsSessionCode.removeWhere((code) => typeof code === 'string' && code.includes('gsImportModel(') && code.includes(`id: ${JSON.stringify(id)}`));
+	if (persist) {
+		sources.delete(id);
+		void deleteStoredModel(id);
+		if (window.gsSessionCode?.removeWhere) {
+			window.gsSessionCode.removeWhere((code) => typeof code === 'string' && code.includes('gsImportModel(') && code.includes(`id: ${JSON.stringify(id)}`));
+		}
 	}
 }
 
@@ -723,7 +958,7 @@ function groupFiles(fileList) {
 			groups.push({ kind: 'scene', files: [f] });
 			continue;
 		}
-		if (/\.zip$/i.test(f.name) || /\.(glb|fbx|spz|splat|ksplat)$/i.test(f.name)) {
+		if (/\.zip$/i.test(f.name) || /\.(glb|vrm|fbx|spz|splat|ksplat)$/i.test(f.name)) {
 			used.add(f);
 			groups.push({ kind: 'solo', files: [f] });
 			continue;
@@ -840,6 +1075,7 @@ async function gsImportModel(opts = {}) {
 		transform: currentTransform(root)
 	};
 	models.set(id, handle);
+	rememberSource(id, opts, handle);
 
 	if (handle.sessionOnly) {
 		notify(`${name} loaded in this session only. ${SESSION_ONLY_NOTICE}`, '');
@@ -1415,6 +1651,14 @@ function api() {
 		getMode: () => (transformCtrl ? transformCtrl.getMode() : 'translate'),
 		applyTransform,
 		persist: (id) => persistHandle(models.get(id)),
+		holdForRerun: holdImportedModels,
+		releaseAfterRerun: releaseImportedModels,
+		restoreMissing: restoreMissingImportedModels,
+		restoreStored: restoreStoredImportedModels,
+		clearAll: clearImportedModels,
+		dropMemory: dropImportedModelMemory,
+		manifest: importedModelManifest,
+		hasModels: () => [...models.values()].some((h) => h?.root?.parent) || sources.size > 0,
 		isDragging: () => dragging,
 		spark: {
 			get renderer() { return sparkRenderer; },
