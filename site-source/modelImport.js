@@ -8,15 +8,13 @@
 // .splat, .ksplat when Spark can read them). A plain point-cloud .ply
 // (positions, no splat properties) falls back to THREE.Points.
 //
-// Persistence: each import that fits under MAX_PERSIST_BYTES becomes a
+// Persistence: each import is uploaded to /api/model-assets and becomes a
 // session code block
-//   await gsImportModel({ id, name, format, data, files, transform })
+//   await gsImportModel({ id, name, format, url, transform })
 // so it is saved / uploaded with the scene, appears in the Code tab, and
-// re-runs when the scene loads. Moving the model updates `transform` in
-// that block without re-importing. Larger files stay out of the scene JSON
-// (Cloudflare KV caps a value at 25 MB once base64-wrapped). Their bytes
-// stay in memory for Re-run and in IndexedDB so a reload on this browser
-// can put them back, including while signed out.
+// reloads on any browser. The bytes are also kept in IndexedDB so Re-run
+// and a reload still restore the model if the upload is unavailable.
+// Sign-in is not required.
 //
 // Desktop: click a model to attach three.js TransformControls. M moves,
 // R rotates, S scales (W and E still move and rotate). Delete or Backspace
@@ -45,7 +43,7 @@ import { unzipSync, strFromU8 } from 'three/examples/jsm/libs/fflate.module.js';
 // wrapping, so only embed raw payloads that stay comfortably under that.
 const MAX_PERSIST_BYTES = 12 * 1024 * 1024;
 const PROGRESS_MIN_BYTES = 4 * 1024 * 1024;
-const SESSION_ONLY_NOTICE = 'This model is too large to embed in a saved scene file. It stays through Re-run, and this browser keeps it for reload.';
+const MODEL_UPLOAD_CHUNK = 8 * 1024 * 1024;
 let lastNotice = '';
 let lastError = null;
 const DEFAULT_POS = [0, 1.2, -2];
@@ -161,6 +159,7 @@ function rawSizeOf(recs) {
 function persistableRecord(rec) {
 	if (!rec) return rec;
 	if (typeof rec === 'string') return rec;
+	if (rec.url) return { name: rec.name, mime: rec.mime || 'application/octet-stream', url: rec.url };
 	if (rec.base64) return { name: rec.name, mime: rec.mime || 'application/octet-stream', base64: rec.base64 };
 	const bytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes || []);
 	return { name: rec.name, mime: rec.mime || 'application/octet-stream', base64: bytesToBase64(bytes) };
@@ -205,6 +204,47 @@ function base64ToBytes(b64) {
 async function fileToRecord(file) {
 	const buf = await file.arrayBuffer();
 	return { name: file.name || 'model', mime: file.type || 'application/octet-stream', base64: bytesToBase64(new Uint8Array(buf)) };
+}
+
+async function fetchModelBytes(url) {
+	let status = 0;
+	for (let attempt = 0; attempt < 6; attempt++) {
+		const res = await fetch(url);
+		if (res.ok) return new Uint8Array(await res.arrayBuffer());
+		status = res.status;
+		if (res.status !== 404) break;
+		await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+	}
+	throw new Error(`Could not load saved model (${status})`);
+}
+
+async function materializeRecord(rec, fallbackName) {
+	if (!rec || typeof rec === 'string' || rec.bytes || rec.base64 || !rec.url) return rec;
+	return { name: rec.name || fallbackName || 'model', mime: rec.mime || 'application/octet-stream', bytes: await fetchModelBytes(rec.url) };
+}
+
+async function uploadModelBytes(name, bytes) {
+	const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+	if (!raw.byteLength) throw new Error('Empty model file');
+	const count = Math.max(1, Math.ceil(raw.byteLength / MODEL_UPLOAD_CHUNK));
+	let id = '';
+	let url = '';
+	for (let i = 0; i < count; i++) {
+		const slice = raw.subarray(i * MODEL_UPLOAD_CHUNK, Math.min(raw.byteLength, (i + 1) * MODEL_UPLOAD_CHUNK));
+		const headers = {
+			'content-type': 'application/octet-stream',
+			'x-gs-model-name': name,
+			'x-gs-chunk-index': String(i),
+			'x-gs-chunk-count': String(count)
+		};
+		if (id) headers['x-gs-asset-id'] = id;
+		const res = await fetch('/api/model-assets', { method: 'POST', headers, body: slice });
+		const body = await res.json().catch(() => ({}));
+		if (!res.ok || !body.id) throw new Error(body.error || `Model upload failed (${res.status})`);
+		id = body.id;
+		url = body.url || `/api/model-assets/${id}`;
+	}
+	return url;
 }
 
 function recordToBytes(rec) {
@@ -615,7 +655,7 @@ function applyTransformToObject(root, transform) {
 }
 
 function buildCodeBlock(opts) {
-	const { id, name, format, data, files, transform } = opts;
+	const { id, name, format, data, files, url, local, transform } = opts;
 	const lines = [];
 	lines.push(`// Imported model: ${String(name).replace(/[\r\n]+/g, ' ')} (${format})`);
 	lines.push('// Edit transform below or use the Move / Rotate / Scale gizmo (click the model; M move, R rotate, S scale; W and E still move and rotate). Delete or Backspace removes it after a confirm. In a headset, grip-grab the model (two hands or thumbstick to scale).');
@@ -623,6 +663,8 @@ function buildCodeBlock(opts) {
 	lines.push(`\tid: ${JSON.stringify(id)},`);
 	lines.push(`\tname: ${JSON.stringify(String(name))},`);
 	lines.push(`\tformat: ${JSON.stringify(format)},`);
+	if (url) lines.push(`\turl: ${JSON.stringify(url)},`);
+	if (local) lines.push('\tlocal: true,');
 	if (data) lines.push(`\tdata: ${JSON.stringify(data)},`);
 	if (files) {
 		lines.push('\tfiles: {');
@@ -1040,10 +1082,22 @@ async function gsImportModel(opts = {}) {
 	if (models.has(id)) forget(id);
 
 	const recs = {};
-	if (opts.data) recs.data = opts.data;
-	if (opts.files) Object.assign(recs, opts.files);
+	if (opts.url) recs.data = { name, bytes: await fetchModelBytes(opts.url) };
+	if (opts.data) recs.data = await materializeRecord(opts.data, name);
+	if (opts.files) {
+		for (const [fileName, rec] of Object.entries(opts.files)) recs[fileName] = await materializeRecord(rec, fileName);
+	}
 	if (opts.bytes && !recs.data) recs.data = { name, bytes: opts.bytes instanceof Uint8Array ? opts.bytes : new Uint8Array(opts.bytes) };
-	if (!opts.data && !opts.files && !opts.bytes) throw new Error('gsImportModel: no data given');
+	if (!recs.data && !opts.files) {
+		const cached = sources.get(id) || sourceFromStored((await readStoredModels()).find((row) => row.id === id) || {});
+		if (cached?.data || cached?.files || cached?.bytes) {
+			if (cached.data) recs.data = cached.data;
+			if (cached.files) Object.assign(recs, cached.files);
+			if (cached.bytes && !recs.data) recs.data = { name, bytes: cached.bytes };
+			if (!opts.transform && cached.transform) opts = { ...opts, transform: cached.transform };
+		}
+	}
+	if (!recs.data && !Object.keys(recs).length) throw new Error('gsImportModel: no data given');
 
 	const loaded = await loadByFormat(
 		format,
@@ -1071,15 +1125,13 @@ async function gsImportModel(opts = {}) {
 		splat: !!loaded.splat,
 		pointCloud: (loaded.format || format) === 'ply-points',
 		plyInfo: loaded.plyInfo || null,
-		sessionOnly: !!opts.sessionOnly,
+		sessionOnly: false,
 		transform: currentTransform(root)
 	};
 	models.set(id, handle);
-	rememberSource(id, opts, handle);
+	rememberSource(id, { ...opts, data: recs.data || opts.data, files: opts.files ? recs : opts.files }, handle);
 
-	if (handle.sessionOnly) {
-		notify(`${name} loaded in this session only. ${SESSION_ONLY_NOTICE}`, '');
-	} else if (handle.pointCloud) {
+	if (handle.pointCloud) {
 		notify(`Imported ${name} as a point cloud (this .ply has no Gaussian splat properties).`, '');
 	} else {
 		const extra = handle.splat && handle.inner.numSplats ? ` · ${handle.inner.numSplats} splats` : '';
@@ -1415,19 +1467,32 @@ function embeddedRawBytes(data, files) {
 	return n;
 }
 
-async function addImportBlock({ id, name, format, data, files, transform }) {
+async function addImportBlock({ id, name, format, data, files, url, local, transform }) {
 	if (!window.gsSessionCode?.add) throw new Error('GS is still starting; try again in a moment');
-	if (embeddedRawBytes(data, files) > MAX_PERSIST_BYTES) {
+	if (!url && !local && embeddedRawBytes(data, files) > MAX_PERSIST_BYTES) {
 		throw new Error(`This model is too large to embed in the scene (limit ${MAX_PERSIST_BYTES / 1048576} MB).`);
 	}
-	const persistData = data ? persistableRecord(data) : undefined;
+	const persistData = !url && data ? persistableRecord(data) : undefined;
 	const persistFiles = files ? persistableFiles(files) : undefined;
-	const code = buildCodeBlock({ id, name, format, data: persistData, files: persistFiles, transform });
+	const code = buildCodeBlock({ id, name, format, data: persistData, files: persistFiles, url, local, transform });
 	await window.gsSessionCode.add(code);
 	// The block runs before a pose exists, so write the placed transform
 	// back now. Save and Re-run then restore this model where the user left it.
 	const handle = models.get(id);
 	if (handle) persistHandle(handle);
+}
+
+async function uploadImportRecords(recs, primary, multi) {
+	if (multi) {
+		const files = {};
+		for (const [fileName, rec] of Object.entries(recs)) {
+			const bytes = recordToBytes(rec);
+			files[fileName] = { name: fileName, mime: rec.mime || 'application/octet-stream', url: await uploadModelBytes(fileName, bytes) };
+		}
+		return { files };
+	}
+	const rec = recs[primary.name] || recs[Object.keys(recs)[0]];
+	return { url: await uploadModelBytes(primary.name, recordToBytes(rec)) };
 }
 
 async function importUserFiles(fileList) {
@@ -1450,8 +1515,16 @@ async function importUserFiles(fileList) {
 			const { recs, primary, format } = await recordsFromGroup(group, showProgress ? showImportProgress : null);
 			const id = newId();
 			const rawSize = rawSizeOf(recs);
-			const multi = format === 'obj' || (format === 'gltf' && group.files.length > 1);
-			if (rawSize <= MAX_PERSIST_BYTES) {
+			const multi = format === 'obj' || ((format === 'gltf' || format === 'vrm') && group.files.length > 1);
+			let uploaded = null;
+			try {
+				uploaded = await uploadImportRecords(recs, primary, multi);
+			} catch (err) {
+				console.warn('[gs import] cloud upload failed, keeping a local copy', err);
+			}
+			if (uploaded?.url || uploaded?.files) {
+				await addImportBlock({ id, name: primary.name, format, url: uploaded.url, files: uploaded.files });
+			} else if (rawSize <= MAX_PERSIST_BYTES) {
 				if (multi) await addImportBlock({ id, name: primary.name, format, files: recs });
 				else await addImportBlock({ id, name: primary.name, format, data: recs[primary.name] });
 			} else {
@@ -1463,9 +1536,9 @@ async function importUserFiles(fileList) {
 					data: recs[primary.name],
 					files: multi ? recs : undefined,
 					blob,
-					onProgress: showProgress ? showImportProgress : null,
-					sessionOnly: true
+					onProgress: showProgress ? showImportProgress : null
 				});
+				await addImportBlock({ id, name: primary.name, format, local: true });
 				if (typeof hooks.onModelsChanged === 'function') hooks.onModelsChanged();
 			}
 		} catch (err) {

@@ -374,8 +374,8 @@ const over = await p.evaluate((before) => {
 	};
 }, beforeOver);
 check('over-cap splat imports in-session', over.ok && over.numSplats >= 8, over);
-check('over-cap splat is not embedded in session code', over.sessionOnly && !over.embedded, over);
-check('over-cap import shows a session-only notice', /session only|too large to save|KV/i.test(over.notice), over);
+check('over-cap splat is saved as a model URL, not dropped', !over.sessionOnly && !over.embedded, over);
+check('over-cap import does not say this session only', !/session only/i.test(over.notice), over);
 check('large-file progress indicator is mounted', over.progressStyle, over);
 
 const LARGE = '/workspace/samples/gs-large-splat.ply';

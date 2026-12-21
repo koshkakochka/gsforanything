@@ -6211,7 +6211,7 @@ function renderImportedModels(host, models) {
 		name.title = name.textContent;
 		const sub = document.createElement('div');
 		sub.className = 'dchat-scene-dates';
-		sub.textContent = h.sessionOnly ? `${h.format || 'model'} · this session only` : (h.format || 'model');
+		sub.textContent = h.format || 'model';
 		meta.append(name, sub);
 		const btn = document.createElement('button');
 		btn.type = 'button';
