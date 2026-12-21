@@ -296,7 +296,7 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 		{ name: dl.json?.name, blocks: dl.json?.codeBlocks?.length, filename: dl.filename });
 
 	await selectTab(p, 'env');
-	await p.evaluate(() => document.querySelector('#dchat-clear-scene [data-action="scenes:clear"]').click());
+	await p.evaluate(() => document.querySelector('#dchat-clear-scene-btn').click());
 	await sleep(300);
 	await p.evaluate(() => document.querySelector('#gs-dialog [data-gs-dialog=ok]')?.click());
 	await sleep(700);

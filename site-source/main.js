@@ -1209,6 +1209,8 @@ refocusBtn.addEventListener('click', (e) => {
 });
 xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
 if (gsDock) gsDock.insertBefore(refocusBtn, rerunBtn);
+const clearSceneBtn = document.getElementById('dchat-clear-scene-btn');
+if (gsDock && clearSceneBtn) gsDock.insertBefore(clearSceneBtn, rerunBtn.nextSibling);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -8913,6 +8915,10 @@ function placeRefocusButton() {
 	if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
 		dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
 	}
+	const clear = document.getElementById('dchat-clear-scene-btn');
+	if (clear && rerun && rerun.parentNode === dock && clear.previousSibling !== rerun) {
+		dock.insertBefore(clear, rerun.nextSibling);
+	}
 }
 window.addEventListener('resize', () => placeRefocusButton());
 placeRefocusButton();
@@ -13781,7 +13787,7 @@ dchatColorPicker.addEventListener('input', () => {
 });
 dchatResetCameraBtn.addEventListener('click', resetCameraView);
 // Same confirm and clear as before (scenes:clear → clearSceneContent). The
-// button lives on the Environment tab now, not in the Scenes button list.
+// button lives in the window top bar, next to Refocus and Re-run.
 document.getElementById('dchat-clear-scene-btn')?.addEventListener('click', () => handleMenuAction('scenes:clear'));
 
 // Scenes / Community tabs: shared button specs (SCENES_BUTTONS,
