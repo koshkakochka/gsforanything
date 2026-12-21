@@ -1244,6 +1244,62 @@ const SCENE_FILE = process.env.VERCEL
 	? join('/tmp', 'saved-scene.vrscene')
 	: join(__dirname, 'saved-scene.vrscene');
 
+const MODEL_ASSET_DIR = process.env.VERCEL
+	? join('/tmp', 'model-assets')
+	: join(__dirname, 'model-assets');
+const MODEL_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
+const MODEL_FILE_MAX_BYTES = 96 * 1024 * 1024;
+
+function newLocalModelAssetId() {
+	return randomBytes(8).toString('hex');
+}
+
+app.post('/api/model-assets', express.raw({ type: () => true, limit: MODEL_CHUNK_MAX_BYTES }), (req, res) => {
+	try {
+		const index = Number(req.headers['x-gs-chunk-index'] || 0);
+		const count = Number(req.headers['x-gs-chunk-count'] || 1);
+		if (!Number.isInteger(index) || !Number.isInteger(count) || count < 1 || count > 16 || index < 0 || index >= count) {
+			return res.status(400).json({ error: 'Invalid model chunk' });
+		}
+		let id = String(req.headers['x-gs-asset-id'] || '');
+		if (index === 0) id = newLocalModelAssetId();
+		else if (!/^[a-z0-9]{10,40}$/.test(id)) return res.status(400).json({ error: 'Missing model asset id' });
+		const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
+		if (!body.length) return res.status(400).json({ error: 'Empty model chunk' });
+		if (count * MODEL_CHUNK_MAX_BYTES > MODEL_FILE_MAX_BYTES + MODEL_CHUNK_MAX_BYTES) {
+			return res.status(413).json({ error: 'Model file is too large' });
+		}
+		fs.mkdirSync(MODEL_ASSET_DIR, { recursive: true });
+		fs.writeFileSync(join(MODEL_ASSET_DIR, `${id}.${index}`), body);
+		if (index === count - 1) {
+			fs.writeFileSync(join(MODEL_ASSET_DIR, `${id}.json`), JSON.stringify({
+				name: String(req.headers['x-gs-model-name'] || 'model').slice(0, 180),
+				chunks: count,
+			}));
+		}
+		res.json({ ok: true, id, url: `/api/model-assets/${id}`, done: index === count - 1 });
+	} catch (error) {
+		console.error('Model upload error:', error);
+		res.status(500).json({ error: error.message });
+	}
+});
+
+app.get('/api/model-assets/:id', (req, res) => {
+	const id = String(req.params.id || '');
+	if (!/^[a-z0-9]{10,40}$/.test(id)) return res.status(404).json({ error: 'Model not found' });
+	const metaPath = join(MODEL_ASSET_DIR, `${id}.json`);
+	if (!fs.existsSync(metaPath)) return res.status(404).json({ error: 'Model not found' });
+	const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+	res.setHeader('content-type', 'application/octet-stream');
+	res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+	for (let i = 0; i < meta.chunks; i++) {
+		const part = join(MODEL_ASSET_DIR, `${id}.${i}`);
+		if (!fs.existsSync(part)) return res.status(404).json({ error: 'Model not found' });
+		res.write(fs.readFileSync(part));
+	}
+	res.end();
+});
+
 app.post('/api/save-scene', (req, res) => {
 	try {
 		const sceneData = req.body;

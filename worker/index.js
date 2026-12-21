@@ -33,6 +33,23 @@ const memoryMcpStreams = new Map();
 const memoryMcpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 
 const descriptionPatchLimit = createRateLimiter();
+const modelAssetLimit = createRateLimiter({ windowMs: 60_000, max: 60 });
+const MODEL_ASSET_ID_RE = /^[a-z0-9]{10,40}$/;
+const MODEL_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
+const MODEL_FILE_MAX_BYTES = 96 * 1024 * 1024;
+const MODEL_CHUNK_MAX_COUNT = 16;
+
+function modelAssetChunkKey(id, index) {
+  return `model-asset:${id}:${index}`;
+}
+function modelAssetMetaKey(id) {
+  return `model-asset:${id}:meta`;
+}
+function newModelAssetId() {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 // Hosted Worker for Carl Junior. Local-only HTTPS / self-signed certs / port
 // binding from site-source/server.js are intentionally not included: Workers
@@ -1119,6 +1136,81 @@ async function handleApi(request, env) {
     } catch (error) {
       return json({ error: error.message }, 500);
     }
+  }
+
+  // Imported 3D models live under their own KV keys so a saved or shared
+  // scene can reload them without embedding the bytes in the scene JSON.
+  // KV values max out at 25 MiB, so uploads arrive in chunks.
+  if (path === "/api/model-assets" && method === "POST") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const ip = clientIpFromHeaders(request.headers) || "unknown";
+    if (!modelAssetLimit(ip)) return json({ error: "Too many model uploads. Try again in a minute." }, 429);
+    const declared = Number(request.headers.get("content-length") || 0);
+    if (declared > MODEL_CHUNK_MAX_BYTES) return json({ error: "Model chunk is too large" }, 413);
+    const index = Number(request.headers.get("x-gs-chunk-index") || 0);
+    const count = Number(request.headers.get("x-gs-chunk-count") || 1);
+    if (!Number.isInteger(index) || !Number.isInteger(count) || count < 1 || count > MODEL_CHUNK_MAX_COUNT || index < 0 || index >= count) {
+      return json({ error: "Invalid model chunk" }, 400);
+    }
+    let id = String(request.headers.get("x-gs-asset-id") || "");
+    if (index === 0) id = newModelAssetId();
+    else if (!MODEL_ASSET_ID_RE.test(id)) return json({ error: "Missing model asset id" }, 400);
+    const body = await request.arrayBuffer();
+    if (!body.byteLength) return json({ error: "Empty model chunk" }, 400);
+    if (body.byteLength > MODEL_CHUNK_MAX_BYTES) return json({ error: "Model chunk is too large" }, 413);
+    if (count * MODEL_CHUNK_MAX_BYTES > MODEL_FILE_MAX_BYTES + MODEL_CHUNK_MAX_BYTES) return json({ error: "Model file is too large" }, 413);
+    await env.SCENES.put(modelAssetChunkKey(id, index), body);
+    if (index === count - 1) {
+      const name = String(request.headers.get("x-gs-model-name") || "model").slice(0, 180);
+      await env.SCENES.put(modelAssetMetaKey(id), JSON.stringify({
+        name,
+        chunks: count,
+        contentType: "application/octet-stream",
+      }));
+    }
+    return json({ ok: true, id, url: `/api/model-assets/${id}`, done: index === count - 1 });
+  }
+
+  const modelAssetMatch = path.match(/^\/api\/model-assets\/([^/]+)$/);
+  if (modelAssetMatch && (method === "GET" || method === "HEAD")) {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const id = decodeURIComponent(modelAssetMatch[1]);
+    if (!MODEL_ASSET_ID_RE.test(id)) return json({ error: "Model not found" }, 404);
+    const meta = await kvGetJson(env, modelAssetMetaKey(id));
+    if (!meta || !meta.chunks) return json({ error: "Model not found" }, 404);
+    const chunks = Number(meta.chunks) || 0;
+    if (method === "HEAD") {
+      return new Response(null, {
+        headers: {
+          "content-type": "application/octet-stream",
+          "cache-control": "public, max-age=31536000, immutable",
+          "access-control-allow-origin": "*",
+        },
+      });
+    }
+    const stream = new ReadableStream({
+      async start(controller) {
+        try {
+          for (let i = 0; i < chunks; i++) {
+            const part = await env.SCENES.get(modelAssetChunkKey(id, i), "arrayBuffer");
+            if (!part) throw new Error("missing chunk");
+            controller.enqueue(new Uint8Array(part));
+          }
+          controller.close();
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "content-type": "application/octet-stream",
+        "cache-control": "public, max-age=31536000, immutable",
+        "access-control-allow-origin": "*",
+      },
+    });
   }
 
   if (path === "/api/save-scene" && method === "POST") {
