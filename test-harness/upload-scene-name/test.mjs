@@ -183,8 +183,8 @@ const vrRes = await v.evaluate(async () => {
   const body = await Promise.race([posted, new Promise(r => setTimeout(() => r(null), 3000))]);
   return { shown, xrClass, focused, name: body?.name, allowExport: body?.allowExport, hidden, allowOnCard, allowOff, genreOnCard };
 });
-ok('VR: publish card handed to the VR window with the name field for the VR keyboard', vrRes.shown?.input === 'gs-ctx-publish-name' && /gs-ctx-inner/.test(vrRes.shown.card || ''), JSON.stringify(vrRes));
-ok('VR: field not DOM-focused (no Quest system keyboard)', vrRes.xrClass && !vrRes.focused);
+ok('VR: publish card handed to the VR window with the name field for VR typing', vrRes.shown?.input === 'gs-ctx-publish-name' && /gs-ctx-inner/.test(vrRes.shown.card || ''), JSON.stringify(vrRes));
+ok('VR: painted name field is not focused in place (proxy / fallback keyboard types)', vrRes.xrClass && !vrRes.focused);
 ok('VR: allow-export checkbox is on the same card and is toggleable', vrRes.allowOnCard && vrRes.allowOff, JSON.stringify(vrRes));
 ok('VR: genre picker is on the same shared card', vrRes.genreOnCard, JSON.stringify(vrRes));
 ok('VR: keyboard Send (Enter) publishes with the name', vrRes.name === 'VR Named' && vrRes.hidden === 1);

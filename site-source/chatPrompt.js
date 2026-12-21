@@ -73,8 +73,8 @@ export function effectivePrompt() {
 // DOM view (Chat → Prompt). Elements live in index.html.
 
 // In a headset the same DOM view is painted into the VR menu window
-// (vrWindows.js) and edited with the VR keyboard; Reset's question is an
-// in-app dialog (gsDialog.js), which also shows in VR.
+// (vrWindows.js) and edited with the headset system keyboard; Reset's
+// question is an in-app dialog (gsDialog.js), which also shows in VR.
 export function initPromptEditor({ onOpenPrompt, onStatus } = {}) {
 	const $ = (id) => document.getElementById(id);
 	const editor = $('dchat-prompt-editor');

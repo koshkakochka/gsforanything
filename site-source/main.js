@@ -925,8 +925,9 @@ let photoCapture = null; // 📷 camera preview (photoCapture.js), set up with t
 let vrKeyboardWindow = null;
 let vrHudWindow = null;
 let vrDialogWindow = null;   // in-app dialog (gsDialog.js) as a VR window
-let vrKeyboardOpen = false;   // keyboard window shown (a text field was pointed at)
-let vrKeyboardTarget = null;  // the <input>/<textarea> the VR keyboard types into
+let vrKeyboardOpen = false;   // a text field is being typed into (system or fallback keyboard)
+let vrKeyboardTarget = null;  // the <input>/<textarea> VR typing edits
+let vrSystemKeyboard = false; // headset/system keyboard is the active VR text path
 let rayVisible = true;        // controller ray lines shown (cursor always shows)
 let uiCollapsed = false;      // all main panels hidden for an unobstructed scene
 
@@ -1831,12 +1832,14 @@ function renderDomChat() {
 }
 
 // ============================================================================
-// VR keyboard (in-scene text entry)
+// VR text entry (headset system keyboard, with the in-scene keyboard as fallback)
 // ============================================================================
-// The keyboard is a VR window like the menu: real <button>s in #gs-vr-keyboard,
-// painted by htmlInCanvas.js and pressed with the controller ray. Pointing at a
-// text field in the menu opens it; keys edit that field directly. The DOM field
-// is never focused in XR, so the crashy Quest system keyboard is never summoned.
+// Clicking a text field in a VR window focuses a viewport proxy so the headset
+// system keyboard opens (WebXR: focus() on an HTML field while the session is
+// presenting). The painted field stays the source of truth: proxy input/blur
+// sync typing, editing, backspace and Enter back into that field. The in-scene
+// QWERTY window (#gs-vr-keyboard) is kept only when XRSession.isSystemKeyboardSupported
+// is false.
 //
 // Each row is laid out left-to-right; a key's `w` is a relative width weight. A
 // plain string is a character key; an object declares a control key or a char key
@@ -1882,6 +1885,7 @@ function setInputText(text) {
 		field.dispatchEvent(new Event('input', { bubbles: true }));
 	}
 	if (chatInput) chatInput.value = text;
+	syncXrKeyboardProxyFromTarget();
 }
 
 // Send whatever is in the active chat field (VR keyboard Send / voice auto-send).
@@ -5966,6 +5970,7 @@ async function sendThemeChat(queued) {
 		pendingThemeAttachments = [];
 		renderThemeAttachmentChips();
 		if (dchatThemeChatInput) dchatThemeChatInput.value = '';
+		syncXrKeyboardProxyFromTarget();
 		// Voice and Enter call this directly while the first theme reply is still in flight.
 		if (themeChatLoading) {
 			appendThemeChatBubble('user', text || '(attached files)', themeAtts);
@@ -12182,6 +12187,7 @@ function sendDesktopChatInput() {
 	if (message || pendingAttachments.length > 0) {
 		sendMessage(message);
 		desktopChatInput.value = '';
+		syncXrKeyboardProxyFromTarget();
 	}
 }
 
@@ -13894,7 +13900,7 @@ function xrSessionActive() {
 function applyXrPanelVisibility(immersive = xrSessionActive()) {
 	const show = immersive && !uiCollapsed && !displayOnlyMode;
 	if (vrMainWindow) vrMainWindow.setVisible(show);
-	if (vrKeyboardWindow) vrKeyboardWindow.setVisible(show && vrKeyboardOpen);
+	if (vrKeyboardWindow) vrKeyboardWindow.setVisible(show && vrKeyboardOpen && !vrSystemKeyboard);
 	if (vrHudWindow) vrHudWindow.setVisible(immersive && !displayOnlyMode);
 	if (!immersive && vrKeyboardOpen) closeVrKeyboard({ apply: false });
 	syncVrMenuLight();
@@ -14244,17 +14250,185 @@ function renderVrKeyboard() {
 	vrKeyboardEl.innerHTML = parts.join('');
 }
 
-// A text field in a VR window was pointed at: type into it with the VR
-// keyboard. The field is marked (.gs-vr-typing) instead of DOM-focused.
+let xrKbHost = null;
+let xrKbInput = null;
+let xrKbArea = null;
+let xrKbProxy = null;
+let xrKbSyncing = false;
+let xrKbTargetInput = null;
+
+function xrSystemKeyboardAvailable() {
+	if (!xrSessionActive()) return false;
+	try {
+		const session = renderer.xr.getSession();
+		if (session && session.isSystemKeyboardSupported === false) return false;
+	} catch { /* session missing */ }
+	return true;
+}
+
+function ensureXrKeyboardProxy() {
+	if (xrKbHost) return xrKbHost;
+	xrKbHost = document.createElement('div');
+	xrKbHost.id = 'gs-xr-kb-proxy';
+	xrKbHost.setAttribute('aria-hidden', 'true');
+	xrKbInput = document.createElement('input');
+	xrKbInput.type = 'text';
+	xrKbInput.autocomplete = 'off';
+	xrKbInput.autocapitalize = 'off';
+	xrKbInput.spellcheck = false;
+	xrKbArea = document.createElement('textarea');
+	xrKbArea.autocomplete = 'off';
+	xrKbArea.autocapitalize = 'off';
+	xrKbArea.spellcheck = false;
+	xrKbArea.rows = 1;
+	xrKbHost.append(xrKbInput, xrKbArea);
+	document.body.appendChild(xrKbHost);
+	for (const el of [xrKbInput, xrKbArea]) {
+		el.addEventListener('input', onXrKeyboardProxyInput);
+		el.addEventListener('keydown', onXrKeyboardProxyKeydown);
+		el.addEventListener('blur', onXrKeyboardProxyBlur);
+	}
+	return xrKbHost;
+}
+
+function xrKeyboardProxyFor(field) {
+	ensureXrKeyboardProxy();
+	return field instanceof HTMLTextAreaElement ? xrKbArea : xrKbInput;
+}
+
+function syncXrKeyboardTargetFromProxy() {
+	const target = vrKeyboardTarget;
+	const proxy = xrKbProxy;
+	if (!target || !proxy || !target.isConnected) return;
+	if (target.value === proxy.value) {
+		try { target.setSelectionRange(proxy.selectionStart, proxy.selectionEnd); } catch { /* type=number etc. */ }
+		return;
+	}
+	xrKbSyncing = true;
+	target.value = proxy.value;
+	try { target.setSelectionRange(proxy.selectionStart ?? proxy.value.length, proxy.selectionEnd ?? proxy.value.length); } catch { /* type=number etc. */ }
+	target.dispatchEvent(new Event('input', { bubbles: true }));
+	xrKbSyncing = false;
+}
+
+function syncXrKeyboardProxyFromTarget() {
+	const target = vrKeyboardTarget;
+	const proxy = xrKbProxy;
+	if (!target || !proxy || xrKbSyncing) return;
+	if (proxy.value !== target.value) proxy.value = target.value;
+	try { proxy.setSelectionRange(target.selectionStart ?? target.value.length, target.selectionEnd ?? target.value.length); } catch { /* ignore */ }
+}
+
+function onXrKeyboardTargetInput() {
+	if (!vrSystemKeyboard || xrKbSyncing) return;
+	syncXrKeyboardProxyFromTarget();
+}
+
+function bindXrKeyboardTarget(field) {
+	if (xrKbTargetInput === field) return;
+	if (xrKbTargetInput) xrKbTargetInput.removeEventListener('input', onXrKeyboardTargetInput);
+	xrKbTargetInput = field || null;
+	if (xrKbTargetInput) xrKbTargetInput.addEventListener('input', onXrKeyboardTargetInput);
+}
+
+function prepareXrKeyboardProxy(field) {
+	const proxy = xrKeyboardProxyFor(field);
+	xrKbProxy = proxy;
+	xrKbInput.hidden = proxy !== xrKbInput;
+	xrKbArea.hidden = proxy !== xrKbArea;
+	if (proxy instanceof HTMLInputElement) {
+		const type = field instanceof HTMLInputElement ? field.type : 'text';
+		proxy.type = ['text', 'search', 'url', 'tel', 'email', 'password', 'number'].includes(type) ? type : 'text';
+		proxy.inputMode = field.inputMode || '';
+	}
+	if (field.maxLength > 0) proxy.maxLength = field.maxLength;
+	else proxy.removeAttribute('maxlength');
+	proxy.placeholder = field.placeholder || '';
+	proxy.value = field.value;
+	try { proxy.setSelectionRange(field.selectionStart ?? field.value.length, field.selectionEnd ?? field.value.length); } catch { /* ignore */ }
+	return proxy;
+}
+
+function focusXrKeyboardProxy(proxy) {
+	if (!proxy) return;
+	try { proxy.focus({ preventScroll: true }); } catch { try { proxy.focus(); } catch { /* ignore */ } }
+}
+
+function onXrKeyboardProxyInput() {
+	if (!vrSystemKeyboard) return;
+	syncXrKeyboardTargetFromProxy();
+}
+
+function onXrKeyboardProxyKeydown(e) {
+	if (!vrSystemKeyboard) return;
+	const target = vrKeyboardTarget;
+	if (!target || !target.isConnected) { closeVrKeyboard(); return; }
+	if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+	const chat = target === desktopChatInput || target === dchatThemeChatInput;
+	if (chat) {
+		if (!chatEnterSends(e)) return;
+		e.preventDefault();
+		syncXrKeyboardTargetFromProxy();
+		sendActiveChatField();
+		syncXrKeyboardProxyFromTarget();
+		return;
+	}
+	if (target instanceof HTMLTextAreaElement) return;
+	e.preventDefault();
+	syncXrKeyboardTargetFromProxy();
+	target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+}
+
+function onXrKeyboardProxyBlur() {
+	if (!vrSystemKeyboard) return;
+	setTimeout(() => {
+		if (!vrSystemKeyboard) return;
+		if (document.activeElement === xrKbInput || document.activeElement === xrKbArea) return;
+		closeVrKeyboard();
+	}, 0);
+}
+
+function openVrSystemKeyboard(field) {
+	if (vrKeyboardTarget && vrKeyboardTarget !== field) vrKeyboardTarget.classList.remove('gs-vr-typing');
+	vrKeyboardTarget = field;
+	field.classList.add('gs-vr-typing');
+	vrSystemKeyboard = true;
+	vrKeyboardOpen = true;
+	bindXrKeyboardTarget(field);
+	let proxy = null;
+	try { proxy = prepareXrKeyboardProxy(field); } catch (err) {
+		console.warn('[GS] system keyboard proxy failed', err);
+		openVrCustomKeyboard(field);
+		return;
+	}
+	applyXrPanelVisibility();
+	layoutVrWindows();
+	focusXrKeyboardProxy(proxy);
+}
+
+// A text field in a VR window was pointed at: summon the headset system
+// keyboard when the session supports it, otherwise the in-scene fallback.
 function openVrKeyboard(field) {
 	if (!field) return;
+	if (xrSystemKeyboardAvailable()) {
+		openVrSystemKeyboard(field);
+		return;
+	}
+	openVrCustomKeyboard(field);
+}
+
+function openVrCustomKeyboard(field) {
 	if (vrKeyboardTarget && vrKeyboardTarget !== field) vrKeyboardTarget.classList.remove('gs-vr-typing');
 	vrKeyboardTarget = field;
 	field.classList.add('gs-vr-typing');
 	try { field.setSelectionRange(field.value.length, field.value.length); } catch { /* type=number etc. */ }
 	keyboardShift = false;
 	keyboardSymbols = false;
+	vrSystemKeyboard = false;
 	vrKeyboardOpen = true;
+	bindXrKeyboardTarget(null);
+	if (xrKbProxy) { try { xrKbProxy.blur(); } catch { /* ignore */ } }
+	xrKbProxy = null;
 	renderVrKeyboard();
 	applyXrPanelVisibility();
 	layoutVrWindows();
@@ -14262,8 +14436,14 @@ function openVrKeyboard(field) {
 
 function closeVrKeyboard({ apply = true } = {}) {
 	if (vrKeyboardTarget) vrKeyboardTarget.classList.remove('gs-vr-typing');
+	bindXrKeyboardTarget(null);
+	if (xrKbProxy && document.activeElement === xrKbProxy) {
+		try { xrKbProxy.blur(); } catch { /* ignore */ }
+	}
+	xrKbProxy = null;
 	vrKeyboardTarget = null;
 	vrKeyboardOpen = false;
+	vrSystemKeyboard = false;
 	if (apply) applyXrPanelVisibility();
 }
 
@@ -14273,6 +14453,7 @@ function onVrKeyboardKey(action, value) {
 	if (!target || !target.isConnected) { closeVrKeyboard(); return; }
 	if (action === 'enter' && (target === desktopChatInput || target === dchatThemeChatInput)) {
 		sendActiveChatField();
+		syncXrKeyboardProxyFromTarget();
 		return;
 	}
 	dispatchKeyToDomField(target, { action, value });
@@ -14363,6 +14544,13 @@ function initVrWindows() {
 	layoutVrWindows();
 	// Test / debug hook (read-only use in test-harness/vr-windows).
 	window.__gsVrWindows = vrWindows;
+	window.__gsXrTextInput = {
+		system: () => vrSystemKeyboard,
+		open: () => vrKeyboardOpen,
+		target: () => vrKeyboardTarget,
+		proxy: () => xrKbProxy,
+		available: () => xrSystemKeyboardAvailable()
+	};
 }
 
 
@@ -14398,7 +14586,7 @@ function placeVrDialog() {
 }
 
 function vrDialogTyping() {
-	return !!(vrDialogWindow && vrDialogWindow.visible && vrKeyboardOpen && vrKeyboardTarget && vrDialogWindow.source.contains(vrKeyboardTarget));
+	return !!(vrDialogWindow && vrDialogWindow.visible && vrKeyboardOpen && !vrSystemKeyboard && vrKeyboardTarget && vrDialogWindow.source.contains(vrKeyboardTarget));
 }
 
 // Keyboard under the dialog while typing into it, back under the menu after.

@@ -9,9 +9,9 @@
  * scroll and text-field targeting behave the same on every window. A held
  * trigger or hand pinch on a scrollable section scrolls that section (a
  * quick press still clicks). The same gesture on the header or another
- * non-scrolling part moves the window. Text fields are never DOM-focused in XR (that summons the Quest system keyboard,
- * which crashes the session); onTextFieldFocus hands them to the in-scene
- * VR keyboard instead.
+ * non-scrolling part moves the window. Text fields are not focused in place
+ * (VR sources are parked off-screen); onTextFieldFocus asks main.js to open
+ * the headset system keyboard, or the in-scene fallback when that is missing.
  *
  * Consistency rules every window follows:
  *  - Same pixel-to-metre scale (VR_PX_TO_M at the window distance; a
