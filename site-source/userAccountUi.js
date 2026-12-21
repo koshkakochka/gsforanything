@@ -235,8 +235,21 @@ export function installAccountUi() {
 	style.id = "gs-account-style";
 	style.textContent = `
 		#gs-account-btn, #gs-account-vr { border: 0; border-radius: 8px; padding: 6px 8px; background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; font: inherit; white-space: nowrap; flex: 0 0 auto; }
-		#desktop-chat-header-buttons #gs-account-btn { width: auto; height: 24px; padding: 0 8px; font-size: 12px; }
-		html.gs-phone #desktop-chat-header-buttons #gs-account-btn { width: auto; height: 44px; padding: 0 12px; font-size: 14px; }
+		#desktop-chat-header-buttons #gs-account-btn { width: auto; max-width: 88px; height: 24px; padding: 0 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+		html.gs-phone #desktop-chat-header-buttons #gs-account-btn { width: auto; max-width: 120px; height: 44px; padding: 0 12px; font-size: 14px; }
+		#gs-menu-nav:has(+ #gs-dock) { max-width: calc(100% - 168px); }
+		/* Default 380px header cannot fit Sign in beside Re-run and VR. Keep
+		   the window buttons on the first row and drop the dock underneath. */
+		@container gs-chat-header (max-width: 430px) {
+			#desktop-chat-header:has(#gs-account-btn) { flex-wrap: wrap; }
+			#desktop-chat-header:has(#gs-account-btn) #gs-dock {
+				order: 3;
+				flex: 1 0 100%;
+				margin: 0 !important;
+				justify-content: flex-start;
+				flex-wrap: wrap;
+			}
+		}
 		#gs-menu-current-tab { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 		#gs-account-vr[hidden] { display: none !important; }
 		#gs-account-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 4000; align-items: center; justify-content: center; }
