@@ -257,7 +257,11 @@ export async function handleAgentHttp(hub, req) {
 		const waitMs = req.searchParams?.get("waitMs") || "0";
 		const waitFor = req.searchParams?.get("waitFor") || "";
 		const channel = req.searchParams?.get("channel") || "";
-		return present(await hub.getEvents(sessionId, token, after, waitMs, waitFor, req.signal, channel));
+		const botFilter = {
+			chatbotId: req.searchParams?.get("chatbotId") || req.searchParams?.get("botId") || "",
+			chatbotName: req.searchParams?.get("chatbotName") || req.searchParams?.get("botName") || "",
+		};
+		return present(await hub.getEvents(sessionId, token, after, waitMs, waitFor, req.signal, channel, botFilter));
 	}
 	if (action === "stream" && method === "GET") {
 		const after = req.searchParams?.get("after") || "0";

@@ -171,8 +171,11 @@ async function cmdSend(args, role) {
 	const channel = channelOf(args);
 	const body = { role, text };
 	if (channel) body.channel = channel;
-	if (args.botId || args["bot-id"]) body.botId = String(args.botId || args["bot-id"]).slice(0, 80);
-	if (args.botName || args["bot-name"]) body.botName = String(args.botName || args["bot-name"]).slice(0, 40);
+	const botId = args.chatbotId || args["chatbot-id"] || args.botId || args["bot-id"];
+	const botName = args.chatbotName || args["chatbot-name"] || args.botName || args["bot-name"];
+	if (botId) body.botId = String(botId).slice(0, 80);
+	if (botName) body.botName = String(botName).slice(0, 40);
+	if (args.replyTo || args["reply-to"]) body.replyTo = String(args.replyTo || args["reply-to"]).slice(0, 80);
 	if (args["client-id"]) body.clientId = args["client-id"];
 	if (waitFor) {
 		body.waitFor = waitFor;
@@ -202,7 +205,7 @@ async function cmdTranscript(args) {
 	return api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
 		token: cfg.agentToken,
 		baseUrl: cfg.baseUrl,
-		search: { after: args.after || 0, waitMs: args["wait-ms"] || 0, waitFor: args.wait || "", channel: channelOf(args) },
+		search: { after: args.after || 0, waitMs: args["wait-ms"] || 0, waitFor: args.wait || "", channel: channelOf(args), chatbotId: args.chatbotId || args["chatbot-id"] || args.botId || "", chatbotName: args.chatbotName || args["chatbot-name"] || args.botName || "" },
 	});
 }
 
@@ -218,7 +221,7 @@ async function cmdWait(args) {
 		last = await api("GET", `/api/agent/sessions/${cfg.sessionId}/events`, {
 			token: cfg.agentToken,
 			baseUrl: cfg.baseUrl,
-			search: { after, waitMs: slice, waitFor, channel: channelOf(args) },
+			search: { after, waitMs: slice, waitFor, channel: channelOf(args), chatbotId: args.chatbotId || args["chatbot-id"] || args.botId || "", chatbotName: args.chatbotName || args["chatbot-name"] || args.botName || "" },
 		});
 		after = last.cursor ?? after;
 		if (!last.timedOut) return last;
@@ -231,13 +234,18 @@ async function cmdMirror(args) {
 	const replyText = args["reply-text"] ?? args.replyText ?? "";
 	const hasUser = userText && userText !== true;
 	const hasReply = replyText && replyText !== true;
-	if (!hasUser && !hasReply) throw new Error("Usage: gs-agent.mjs mirror [--user-text ...] [--reply-text ...] [--channel scene|theme]");
+	if (!hasUser && !hasReply) throw new Error("Usage: gs-agent.mjs mirror [--user-text ...] [--reply-text ...] [--channel scene|theme|chatbot] [--chatbot-id ...] [--chatbot-name ...]");
 	const channel = channelOf(args);
 	const cfg = requireSession();
 	const results = [];
 	const postOne = async (role, text) => {
 		const body = { role, text };
 		if (channel) body.channel = channel;
+		const botId = args.chatbotId || args["chatbot-id"] || args.botId || args["bot-id"];
+		const botName = args.chatbotName || args["chatbot-name"] || args.botName || args["bot-name"];
+		if (botId) body.botId = String(botId).slice(0, 80);
+		if (botName) body.botName = String(botName).slice(0, 40);
+		if (args.replyTo || args["reply-to"]) body.replyTo = String(args.replyTo || args["reply-to"]).slice(0, 80);
 		return api("POST", `/api/agent/sessions/${cfg.sessionId}/messages`, {
 			token: cfg.agentToken,
 			baseUrl: cfg.baseUrl,
@@ -370,6 +378,12 @@ const TOOLS = [
 				"channel": {
 					"type": "string",
 					"description": "scene, theme, or chatbot"
+				},
+				"chatbotId": {
+					"type": "string"
+				},
+				"chatbotName": {
+					"type": "string"
 				}
 			}
 		}
@@ -393,6 +407,12 @@ const TOOLS = [
 				"channel": {
 					"type": "string",
 					"description": "scene, theme, or chatbot"
+				},
+				"chatbotId": {
+					"type": "string"
+				},
+				"chatbotName": {
+					"type": "string"
 				}
 			}
 		}
@@ -448,6 +468,21 @@ const TOOLS = [
 				"channel": {
 					"type": "string",
 					"description": "scene, theme, or chatbot"
+				},
+				"chatbotId": {
+					"type": "string"
+				},
+				"chatbotName": {
+					"type": "string"
+				},
+				"botId": {
+					"type": "string"
+				},
+				"botName": {
+					"type": "string"
+				},
+				"replyTo": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -457,7 +492,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_send",
-		"description": "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default) or theme.",
+		"description": "Post a participant line (role user) into the GS chat. It is shown to the person in the headset and is not sent to a cloud model. channel is scene (default), theme, or chatbot. For channel=chatbot, pass chatbotId or chatbotName so the line lands in that Chatbots-tab thread.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -473,6 +508,21 @@ const TOOLS = [
 				"channel": {
 					"type": "string",
 					"description": "scene, theme, or chatbot"
+				},
+				"chatbotId": {
+					"type": "string"
+				},
+				"chatbotName": {
+					"type": "string"
+				},
+				"botId": {
+					"type": "string"
+				},
+				"botName": {
+					"type": "string"
+				},
+				"replyTo": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -482,7 +532,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_mirror",
-		"description": "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default) or theme.",
+		"description": "Post optional userText as a user message, then optional replyText as an assistant message, in one call. Normalizes ```vr-exec <lang> fences to ```vr-exec. Appends a JSON line to the local mirror log. channel is scene (default), theme, or chatbot. For a paired chatbot, use channel=chatbot with chatbotId or chatbotName so both bubbles land in the Chatbots tab, not the scene Chat tab. Also post the same user line and reply in this agent's own chat.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -495,13 +545,28 @@ const TOOLS = [
 				"channel": {
 					"type": "string",
 					"description": "scene, theme, or chatbot"
+				},
+				"chatbotId": {
+					"type": "string"
+				},
+				"chatbotName": {
+					"type": "string"
+				},
+				"botId": {
+					"type": "string"
+				},
+				"botName": {
+					"type": "string"
+				},
+				"replyTo": {
+					"type": "string"
 				}
 			}
 		}
 	},
 	{
 		"name": "gs_scene",
-		"description": "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list). environment is the live background colour, HDRI, fog, and default light levels from GS.environment.",
+		"description": "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list). environment is the live background colour, HDRI, fog, and default light levels from GS.environment. chatbots lists each Chatbots-tab bot with id, name, agent, externalAgent, and selected.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {}

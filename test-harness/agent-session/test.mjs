@@ -1000,6 +1000,34 @@ test('two sessions stay independent and chatbot turns keep botId', async () => {
 	assert.equal(stillMain.body.paired, true);
 });
 
+test('chatbot mirror aliases land on the chatbot channel with the bot id', async () => {
+	const hub = createAgentHub();
+	const created = hub.createSession('203.0.113.9');
+	const paired = hub.pair(created.pairingCode, 'mirror-bot', '203.0.113.9');
+	const posted = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'user', text: 'hello from grok', channel: 'chatbot', chatbotId: 'bot_elena', chatbotName: 'Elena' },
+	}));
+	assert.equal(posted.status, 200);
+	assert.equal(posted.body.message.channel, 'chatbot');
+	assert.equal(posted.body.message.botId, 'bot_elena');
+	assert.equal(posted.body.message.chatbotId, 'bot_elena');
+	assert.equal(posted.body.message.chatbotName, 'Elena');
+	const reply = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${created.sessionId}/messages`, {
+		token: paired.agentToken,
+		body: { role: 'assistant', text: 'Hi, I am Elena.', channel: 'chatbot', chatbotName: 'Elena', replyTo: posted.body.message.id },
+	}));
+	assert.equal(reply.body.message.replyTo, posted.body.message.id);
+	const scene = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}/events?after=0&channel=scene`, {
+		token: created.browserToken,
+	}));
+	assert.equal(scene.body.events.some((ev) => ev.message?.text === 'hello from grok'), false);
+	const bots = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${created.sessionId}/events?after=0&channel=chatbot&chatbotName=Elena`, {
+		token: created.browserToken,
+	}));
+	assert.equal(bots.body.events.filter((ev) => ev.message?.channel === 'chatbot').length, 2);
+});
+
 test('worker memory hub can create two agent sessions', async () => {
 	const worker = (await import('../../worker/index.js')).default;
 	const first = await worker.fetch(new Request('https://gs.example/api/agent/sessions', {
