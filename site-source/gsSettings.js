@@ -720,6 +720,18 @@ export function installGsSettings() {
 	});
 
 	registerAction({
+		id: 'account.open',
+		group: 'Account',
+		label: 'Open account',
+		aliases: ['sign in', 'account', 'my scenes', 'open account'],
+		run: () => {
+			if (!window.gsAccount?.open) return { ok: false, error: 'Account is not ready.' };
+			window.gsAccount.open();
+			return 'Opened the account panel.';
+		},
+	});
+
+	registerAction({
 		id: 'share.exportExpo',
 		group: 'Share',
 		label: 'Export Expo app',

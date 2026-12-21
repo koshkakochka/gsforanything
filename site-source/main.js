@@ -32,6 +32,7 @@ import { installTts } from './tts.js';
 import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
+import { installAccountUi } from './userAccountUi.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -3148,7 +3149,7 @@ function ownerHeaders(id, extra = {}) {
 /** The community upload this scene was loaded from, when this browser holds its owner key. */
 function ownedUploadTarget() {
 	const id = activeScene?.communityId;
-	if (!id || !ownerKeyFor(id)) return null;
+	if (!id || (!ownerKeyFor(id) && !window.gsAccount?.owns?.(id))) return null;
 	const listed = communityScenesCache.find((s) => s.id === id) || null;
 	const version = listed?.version || activeScene.communityVersion || 1;
 	return {
@@ -15136,6 +15137,17 @@ document.addEventListener('visibilitychange', () => {
 		gsRequestFrames(1000);
 	}
 });
+
+window.gsAccountScenes = {
+	currentId: () => activeScene?.communityId || null,
+	currentName: () => activeScene?.name || 'this scene',
+	update: (scene) => uploadCurrentSceneToCommunity({
+		showShare: false,
+		updateTarget: { id: scene.id, name: scene.name || 'this upload', version: scene.version || 1 },
+	}),
+	uploadNew: () => uploadCurrentSceneToCommunity({ showShare: true, updateTarget: null }),
+};
+installAccountUi();
 
 // Scene chat changes settings through this registry (gs_setting tool and
 // gs-setting blocks). New controls are registered in gsSettings.js.
