@@ -1465,8 +1465,8 @@ async function handleApi(request, env) {
     const missing = requireStore(env);
     if (missing) return missing;
     const index = await readIndex(env, "cs-index");
-    // List rows come from the metadata index. Full scene records are not read
-    // here: those payloads include code, and older rows were fetched one by one.
+    // List rows come from the metadata index only. Full scene records include
+    // code and are loaded when a scene is opened, not while paging the store.
     const scenes = index.map((s) => {
       const identity = listIdentityFields(s);
       if (!identity.authorName && identity.ownerName) identity.authorName = identity.ownerName;
@@ -1489,20 +1489,7 @@ async function handleApi(request, env) {
     });
     const query = {};
     url.searchParams.forEach((value, key) => { query[key] = value; });
-    const paged = pageCommunityList(scenes, query);
-    const paging = (query.limit != null && query.limit !== "") || (query.page != null && query.page !== "");
-    if (paging) {
-      paged.scenes = await Promise.all(paged.scenes.map(async (item) => {
-        const identity = listIdentityFields(item);
-        if (identity.ownerId && (identity.ownerName || identity.authorName)) return item;
-        const record = await kvGetJson(env, `cs:${item.id}`);
-        if (!record) return item;
-        const filled = { ...listIdentityFields(record), ...identity, ...listIdentityFields({ ...record, ...identity }) };
-        if (!filled.authorName && filled.ownerName) filled.authorName = filled.ownerName;
-        return { ...item, ...filled };
-      }));
-    }
-    return json(paged);
+    return json(pageCommunityList(scenes, query));
   }
 
   if (sceneIdMatch && method === "GET") {
