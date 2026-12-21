@@ -939,6 +939,39 @@ export function installGsSettings() {
 	});
 
 	registerSetting({
+		id: 'chatbots.defaultAgent',
+		group: 'Chatbots',
+		label: 'Default chatbot agent',
+		type: 'enum',
+		aliases: ['default chatbot agent', 'chatbot agent', 'bots agent'],
+		options: () => [...(el('gs-chatbots-default-agent')?.options || [])].map((opt) => ({
+			id: opt.value,
+			label: opt.textContent,
+		})),
+		get: () => el('gs-chatbots-default-agent')?.value || 'main',
+		set: (id) => {
+			const select = el('gs-chatbots-default-agent');
+			if (!select) return missing('Default chatbot agent');
+			const opt = [...select.options].find((option) => option.value === id);
+			if (!opt) return { ok: false, error: 'That chatbot agent is not paired.' };
+			select.value = id;
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			return id;
+		},
+	});
+
+	registerAction({
+		id: 'chatbots.pairAgent',
+		group: 'Chatbots',
+		label: 'Pair chatbot agent',
+		aliases: ['pair chatbot agent', 'pair a chatbot agent', 'new chatbot agent'],
+		run: () => {
+			if (!click('#gs-chatbots-pair')) return { ok: false, error: 'Pair chatbot agent is not on the page.' };
+			return 'Started a new chatbot agent pairing. Enter the code in the agent tool.';
+		},
+	});
+
+	registerSetting({
 		id: 'chatbots.useMcp',
 		group: 'Chatbots',
 		label: 'Chatbots use MCP tools',

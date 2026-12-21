@@ -106,7 +106,7 @@ export function createAgentLink(hooks) {
 	let backend = "";
 	let capture = null;
 	let themeCapture = null;
-	let chatbotCapture = null;
+	const chatbotCaptures = new Map();
 	let pendingTurn = null;
 	let replyTimer = null;
 	const seen = new Set();
@@ -173,7 +173,7 @@ export function createAgentLink(hooks) {
 		else if (code) code.textContent = view.code;
 		if (expiry) expiry.textContent = view.expiry;
 		setHidden(code, !view.showCode);
-		for (const el of document.querySelectorAll(".gs-agent-mcp")) setHidden(el, !view.showMcp);
+		setHidden(document.getElementById("desktop-agent-mcp"), !view.showMcp);
 		setHidden(document.getElementById("desktop-agent-mcp-help"), !view.showMcp);
 		setHidden(connectBtn(), !view.showConnect);
 		setHidden(copyBtn(), !view.showCopy);
@@ -184,20 +184,7 @@ export function createAgentLink(hooks) {
 			help.textContent = view.help;
 			help.classList.toggle("gs-agent-error", !!rowError);
 		}
-		const pairStatus = document.getElementById("gs-chatbots-pair-status");
-		const pairCode = document.getElementById("gs-chatbots-pair-code");
-		const pairBtn = document.getElementById("gs-chatbots-pair");
-		const botsSummary = document.getElementById("gs-chatbots-agent-summary");
-		if (botsSummary) botsSummary.textContent = agentSummary();
-		if (pairStatus) pairStatus.textContent = view.status;
-		if (pairCode) {
-			pairCode.textContent = view.showCode ? (view.code || "") : "";
-			pairCode.hidden = !view.showCode;
-		}
-		if (pairBtn) {
-			pairBtn.textContent = paired ? "Paired" : (view.showNew ? "New code" : "Pair agent");
-			pairBtn.disabled = !!paired;
-		}
+		hooks.onPairingChange?.();
 		const hookRow = document.getElementById("desktop-agent-webhook-row");
 		const hook = document.getElementById("desktop-agent-webhook");
 		if (hookRow) hookRow.hidden = !session;
@@ -214,6 +201,21 @@ export function createAgentLink(hooks) {
 		if (input && backend === "agent") input.placeholder = paired ? "Message your paired agent..." : "Pair an agent, then send...";
 		else if (input && (input.placeholder.startsWith("Message your paired") || input.placeholder.startsWith("Pair an agent"))) {
 			input.placeholder = "Ask about the scene...";
+		}
+	}
+
+	function deliverChatbotReply(message) {
+		const botId = message.botId || "";
+		if (botId && chatbotCaptures.has(botId)) {
+			const deliver = chatbotCaptures.get(botId);
+			chatbotCaptures.delete(botId);
+			deliver(message.text || "");
+			return;
+		}
+		if (chatbotCaptures.size === 1) {
+			const [onlyId, deliver] = chatbotCaptures.entries().next().value;
+			chatbotCaptures.delete(onlyId);
+			deliver(message.text || "");
 		}
 	}
 
@@ -247,11 +249,7 @@ export function createAgentLink(hooks) {
 		if (message.source === "browser") return;
 		const channel = message.channel === "theme" ? "theme" : message.channel === "chatbot" ? "chatbot" : "scene";
 		if (channel === "chatbot") {
-			if (message.role === "assistant" && chatbotCapture) {
-				const deliver = chatbotCapture;
-				chatbotCapture = null;
-				deliver(message.text || "");
-			}
+			if (message.role === "assistant") deliverChatbotReply(message);
 			return;
 		}
 		if (channel === "theme") {
@@ -564,6 +562,7 @@ export function createAgentLink(hooks) {
 			: button.classList.contains("gs-agent-mcp-mcpb") ? "mcpb"
 			: button.classList.contains("gs-agent-mcp-remote") ? "remote"
 			: "download";
+		if (button.closest("#gs-chatbots-agent-row")) return;
 		button.disabled = true;
 		runMcpAction(kind).catch((err) => showRowError(err)).finally(() => { button.disabled = false; });
 	});
@@ -659,10 +658,12 @@ export function createAgentLink(hooks) {
 		async waitForAssistant(role, text, timeoutMs = 90000, opts = {}) {
 			if (!session || !paired) throw new Error("No external agent is connected.");
 			const channel = opts.channel === "theme" ? "theme" : opts.channel === "chatbot" ? "chatbot" : "";
-			const slot = () => channel === "theme" ? themeCapture : channel === "chatbot" ? chatbotCapture : capture;
+			const botId = channel === "chatbot" ? String(opts.botId || "") : "";
+			const slotKey = botId || "_";
+			const slot = () => channel === "theme" ? themeCapture : channel === "chatbot" ? chatbotCaptures.get(slotKey) : capture;
 			const clearSlot = () => {
 				if (channel === "theme") themeCapture = null;
-				else if (channel === "chatbot") chatbotCapture = null;
+				else if (channel === "chatbot") chatbotCaptures.delete(slotKey);
 				else capture = null;
 			};
 			let rejectCapture = null;
@@ -684,11 +685,17 @@ export function createAgentLink(hooks) {
 					resolve(reply);
 				};
 				if (channel === "theme") themeCapture = deliver;
-				else if (channel === "chatbot") chatbotCapture = deliver;
+				else if (channel === "chatbot") chatbotCaptures.set(slotKey, deliver);
 				else capture = deliver;
 			});
 			try {
-				await post({ role, text, ...(channel ? { channel } : {}) });
+				await post({
+					role,
+					text,
+					...(channel ? { channel } : {}),
+					...(botId ? { botId } : {}),
+					...(opts.botName ? { botName: String(opts.botName).slice(0, 40) } : {}),
+				});
 			} catch (err) {
 				rejectCapture?.(err);
 			}
@@ -712,5 +719,17 @@ export function createAgentLink(hooks) {
 		},
 		resume,
 		render,
+		sessionInfo() {
+			return {
+				id: "main",
+				sessionId: session?.sessionId || "",
+				paired: !!(session && paired),
+				agentName: paired ? (agentName || "External agent") : "",
+				pairingCode,
+				pairingExpiresAt,
+				hasSession: !!session,
+				error: rowError,
+			};
+		},
 	};
 }

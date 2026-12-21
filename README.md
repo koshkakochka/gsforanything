@@ -21,6 +21,8 @@ See `python run.py --help` for the full flag list.
 
 The site can be the API and an external tool the model. In the Model menu choose **External agent**, copy the pairing code, and connect Claude Code, Grok Build, or GrokBot with the skill in [`skills/gsforanything/SKILL.md`](skills/gsforanything/SKILL.md). Cloud providers and bring-your-own-key / Ollama stay in the menu. The WebXR scene is unchanged: agent replies that contain `vr-exec` blocks run in the headset the same way a cloud reply does.
 
+The Chatbots tab can keep that same agent, or pair a separate chatbot agent. Several in-scene bots can share one chatbot agent, or each bot can have its own. Pairing only the main chat agent still works as before.
+
 ## Hosted MCP (`/primaryMCP`)
 
 Streamable HTTP (MCP `2025-11-25`, `2025-06-18`, and `2025-03-26`). Production is `https://gsforanything.com/primaryMCP`. Dev is `https://dev.gsforanything.com/primaryMCP`. A browser GET shows a short page. `POST` is JSON-RPC. `GET` with `Accept: text/event-stream` opens the server stream after initialize. `DELETE` ends the MCP session. Older clients can `GET /primaryMCP/sse` (the `endpoint` event is where they POST).

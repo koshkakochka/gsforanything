@@ -51,7 +51,7 @@ function clientIp(headers, explicit) {
 function discovery(origin, hub, ephemeral, warningText) {
 	return {
 		name: "gsforanything agent session",
-		summary: "Pair an external agent with a live GS chat. Scene chat is the default channel. Theme chat (the Theme tab) uses channel \"theme\": those assistant replies are applied as themes, not as vr-exec scene code.",
+		summary: "Pair an external agent with a live GS chat. Scene chat is the default channel. Theme chat (the Theme tab) uses channel \"theme\": those assistant replies are applied as themes, not as vr-exec scene code. In-scene chatbots use channel \"chatbot\". The GS window can hold several sessions at once: one for the main chat, and others assigned to chatbots.",
 		store: hub.storeLabel,
 		...(ephemeral ? { warning: warningText || ephemeralWarning() } : {}),
 		promptsUrl: `${origin}/api/prompts`,
@@ -68,7 +68,7 @@ function discovery(origin, hub, ephemeral, warningText) {
 			{ method: "POST", path: "/api/agent/sessions/:id/pairing", who: "browser", note: "Mint a new pairing code. Using it replaces the connected agent." },
 			{ method: "POST", path: "/api/agent/sessions/:id/disconnect", who: "either", note: "Drops the agent token and the downloaded MCP token. The session stays so a new code can be issued." },
 			{ method: "POST", path: "/api/agent/sessions/:id/mcp", who: "browser", note: "Returns a bearer token for a downloaded MCP config. It does not use or clear the pairing code, and it does not mark the chat agent as connected." },
-			{ method: "POST", path: "/api/agent/sessions/:id/messages", who: "either", body: { role: "user|assistant|system", text: "...", channel: "scene|theme (default scene)", clientId: "optional", waitFor: "user|assistant|system|any", waitMs: 20000 } },
+			{ method: "POST", path: "/api/agent/sessions/:id/messages", who: "either", body: { role: "user|assistant|system", text: "...", channel: "scene|theme|chatbot (default scene)", botId: "optional chatbot id", botName: "optional chatbot name", clientId: "optional", waitFor: "user|assistant|system|any", waitMs: 20000 } },
 			{ method: "POST", path: "/api/agent/sessions/:id/chat-webhook", who: "either", body: { url: "https://example.com/gs-chat" }, note: "Optional wake-up URL. GS POSTs each new browser chat message. Empty url clears it." },
 			{ method: "GET", path: "/api/agent/sessions/:id/chat-pending?channel=scene&after=<cursor>", who: "either", note: "User chat messages still waiting for an assistant reply. Does not block." },
 			{ method: "GET", path: "/api/agent/sessions/:id/events?after=<cursor>&waitMs=<ms>&waitFor=<role>&channel=<scene|theme>", who: "either", note: "Long-poll. Omit channel to receive every event. waitMs is capped at 20 seconds." },
@@ -88,6 +88,7 @@ function discovery(origin, hub, ephemeral, warningText) {
 		channels: {
 			scene: "Default. Assistant replies run vr-exec in the 3D scene.",
 			theme: "Theme tab. Assistant replies are applied as theme-json / theme-css. Omit channel and the message is scene.",
+			chatbot: "In-scene chatbots. GS_CHATBOT_TURN messages include botId and botName. Reply on this channel and echo botId so a shared agent can answer the right bot.",
 		},
 		roles: {
 			user: "A line in the chat. From the browser, this is the person in GS. From the agent, it is injected as a participant and is not sent to a cloud model.",

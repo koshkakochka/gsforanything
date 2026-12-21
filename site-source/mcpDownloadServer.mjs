@@ -87,6 +87,8 @@ async function postMessage(state, role, text, args) {
 		body.waitFor = args.waitFor;
 		body.waitMs = Math.min(20000, Math.max(0, Number(args.timeoutMs) || 20000));
 	}
+	if (args?.botId) body.botId = String(args.botId).slice(0, 80);
+	if (args?.botName) body.botName = String(args.botName).slice(0, 40);
 	return api(state, "POST", `/api/agent/sessions/${state.sessionId}/messages`, { body });
 }
 
@@ -186,7 +188,11 @@ export async function callGsTool(state, tools, name, args) {
 			requireSession(state);
 			const text = String(input.text || "").trim();
 			if (!text) return toolErr("text is required");
-			return toolText(await postMessage(state, "assistant", text.slice(0, 4000), { channel: "chatbot" }));
+			return toolText(await postMessage(state, "assistant", text.slice(0, 4000), {
+				channel: "chatbot",
+				botId: input.botId,
+				botName: input.botName,
+			}));
 		}
 		if (name === "gs_chatbot") {
 			requireSession(state);
@@ -195,6 +201,7 @@ export async function callGsTool(state, tools, name, args) {
 			};
 			if (input.name) opts.name = String(input.name).slice(0, 40);
 			if (input.model) opts.model = String(input.model).slice(0, 64);
+			if (input.agent) opts.agent = String(input.agent).slice(0, 80);
 			return toolText(await postMessage(state, "assistant", "```vr-exec\n" + `await GS.chatbots.create(${JSON.stringify(opts)});` + "\n```", {}));
 		}
 		if (name === "gs_environment") {
