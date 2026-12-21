@@ -1,0 +1,13 @@
+{
+  "name": "gs-community-delete-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "unit": "node unit.mjs",
+    "api": "node api.mjs",
+    "test": "node ui.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}

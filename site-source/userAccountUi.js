@@ -189,9 +189,20 @@ async function updateScene(scene) {
 }
 
 async function deleteScene(scene) {
-	if (!confirm(`Delete "${scene.name || "this scene"}"? This cannot be undone.`)) return;
-	await api(`/api/community-scenes/${encodeURIComponent(scene.id)}`, { method: "DELETE" });
-	await refreshAccount();
+	const name = scene.name || "this scene";
+	const message = `Delete "${name}" from Community? The share link will stop working.`;
+	const ok = typeof window.gsConfirm === "function"
+		? await window.gsConfirm(message, { title: "Delete scene", okLabel: "Delete", cancelLabel: "Cancel", danger: true })
+		: false;
+	if (!ok) return;
+	try {
+		await api(`/api/community-scenes/${encodeURIComponent(scene.id)}`, { method: "DELETE" });
+		await refreshAccount();
+		window.gsAccountScenes?.refreshCommunity?.();
+	} catch (err) {
+		const text = (err && err.message) || "Could not delete this scene";
+		if (typeof window.gsAlert === "function") window.gsAlert(text, { title: "Could not delete scene" });
+	}
 }
 
 function paintShareChoice() {

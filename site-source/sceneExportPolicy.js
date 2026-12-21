@@ -63,6 +63,31 @@ export function publicSceneRecord(record, { isOwner = false } = {}) {
 	return { ...rest, allowExport: exportAllowed(record), isOwner: !!isOwner };
 }
 
+/** Header value, trimmed. Empty means the caller sent no owner key. */
+export function presentedOwnerKey(key) {
+	return typeof key === 'string' ? key.trim() : '';
+}
+
+/**
+ * Who may delete a Community scene. The creator is the browser that holds
+ * the owner key minted at upload, or the signed-in account stored as
+ * ownerUserId. No key and no session is 401. A wrong key, a different
+ * account, or a legacy record with no owner is 403.
+ */
+export async function authorizeSceneDelete(record, key, user = null) {
+	if (record && user && record.ownerUserId && record.ownerUserId === user.id) {
+		return { ok: true };
+	}
+	const presented = presentedOwnerKey(key);
+	if (presented && (await isSceneOwner(record, presented))) {
+		return { ok: true };
+	}
+	if (!presented && !user) {
+		return { ok: false, status: 401, error: 'Sign in or send the owner key to delete this scene' };
+	}
+	return { ok: false, status: 403, error: "Only the scene's creator can delete it" };
+}
+
 // Embedding was removed. Old <iframe src="/embed/:id"> snippets
 // and links get a 302 to the scene's view-only share link (/s/:id), so they
 // still show the scene instead of breaking. 302 (not 301) so browsers don't

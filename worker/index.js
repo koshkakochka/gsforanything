@@ -1,6 +1,6 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
-import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
+import { allowExportFromBody, authorizeSceneDelete, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
@@ -768,6 +768,19 @@ async function saveCommunityThumbnail(env, id, record, parsed, mode) {
   await env.SCENES.put("cs-index", JSON.stringify(next));
   const fields = versionedThumbFields(id, true, record.version, rev);
   return { thumbUrl: fields.thumbUrl, thumbRev: rev };
+}
+
+async function deleteCommunitySceneAssets(env, id) {
+  await env.SCENES.delete(`cs:${id}`);
+  await env.SCENES.delete(contextKey(id));
+  await env.SCENES.delete(thumbKey(id));
+  await env.SCENES.delete(hdriKey(id));
+  await env.SCENES.delete(previousVersionsKey(id));
+  await env.SCENES.delete(commentsKey(id));
+  const thumbs = await env.SCENES.list({ prefix: `scene:${id}:thumb` });
+  for (const k of thumbs.keys || []) await env.SCENES.delete(k.name);
+  const index = await readIndex(env, "cs-index");
+  await env.SCENES.put("cs-index", JSON.stringify(index.filter((s) => s.id !== id)));
 }
 
 // Keep the last few replaced copies beside the record (not inside it, so a
@@ -1676,6 +1689,8 @@ async function handleApi(request, env) {
     });
   }
 
+  // Creator may delete with the upload owner key, or while signed in as the
+  // account stored on the scene. Legacy records with neither cannot be deleted.
   if (sceneIdMatch && method === "DELETE") {
     const missing = requireStore(env);
     if (missing) return missing;
@@ -1684,15 +1699,18 @@ async function handleApi(request, env) {
     const record = await kvGetJson(env, `cs:${id}`);
     if (!record) return json({ error: "Scene not found" }, 404);
     const deleter = await readSessionUser(request, env, env.SCENES);
-    const isOwner = (await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER))) || sceneOwnedByUser(record, deleter);
-    if (!isOwner) return json({ error: "Only the scene's creator can delete it" }, 403);
-    await env.SCENES.delete(`cs:${id}`);
-    await env.SCENES.delete(thumbKey(id));
-    await env.SCENES.delete(contextKey(id));
-    await env.SCENES.delete(hdriKey(id));
-    const index = await readIndex(env, "cs-index");
-    await env.SCENES.put("cs-index", JSON.stringify(index.filter((scene) => scene.id !== id)));
-    if (record.ownerUserId) await forgetUserScene(env.SCENES, record.ownerUserId, id);
+    const ownerKey = request.headers.get(OWNER_KEY_HEADER);
+    const isOwner = (await isSceneOwner(record, ownerKey)) || sceneOwnedByUser(record, deleter);
+    if (!isOwner) {
+      const auth = await authorizeSceneDelete(record, ownerKey, deleter);
+      return json({ error: auth.error }, auth.status);
+    }
+    try {
+      await deleteCommunitySceneAssets(env, id);
+      if (record.ownerUserId) await forgetUserScene(env.SCENES, record.ownerUserId, id);
+    } catch (error) {
+      return json({ error: error.message }, 500);
+    }
     return json({ ok: true, id });
   }
 
