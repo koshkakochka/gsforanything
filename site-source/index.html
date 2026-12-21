@@ -1082,7 +1082,8 @@
 			min-height: 34px; padding: 0 8px; font-size: 12px; flex: 1 1 calc(50% - 4px);
 		}
 		html.gs-phone #desktop-agent-row { padding: 4px 8px; gap: 3px; }
-		html.gs-phone #desktop-agent-toggle { min-height: 44px; }
+		html.gs-phone #desktop-agent-toggle,
+		html.gs-phone .gs-chatbots-fold-toggle { min-height: 44px; }
 		html.gs-phone #desktop-agent-code { font-size: 15px; padding: 1px 6px; }
 		html.gs-phone #desktop-agent-help,
 		html.gs-phone #desktop-agent-mcp-help,
@@ -3522,17 +3523,51 @@
 			border-color: var(--dchat-selected-border, #c7d2fe);
 		}
 		#dchat-panel-chatbots { flex-direction: column; min-height: 0; overflow: hidden; }
+		#gs-chatbots-model-row {
+			display: flex; align-items: center; gap: 8px;
+			padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+			flex-shrink: 0; min-width: 0;
+		}
+		#gs-chatbots-model-row label { font-size: 12px; color: rgba(255, 255, 255, 0.72); flex-shrink: 0; }
+		#gs-chatbots-model-row #gs-chatbots-model { flex: 1 1 auto; max-width: none; min-width: 0; }
+		.gs-chatbots-fold {
+			display: flex; flex-direction: column; gap: 4px;
+			padding: 4px 10px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+			flex: none; min-width: 0; position: relative;
+		}
+		.gs-chatbots-fold-toggle {
+			display: flex; align-items: center; gap: 8px; width: 100%;
+			margin: 0; padding: 4px 2px; border: 0; background: transparent; color: inherit;
+			font: inherit; font-size: 13px; font-weight: 650; line-height: 1.3; text-align: left;
+			cursor: pointer; flex: none; min-width: 0; min-height: 36px;
+			position: relative; z-index: 2;
+		}
+		.gs-chatbots-fold-summary {
+			flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		}
+		.gs-chatbots-fold-chevron { flex: none; opacity: 0.85; }
+		.gs-chatbots-fold.is-open .gs-chatbots-fold-chevron { transform: rotate(180deg); }
+		.gs-chatbots-fold-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+		.gs-chatbots-fold:not(.is-open) .gs-chatbots-fold-body { display: none; }
+		/* Open setup floats over the log so Pair / MCP controls stay usable
+		   and the composer stays at the bottom of a short window. */
+		.gs-chatbots-fold.is-open .gs-chatbots-fold-body {
+			position: absolute; left: 8px; right: 8px; top: calc(100% - 2px); z-index: 6;
+			max-height: 108px; overflow-y: auto; -webkit-overflow-scrolling: touch;
+			padding: 8px; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px;
+			background: #1c1e2a; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+		}
 		#gs-chatbots-subtabs { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px 0; flex-shrink: 0; }
 		#gs-chatbots-subtabs .dchat-subtab { flex: 0 0 auto; min-height: 44px; }
-		#gs-chatbots-log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+		#gs-chatbots-log { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 		.gs-chatbots-empty { margin: 8px 0; color: rgba(255,255,255,0.72); font-size: 13px; }
 		.gs-chatbot-msg { max-width: 92%; padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,0.08); }
 		.gs-chatbot-msg.user { align-self: flex-end; background: rgba(79, 70, 229, 0.45); }
 		.gs-chatbot-msg.bot { align-self: flex-start; }
 		.gs-chatbot-who { font-size: 11px; font-weight: 700; margin-bottom: 3px; }
 		.gs-chatbot-text { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
-		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex-shrink: 0; align-items: flex-end; }
-		#gs-chatbots-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px 0; }
+		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex: 0 0 auto; align-items: flex-end; }
+		#gs-chatbots-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0; }
 		#gs-chatbots-pair, #gs-chatbots-use-agent-label { min-height: 44px; }
 		#gs-chatbots-pair { padding: 0 12px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
 		#gs-chatbots-pair:disabled { opacity: 0.7; }
@@ -3569,7 +3604,8 @@
 		#gs-chatbots-input { flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: vertical; border-radius: 8px; border: 1px solid var(--dchat-field-border, rgba(255,255,255,0.5)); background: var(--dchat-input-bg, rgba(255,255,255,0.1)); color: #fff; padding: 8px 10px; font: 16px/1.35 inherit; }
 		#gs-chatbots-send { min-height: 44px; min-width: 72px; border-radius: 8px; border: 1px solid var(--dchat-accent-border, #818cf8); background: linear-gradient(135deg, #4f46e5, #6d28d9); color: #fff; font-weight: 700; }
 		#gs-chatbots-send:disabled { opacity: 0.5; }
-		#gs-chatbots-mcp, #dchat-chat-section-mcp { overflow: auto; padding: 8px 10px 12px; gap: 8px; }
+		#gs-chatbots-mcp, #dchat-chat-section-mcp { overflow: auto; padding: 0; gap: 8px; }
+		#dchat-chat-section-mcp { padding: 8px 10px 12px; }
 		.gs-mcp-note, .gs-mcp-empty, .gs-mcp-status { margin: 0; font-size: 12px; line-height: 1.4; color: rgba(255,255,255,0.65); }
 		.gs-mcp-status.error { color: #fca5a5; }
 		.gs-mcp-add { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -4508,35 +4544,52 @@
 		</nav>
 
 		<div id="dchat-panel-chatbots" class="dchat-panel">
-			<div id="gs-chatbots-bar">
-				<button type="button" id="gs-chatbots-pair">Pair agent</button>
-				<span id="gs-chatbots-pair-status"></span>
-				<div id="gs-chatbots-pair-code" hidden></div>
-				<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
-					<div class="gs-agent-mcp-actions">
-						<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
-						<details class="gs-agent-mcp-more">
-							<summary>More</summary>
-							<button type="button" class="gs-agent-mcp-copy">Copy config</button>
-							<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
-							<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
-						</details>
-					</div>
-					<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
-				</div>
-				<label id="gs-chatbots-use-agent-label" for="gs-chatbots-use-agent">
-					<input type="checkbox" id="gs-chatbots-use-agent" />
-					Use external agent for chatbots
-				</label>
-				<label id="gs-chatbots-model-label" for="gs-chatbots-model">Model
-					<select id="gs-chatbots-model" aria-label="Chatbot model"></select>
-				</label>
-				<label id="gs-chatbots-use-mcp-label" for="gs-chatbots-use-mcp">
-					<input type="checkbox" id="gs-chatbots-use-mcp" />
-					Use MCP tools
-				</label>
+			<div id="gs-chatbots-model-row">
+				<label id="gs-chatbots-model-label" for="gs-chatbots-model">Model:</label>
+				<select id="gs-chatbots-model" aria-label="Chatbot model"></select>
 			</div>
-			<div id="gs-chatbots-mcp"></div>
+			<div id="gs-chatbots-agent-row" class="gs-chatbots-fold">
+				<button type="button" id="gs-chatbots-agent-toggle" class="gs-chatbots-fold-toggle" aria-expanded="false" aria-controls="gs-chatbots-agent-body">
+					<span id="gs-chatbots-agent-summary" class="gs-chatbots-fold-summary">External agent: not connected</span>
+					<span class="gs-chatbots-fold-chevron" aria-hidden="true">▾</span>
+				</button>
+				<div id="gs-chatbots-agent-body" class="gs-chatbots-fold-body">
+					<div id="gs-chatbots-bar">
+						<button type="button" id="gs-chatbots-pair">Pair agent</button>
+						<span id="gs-chatbots-pair-status"></span>
+						<div id="gs-chatbots-pair-code" hidden></div>
+						<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
+							<div class="gs-agent-mcp-actions">
+								<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
+								<details class="gs-agent-mcp-more">
+									<summary>More</summary>
+									<button type="button" class="gs-agent-mcp-copy">Copy config</button>
+									<button type="button" class="gs-agent-mcp-mcpb" title="Claude Desktop extension. Double-click the .mcpb file to install.">Desktop extension</button>
+									<button type="button" class="gs-agent-mcp-remote" title="JSON that points at this site's /primaryMCP URL, for clients that speak remote HTTP.">Remote config</button>
+								</details>
+							</div>
+							<p class="gs-agent-mcp-help">Downloads gsforanything-mcp.mjs, the whole MCP server. Run it with node. It keeps working after the pairing code expires. Download again after Disconnect. Do not share the file.</p>
+						</div>
+						<label id="gs-chatbots-use-agent-label" for="gs-chatbots-use-agent">
+							<input type="checkbox" id="gs-chatbots-use-agent" />
+							Use external agent for chatbots
+						</label>
+					</div>
+				</div>
+			</div>
+			<div id="gs-chatbots-mcp-row" class="gs-chatbots-fold">
+				<button type="button" id="gs-chatbots-mcp-toggle" class="gs-chatbots-fold-toggle" aria-expanded="false" aria-controls="gs-chatbots-mcp-body">
+					<span class="gs-chatbots-fold-summary">MCP</span>
+					<span class="gs-chatbots-fold-chevron" aria-hidden="true">▾</span>
+				</button>
+				<div id="gs-chatbots-mcp-body" class="gs-chatbots-fold-body">
+					<label id="gs-chatbots-use-mcp-label" for="gs-chatbots-use-mcp">
+						<input type="checkbox" id="gs-chatbots-use-mcp" />
+						Use MCP tools
+					</label>
+					<div id="gs-chatbots-mcp"></div>
+				</div>
+			</div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
 			<form id="gs-chatbots-form">

@@ -545,6 +545,25 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		}
 	});
 
+	const bindFold = (toggleId, rowId) => {
+		const toggle = document.getElementById(toggleId);
+		const row = document.getElementById(rowId);
+		toggle?.addEventListener("click", () => {
+			const open = !row.classList.contains("is-open");
+			if (open) {
+				for (const other of document.querySelectorAll("#dchat-panel-chatbots .gs-chatbots-fold.is-open")) {
+					if (other === row) continue;
+					other.classList.remove("is-open");
+					other.querySelector(".gs-chatbots-fold-toggle")?.setAttribute("aria-expanded", "false");
+				}
+			}
+			row.classList.toggle("is-open", open);
+			toggle.setAttribute("aria-expanded", open ? "true" : "false");
+		});
+	};
+	bindFold("gs-chatbots-agent-toggle", "gs-chatbots-agent-row");
+	bindFold("gs-chatbots-mcp-toggle", "gs-chatbots-mcp-row");
+
 	document.getElementById("gs-chatbots-pair")?.addEventListener("click", () => {
 		const connect = document.getElementById("desktop-agent-connect");
 		const newer = document.getElementById("desktop-agent-new");
