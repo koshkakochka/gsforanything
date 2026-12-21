@@ -126,8 +126,11 @@ async function postMessage(state, role, text, args) {
     body.waitFor = args.waitFor;
     body.waitMs = Math.min(2e4, Math.max(0, Number(args.timeoutMs) || 2e4));
   }
-  if (args?.botId) body.botId = String(args.botId).slice(0, 80);
-  if (args?.botName) body.botName = String(args.botName).slice(0, 40);
+  const botId = args?.chatbotId || args?.botId;
+  const botName = args?.chatbotName || args?.botName;
+  if (botId) body.botId = String(botId).slice(0, 80);
+  if (botName) body.botName = String(botName).slice(0, 40);
+  if (args?.replyTo) body.replyTo = String(args.replyTo).slice(0, 80);
   return api(state, "POST", `/api/agent/sessions/${state.sessionId}/messages`, { body });
 }
 async function readEvents(state, args, defaultWait) {
@@ -140,6 +143,10 @@ async function readEvents(state, args, defaultWait) {
   if (args?.waitFor) search.waitFor = String(args.waitFor);
   const channel = channelOf(args || {});
   if (channel) search.channel = channel;
+  const botId = args?.chatbotId || args?.botId;
+  const botName = args?.chatbotName || args?.botName;
+  if (botId) search.chatbotId = String(botId).slice(0, 80);
+  if (botName) search.chatbotName = String(botName).slice(0, 40);
   return api(state, "GET", `/api/agent/sessions/${state.sessionId}/events`, { search });
 }
 async function callGsTool(state, tools, name, args) {
