@@ -142,11 +142,41 @@ function settingsLine(settings) {
 	return `Environment: ${env}; Dependencies: ${deps}`;
 }
 
+function historyLine(entry) {
+	if (!entry || entry.kind === 'note') return '';
+	const who = entry.role === 'user' ? 'User' : `Model${entry.model ? ` (${entry.model})` : ''}`;
+	const body = entry.role === 'user'
+		? String(entry.text || entry.display || entry.raw || '')
+		: String(entry.display || entry.text || entry.raw || '');
+	const clean = body.replace(/\s+/g, ' ').trim();
+	if (!clean) return '';
+	return `${who}: ${clean.slice(0, 400)}`;
+}
+
 function historySummary(payload, max = MERGE_LIMITS.historyChars) {
 	if (!payload || !Array.isArray(payload.chat)) return null;
-	const prompts = payload.chat.filter(e => e.role === 'user' && e.text).map(e => `- ${String(e.text).replace(/\s+/g, ' ').slice(0, 300)}`);
+	const lines = (payload.chat || []).map(historyLine).filter(Boolean);
+	// Keep a tail of the conversation, then put back the newest line of
+	// whichever speaker that tail dropped so both sides stay represented.
+	const budget = Math.max(400, max - 180);
+	let kept = [];
+	let used = 0;
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = lines[i];
+		if (kept.length && used + line.length + 1 > budget) break;
+		kept.push(line);
+		used += line.length + 1;
+	}
+	kept.reverse();
+	const has = (prefix) => kept.some((line) => line.startsWith(prefix));
+	for (const prefix of ['User: ', 'Model']) {
+		if (has(prefix)) continue;
+		const missing = [...lines].reverse().find((line) => line.startsWith(prefix));
+		if (!missing) continue;
+		kept.unshift(missing.slice(0, 400));
+	}
 	const files = (payload.files || []).map(f => f.name);
-	let s = `${prompts.length} prompt(s)${payload.models?.length ? ` with ${payload.models.join(', ')}` : ''}:\n${prompts.join('\n')}`;
+	let s = `${lines.length} message(s)${payload.models?.length ? ` with ${payload.models.join(', ')}` : ''}:\n${kept.join('\n')}`;
 	if (files.length) s += `\nFiles used: ${files.join(', ')}`;
 	if (Array.isArray(payload.merges) && payload.merges.length) s += `\nThis scene was itself merged from: ${payload.merges.map(m => (m.parents || []).map(p => `"${p.name}"`).join(' + ')).join('; ')}`;
 	if (s.length > max) s = s.slice(0, max) + '\n…';

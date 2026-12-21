@@ -7724,21 +7724,23 @@ function textForAgent(userMessage, userContent, attachments) {
 
 // Show a model reply and run its vr-exec blocks. Shared by cloud backends and
 // by a paired external agent (the poll loop delivers those replies).
-async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
+async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel, userText } = {}) {
 	if (turnEpoch !== sceneEpoch) return;
 	const rebuildToken = sceneRebuildArmed;
 	const rebuildCancelled = rebuildToken && rebuildToken !== sceneRebuildToken;
 	sceneRebuildArmed = 0;
 	const { displayText, codeBlocks } = parseVrExecBlocks(rawText);
 	const shownBlocks = codeBlocks.slice();
+	const contextStamp = GSContext.sessionStamp();
+	const assistantRecord = () => ({
+		raw: rawText, display: displayText, backend: turnBackend, model: turnModel,
+		codeBlockCount: codeBlocks.length, executedBlocks: shownBlocks.slice(), userText
+	});
 
 	messages.push({ role: 'assistant', content: rawText });
 	const replyBubble = { role: 'assistant', content: displayText, executedBlocks: shownBlocks };
 	displayMessages.push(replyBubble);
-	GSContext.recordAssistantTurn({
-		raw: rawText, display: displayText, backend: turnBackend, model: turnModel,
-		codeBlockCount: codeBlocks.length, executedBlocks: shownBlocks
-	});
+	GSContext.recordAssistantTurn(assistantRecord());
 
 	if (rebuildCancelled) {
 		setSceneViewStatus('');
@@ -7758,7 +7760,10 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 		let fixCount = 0;
 		for (let i = 0; i < codeBlocks.length; i++) {
 			const code = codeBlocks[i];
-			if (turnEpoch !== sceneEpoch) return;
+			if (turnEpoch !== sceneEpoch) {
+				if (GSContext.sessionStamp() !== contextStamp) GSContext.recordAssistantTurn(assistantRecord());
+				return;
+			}
 			const blockKey = sessionBlockKey(executedCodeBlocks.length);
 			try {
 				await executeVrCode(code, blockKey);
@@ -7813,6 +7818,7 @@ async function applyModelReply(rawText, { turnEpoch, turnBackend, turnModel }) {
 	} catch (err) { console.error('gs-setting block failed:', err); }
 	renderSceneViewToggle();
 	presentSceneAfterCode();
+	if (GSContext.sessionStamp() !== contextStamp) GSContext.recordAssistantTurn(assistantRecord());
 }
 
 // ============================================================================
@@ -7919,7 +7925,7 @@ async function sendMessage(userMessage, queued) {
 		if (selectedBackend === 'agent') {
 			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 			const agentText = typeof noted[0]?.content === 'string' ? noted[0].content : text;
-			await sceneAgent().postUser(agentText, { turnEpoch, turnBackend, turnModel });
+			await sceneAgent().postUser(agentText, { turnEpoch, turnBackend, turnModel, userText: text });
 			keepLoading = true;
 			updateStatus('Waiting for external agent...', '');
 			return;
@@ -8121,7 +8127,8 @@ async function sendMessage(userMessage, queued) {
 		else finalBubble.content = displayText;
 		GSContext.recordAssistantTurn({
 			raw: finalRaw, display: displayText, backend: turnBackend, model: turnModel,
-			codeBlockCount: (finalBlocks || []).length, executedBlocks: finalBlocks || []
+			codeBlockCount: (finalBlocks || []).length, executedBlocks: finalBlocks || [],
+			userText: text
 		});
 		if (fixCount) GSContext.reviseLastAssistantBlocks(finalBlocks || []);
 		if (openVrExecPreview(finalRaw)) {
@@ -8147,7 +8154,7 @@ async function sendMessage(userMessage, queued) {
 		const errMsg = `Error: ${error.message}`;
 		messages.push({ role: 'assistant', content: errMsg });
 		displayMessages.push({ role: 'assistant', content: errMsg });
-		GSContext.recordAssistantTurn({ raw: errMsg, display: errMsg, backend: turnBackend, model: turnModel, error: true });
+		GSContext.recordAssistantTurn({ raw: errMsg, display: errMsg, backend: turnBackend, model: turnModel, error: true, userText: text });
 	} finally {
 		if (!keepLoading) {
 			isLoading = false;
@@ -12100,6 +12107,15 @@ function collectAgentSceneState({ loaded = false } = {}) {
 	};
 }
 
+function showAgentParticipantLine(text, name) {
+	try { applyPromptSceneMode(typeof text === 'string' ? text : ''); } catch (err) { console.error('scene mode decision failed:', err); }
+	const line = `${name || 'External agent'}: ${text}`;
+	messages.push({ role: 'user', content: line });
+	displayMessages.push({ role: 'user', content: line });
+	GSContext.recordUserTurn({ text: line, backend: 'agent', model: name || 'External agent' });
+	renderDomChat();
+}
+
 agentLink = createAgentLink({
 	onAssistantMessage: async (rawText, turn) => {
 		const meta = turn || { turnEpoch: sceneEpoch, turnBackend: 'agent', turnModel: getActiveModelDisplayName() };
@@ -12118,13 +12134,7 @@ agentLink = createAgentLink({
 			pumpSceneSendQueue();
 		}
 	},
-	onParticipantMessage: (text, name) => {
-		try { applyPromptSceneMode(typeof text === 'string' ? text : ''); } catch (err) { console.error('scene mode decision failed:', err); }
-		const line = `${name || 'External agent'}: ${text}`;
-		messages.push({ role: 'user', content: line });
-		displayMessages.push({ role: 'user', content: line });
-		renderDomChat();
-	},
+	onParticipantMessage: (text, name) => showAgentParticipantLine(text, name),
 	onSystemMessage: (text) => {
 		displayMessages.push({ role: 'assistant', content: text });
 		renderDomChat();
@@ -12183,13 +12193,7 @@ agentRoster = createAgentRoster({
 			pumpSceneSendQueue();
 		}
 	},
-	onParticipantMessage: (text, name) => {
-		try { applyPromptSceneMode(typeof text === 'string' ? text : ''); } catch (err) { console.error('scene mode decision failed:', err); }
-		const line = `${name || 'External agent'}: ${text}`;
-		messages.push({ role: 'user', content: line });
-		displayMessages.push({ role: 'user', content: line });
-		renderDomChat();
-	},
+	onParticipantMessage: (text, name) => showAgentParticipantLine(text, name),
 	onSystemMessage: (text) => {
 		displayMessages.push({ role: 'assistant', content: text });
 		renderDomChat();
