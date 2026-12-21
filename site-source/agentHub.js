@@ -194,6 +194,14 @@ function sanitizeScene(input, now) {
 		chatTail,
 		...(theme ? { theme } : {}),
 		...(modelGen ? { modelGen } : {}),
+		...(Array.isArray(input.chatbots) ? { chatbots: input.chatbots.slice(0, 24).map((bot) => ({
+			id: typeof bot?.id === "string" ? bot.id.slice(0, 80) : "",
+			name: typeof bot?.name === "string" ? bot.name.slice(0, 40) : "",
+			model: typeof bot?.model === "string" ? bot.model.slice(0, 64) : "",
+			agent: typeof bot?.agent === "string" ? bot.agent.slice(0, 80) : "",
+			externalAgent: bot?.externalAgent === true,
+			selected: bot?.selected === true,
+		})) } : {}),
 		updatedAt: now,
 	};
 	if (JSON.stringify(scene).length > AGENT_LIMITS.maxSceneChars) {
@@ -778,8 +786,9 @@ export function createAgentHub(options = {}) {
 				sessionId: session.id,
 				agentName: session.agentName || "",
 			},
-			...(message.botId ? { botId: message.botId } : {}),
-			...(message.botName ? { botName: message.botName } : {}),
+			...(message.botId ? { botId: message.botId, chatbotId: message.botId } : {}),
+			...(message.botName ? { botName: message.botName, chatbotName: message.botName } : {}),
+			...(message.replyTo ? { replyTo: message.replyTo } : {}),
 		};
 		try {
 			const headers = { "content-type": "application/json", "user-agent": "GS-chat-webhook" };
@@ -824,9 +833,11 @@ export function createAgentHub(options = {}) {
 		const channel = normalizeChannel(input?.channel);
 		if (channel === null) return fail(400, "channel must be scene, theme, or chatbot");
 		const messageChannelName = channel || "scene";
-		const botId = sanitizeBotId(input?.botId);
+		const botId = sanitizeBotId(input?.botId || input?.chatbotId);
 		if (botId === null) return fail(400, "botId must be 1-80 characters (letters, numbers, . _ : -)");
-		const botName = sanitizeBotName(input?.botName);
+		const botName = sanitizeBotName(input?.botName || input?.chatbotName);
+		const replyTo = sanitizeBotId(input?.replyTo);
+		if (replyTo === null) return fail(400, "replyTo must be 1-80 characters (letters, numbers, . _ : -)");
 		let clientId = "";
 		if (input.clientId != null && input.clientId !== "") {
 			if (typeof input.clientId !== "string" || !/^[A-Za-z0-9._:-]{1,80}$/.test(input.clientId)) {
@@ -853,8 +864,9 @@ export function createAgentHub(options = {}) {
 			channel: messageChannelName,
 			ts: now(),
 			...(clientId ? { clientId } : {}),
-			...(botId ? { botId } : {}),
-			...(botName ? { botName } : {}),
+			...(botId ? { botId, chatbotId: botId } : {}),
+			...(botName ? { botName, chatbotName: botName } : {}),
+			...(replyTo ? { replyTo } : {}),
 		};
 		const stored = pushEvent(session, { type: "message", message });
 		rememberClient(session, clientId, message.id);
@@ -885,7 +897,7 @@ export function createAgentHub(options = {}) {
 		};
 	}
 
-	async function getEvents(sessionId, token, after, waitMs, waitFor, signal, channelRaw) {
+	async function getEvents(sessionId, token, after, waitMs, waitFor, signal, channelRaw, botFilter) {
 		const found = requireSession(sessionId, token);
 		if (!found.ok) return found;
 		if (waitFor != null && waitFor !== "" && !WAIT_FOR.has(waitFor)) {
@@ -896,9 +908,17 @@ export function createAgentHub(options = {}) {
 		const session = found.session;
 		const cursor = clampInt(after, 0, 1_000_000_000, 0);
 		if (slideActivity(session, false)) mutate();
-		const pred = waitFor || channel ? (ev) => {
+		const botId = sanitizeBotId(botFilter?.chatbotId || botFilter?.botId);
+		const botName = sanitizeBotName(botFilter?.chatbotName || botFilter?.botName).toLowerCase();
+		const botMatches = (message) => {
+			if (botId && message?.botId !== botId && message?.chatbotId !== botId) return false;
+			if (botName && String(message?.botName || message?.chatbotName || "").toLowerCase() !== botName) return false;
+			return true;
+		};
+		const pred = waitFor || channel || botId || botName ? (ev) => {
 			if (ev.type !== "message") return false;
 			if (!channelMatches(session, channel, ev.message)) return false;
+			if (!botMatches(ev.message)) return false;
 			if (!waitFor || waitFor === "any") return true;
 			return ev.message?.role === waitFor;
 		} : null;
@@ -907,7 +927,9 @@ export function createAgentHub(options = {}) {
 		const live = sessions.get(session.id);
 		if (!live) return fail(404, "Session not found");
 		const all = collect(live, cursor);
-		const events = channel ? all.filter((ev) => ev.type === "message" && channelMatches(live, channel, ev.message)) : all;
+		const events = channel || botId || botName
+			? all.filter((ev) => ev.type === "message" && channelMatches(live, channel, ev.message) && botMatches(ev.message))
+			: all;
 		const matched = !pred || all.some(pred);
 		const askedToWait = Number(waitMs) > 0;
 		return {

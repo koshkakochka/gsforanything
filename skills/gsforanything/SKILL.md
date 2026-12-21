@@ -15,7 +15,11 @@ When they ask for a time of day, weather, or mood (night, sunset, a dark alley, 
 
 When they ask to spin up a chatbot, call `gs_chatbot` (or send vr-exec `await GS.chatbots.create({ name, systemPrompt, agent })`). The bot answers on the Chatbots tab. Do not write its lines yourself. Scene code can `GS.chatbots.get(name)`, `await bot.send(text)`, `bot.setAgent(id)`, `bot.on('thinking', fn)`, `bot.on('reply', ({ text, emotion }) => ...)`, and `bot.attach(object)`. `agent` is `"main"` for the main chat agent, or a paired chatbot agent id. Several bots can share one agent. A leading `[happy]`, `[sad]`, `[surprised]`, `[thinking]`, `[angry]`, or `[neutral]` tag sets `emotion` and is stripped from the shown line. Replies follow the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. Pass `speak: true` to speak each reply with `GS.tts`. Spoken lines use `await GS.tts.speak(text, { voice, rate })` and `GS.tts.stop()`, not `speechSynthesis`. That uses the browser voice when it exists, and in-browser meSpeak otherwise (or whenever the TTS dependency is on).
 
-Every paired agent session is a full session. Main chat (scene/theme) and chatbot chat can run in parallel on the same pairing. Pair the first agent under Model → External agent. Pair more agents on the Chatbots tab. Assign Main chat agent and Default agent for chatbots from the same list. Default scene tools (`gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, and `gs_chat_pending`) talk to the main chat. Chatbot turns stay on `channel=chatbot`: a user message starts with `GS_CHATBOT_TURN` and carries `botId`, the bot name, system prompt, history, and the new line. Watch with `gs_wait` (omit channel to see both, or pass `channel=chatbot`) and reply with `gs_chatbot_reply`, and only the bot's next line. Pass the same `botId` when several bots share one agent. Do not include `vr-exec`. A scene-channel `gs_reply` answers the main chat and does not complete a chatbot turn. If the agent does not poll, save a chat webhook with `gs_set_chat_webhook` or the webhook field on that agent. Pass `secret` when the receiver requires `Authorization: Bearer <secret>` (Cursor/Grok Bot automation webhooks do). GS never returns the secret. The webhook payload includes `channel`. A chatbot reply that arrives after GS has already shown the timeout still appears in the chatbot chat.
+Every paired agent session is a full session. Main chat (scene/theme) and chatbot chat can run in parallel on the same pairing. Pair the first agent under Model → External agent. Pair more agents on the Chatbots tab. Assign Main chat agent and Default agent for chatbots from the same list. Default scene tools (`gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, and `gs_chat_pending`) talk to the main chat. Chatbot turns stay on `channel=chatbot`: a user message starts with `GS_CHATBOT_TURN` and carries `botId` / `chatbotId`, the bot name, system prompt, history, and the new line. Watch with `gs_wait` (omit channel to see both, or pass `channel=chatbot`) and reply with `gs_chatbot_reply`, and only the bot's next line. Pass the same `botId` or `chatbotId` when several bots share one agent. Do not include `vr-exec`. A scene-channel `gs_reply` or `gs_mirror` answers the main Chat tab and does not appear in the Chatbots tab.
+
+When a chatbot is assigned to this external agent, mirror that conversation both ways with the GS Chatbots tab. Use `channel: "chatbot"` plus `chatbotId` or `chatbotName` on `gs_mirror`, `gs_reply`, `gs_send`, `gs_wait`, and `gs_transcript`. `gs_mirror` with `channel: "chatbot"` posts `userText` as a user bubble and `replyText` as an assistant bubble in that chatbot's thread. Do not mirror chatbot lines onto the scene Chat tab. `gs_scene` lists the active chatbots (`id`, `name`, `agent`, `externalAgent`, `selected`).
+
+When a GS Chatbots message arrives, by webhook or by polling, always post the conversation in this agent's own chat as well: the user's line and the chatbot reply. On a Grok Bot, deliver that with `deliverTo: ["app_chat"]`. Never answer only inside GS and leave this agent's chat silent. If the agent does not poll, save a chat webhook with `gs_set_chat_webhook` or the webhook field on that agent. Pass `secret` when the receiver requires `Authorization: Bearer <secret>` (Cursor/Grok Bot automation webhooks do). GS never returns the secret. The webhook payload includes `channel`. A chatbot reply that arrives after GS has already shown the timeout still appears in the chatbot chat.
 
 The same tools are hosted at `https://gsforanything.com/primaryMCP` (Streamable HTTP, also `https://dev.gsforanything.com/primaryMCP`). A client config is `{"mcpServers":{"gsforanything":{"url":"https://gsforanything.com/primaryMCP"}}}`. No bearer token is required to connect. `gs_pair` still needs the code from the GS window. A client that already paired can send `Authorization: Bearer <agentToken>` and `X-GS-Session-Id` instead. Downloads and a short page are on that URL.
 
@@ -205,7 +209,7 @@ Warm paper.
 
 `gs_send --channel theme` posts a user line into the Theme tab. `gs_scene` includes `theme` (name, `cssVars`, `customCSS`) when the page has published the current theme. Filter waits with `--channel theme` so a Scene-tab line does not satisfy a Theme-tab wait.
 
-`mirror` posts an optional user line and then an optional assistant reply in one call. It rewrites a fence opening ```vr-exec javascript (any language tag) to ```vr-exec, and appends one JSON line to `~/.gsforanything/mirror-log.jsonl` (`GS_AGENT_HOME` changes the directory). Pass `--channel theme` to land both lines in the Theme tab.
+`mirror` posts an optional user line and then an optional assistant reply in one call. It rewrites a fence opening ```vr-exec javascript (any language tag) to ```vr-exec, and appends one JSON line to `~/.gsforanything/mirror-log.jsonl` (`GS_AGENT_HOME` changes the directory). Pass `--channel theme` to land both lines in the Theme tab. Pass `--channel chatbot --chatbot-name Elena` (or `--chatbot-id`) to land both lines in that Chatbots-tab thread.
 
 ```bash
 node gs-agent.mjs mirror --user-text "make it darker" --reply-text '<assistant reply>'
@@ -221,6 +225,7 @@ node gs-agent.mjs wait --for user --channel theme --timeout 120000
 node gs-agent.mjs reply --text "..." --channel scene --wait user
 node gs-agent.mjs send --text "..." --channel theme
 node gs-agent.mjs mirror --user-text "..." --reply-text "..." --channel scene
+node gs-agent.mjs mirror --user-text "..." --reply-text "..." --channel chatbot --chatbot-name Elena
 node gs-agent.mjs scene
 node gs-agent.mjs stream
 node gs-agent.mjs disconnect
@@ -232,7 +237,7 @@ Each command prints JSON. `timedOut: true` means you should call `wait` again. L
 
 `gs_pair`, `gs_status`, `gs_prompts`, `gs_transcript`, `gs_wait`, `gs_reply`, `gs_send`, `gs_mirror`, `gs_scene`, `gs_environment`, `gs_disconnect`.
 
-The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`. Add `"channel": "theme"` to wait, reply, send, transcript, or mirror when the turn belongs to the Theme tab. `gs_mirror` takes `userText` and `replyText`.
+The stdio server speaks newline-delimited JSON-RPC (one message per line). `gs_wait` is the long-poll from the loop above: `{ "waitFor": "user", "after": 0, "timeoutMs": 120000 }`. Add `"channel": "theme"` to wait, reply, send, transcript, or mirror when the turn belongs to the Theme tab. Add `"channel": "chatbot"` and `chatbotId` or `chatbotName` when the turn belongs to a Chatbots-tab thread. `gs_mirror` takes `userText` and `replyText`.
 
 ## HTTP (if you cannot run the script)
 
@@ -243,8 +248,8 @@ All JSON. Auth is `Authorization: Bearer <token>` or `X-GS-Session-Token`. Disco
 | POST | `/api/agent/sessions` | GS window. Returns `browserToken` and `pairingCode`. |
 | POST | `/api/agent/pair` | Agent. Body `{ "pairingCode", "agentName" }`. Returns `agentToken` once. |
 | GET | `/api/agent/sessions/:id` | Either token. |
-| POST | `/api/agent/sessions/:id/messages` | Body `{ "role": "user"\|"assistant"\|"system", "text", "channel"?: "scene"\|"theme", "clientId"?, "waitFor"?, "waitMs"? }`. Omit `channel` and the message is scene. |
-| GET | `/api/agent/sessions/:id/events?after=&waitMs=&waitFor=&channel=` | Long-poll. `channel=scene` or `channel=theme` returns only that chat's message events. The cursor still moves to the session tip. |
+| POST | `/api/agent/sessions/:id/messages` | Body `{ "role": "user"\|"assistant"\|"system", "text", "channel"?: "scene"\|"theme"\|"chatbot", "chatbotId"?, "chatbotName"?, "botId"?, "botName"?, "replyTo"?, "clientId"?, "waitFor"?, "waitMs"? }`. Omit `channel` and the message is scene. `channel: "chatbot"` stays on the Chatbots tab. |
+| GET | `/api/agent/sessions/:id/events?after=&waitMs=&waitFor=&channel=&chatbotId=&chatbotName=` | Long-poll. `channel=scene`, `channel=theme`, or `channel=chatbot` returns only that chat's message events. `chatbotId` or `chatbotName` narrows a chatbot wait. The cursor still moves to the session tip. |
 | GET | `/api/agent/sessions/:id/stream` | Server-sent events (`hello`, `message`, `scene`, `status`, `ping`). |
 | GET | `/api/agent/sessions/:id/scene` | Latest snapshot, including `theme` when the Theme tab has published one. |
 | PUT | `/api/agent/sessions/:id/scene` | GS window only. |

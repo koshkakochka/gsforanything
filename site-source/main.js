@@ -12088,7 +12088,15 @@ function collectAgentSceneState({ loaded = false } = {}) {
 		environment: window.GS?.environment?.get?.() || null,
 		...(theme ? { theme } : {}),
 		modelGen: { ...readModelGenSettings(), providers: window.gsModelGenCatalog || [] },
-		chatTail
+		chatTail,
+		chatbots: (window.GS?.chatbots?.list?.() || []).map((bot) => ({
+			id: bot.id,
+			name: bot.name,
+			model: bot.model || '',
+			agent: bot.agent || '',
+			externalAgent: (document.getElementById('gs-chatbots-model')?.value || '') === 'agent' || bot.model === 'agent',
+			selected: bot.id === window.GS?.chatbots?.selectedId?.()
+		}))
 	};
 }
 

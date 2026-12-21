@@ -306,19 +306,30 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 		const id = message.id || "";
 		if (id && botsForAgent(agentId).some((bot) => bot.messages.some((row) => row.agentMessageId === id))) return;
 		const assigned = botsForAgent(agentId);
-		let bot = message.botId ? assigned.find((row) => row.id === message.botId) : null;
-		if (!bot && message.botName) bot = assigned.find((row) => row.name.toLowerCase() === String(message.botName).toLowerCase()) || null;
+		const wantedId = message.chatbotId || message.botId || "";
+		const wantedName = String(message.chatbotName || message.botName || "").toLowerCase();
+		let bot = wantedId ? assigned.find((row) => row.id === wantedId) : null;
+		if (!bot && wantedName) bot = assigned.find((row) => row.name.toLowerCase() === wantedName) || null;
+		if (!bot && view !== "group") bot = assigned.find((row) => row.id === view) || null;
 		if (!bot && assigned.length === 1) bot = assigned[0];
 		if (!bot) bot = assigned.find((row) => row.awaitingAgent) || null;
 		if (!bot) return;
 		if (message.role === "assistant" && bot.awaitingAgent) return;
 		const text = String(message.text || "").trim();
 		if (!text) return;
+		if (message.replyTo && bot.messages.some((row) => row.agentMessageId === message.replyTo || row.id === message.replyTo)) {
+			// The browser already has the prompt this reply answers. Still show
+			// the assistant line below, unless that reply is already present.
+		}
 		if (message.role === "user") {
+			const lastUser = [...bot.messages].reverse().find((row) => row.role === "user");
+			if (lastUser && lastUser.text === text && !lastUser.agentMessageId) return;
 			pushBotMessage(bot, { role: "user", text, ts: Date.now(), agentMessageId: id });
 			render();
 			return;
 		}
+		const lastAssistant = [...bot.messages].reverse().find((row) => row.role === "assistant" && !row.pending);
+		if (lastAssistant && lastAssistant.text === chatbotReplyText(text) && lastAssistant.agentMessageId) return;
 		const parsed = splitEmotion(chatbotReplyText(text));
 		pushBotMessage(bot, { role: "assistant", text: parsed.text || text, ts: Date.now(), emotion: parsed.emotion, agentMessageId: id });
 		emit(bot, "reply", { text: parsed.text || text, emotion: parsed.emotion, raw: text });
@@ -586,6 +597,9 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 				model: bot.model,
 				agent: roster()?.assignmentFor?.(bot) || bot.agentChoice || "main",
 			}));
+		},
+		selectedId() {
+			return view === "group" ? "" : view;
 		},
 		get(idOrName) {
 			const bot = find(idOrName);
