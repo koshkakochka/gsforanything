@@ -51,6 +51,7 @@
           "site-source/controllerBindings.js",
           "site-source/chatPrompt.js",
           "site-source/agentLink.js",
+          "site-source/agentRoster.js",
           "site-source/mcpBundle.js",
           "site-source/mcp-download/gsforanything-mcp.template.mjs",
           "site-source/chatCodeBlocks.js",

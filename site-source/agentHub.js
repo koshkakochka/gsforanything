@@ -113,6 +113,17 @@ function stripControls(value, max) {
 	return String(value || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
 }
 
+function sanitizeBotId(value) {
+	if (value == null || value === "") return "";
+	if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{1,80}$/.test(value)) return null;
+	return value;
+}
+
+function sanitizeBotName(value) {
+	if (value == null || value === "") return "";
+	return stripControls(value, 40);
+}
+
 function sanitizeScene(input, now) {
 	if (!input || typeof input !== "object" || Array.isArray(input)) {
 		return { error: "Scene state must be a JSON object" };
@@ -646,6 +657,7 @@ export function createAgentHub(options = {}) {
 	}
 
 	function pendingChatMessages(session, channel, after) {
+		if (channel === "chatbot") return pendingChatbotMessages(session, after);
 		let lastAssistant = 0;
 		const rows = [];
 		for (const ev of session.events) {
@@ -654,14 +666,39 @@ export function createAgentHub(options = {}) {
 			if (ev.message.role === "assistant") lastAssistant = ev.cursor;
 			else if (ev.message.role === "user" && ev.message.source === "browser" && ev.cursor > after) rows.push(ev);
 		}
-		return rows.filter((ev) => ev.cursor > lastAssistant).map((ev) => ({
+		return rows.filter((ev) => ev.cursor > lastAssistant).map((ev) => publicPending(ev, channel));
+	}
+
+	function publicPending(ev, channel) {
+		const row = {
 			id: ev.message.id,
 			text: ev.message.text,
 			channel,
 			role: "user",
 			cursor: ev.cursor,
 			ts: new Date(ev.message.ts).toISOString(),
-		}));
+		};
+		if (ev.message.botId) row.botId = ev.message.botId;
+		if (ev.message.botName) row.botName = ev.message.botName;
+		return row;
+	}
+
+	// Shared chatbot agents can have several bots waiting at once. An assistant
+	// reply clears the matching botId, or the oldest waiting turn when the
+	// reply does not name a bot (older tools).
+	function pendingChatbotMessages(session, after) {
+		const pending = [];
+		for (const ev of session.events) {
+			if (ev.type !== "message" || !ev.message) continue;
+			if (messageChannel(ev.message) !== "chatbot") continue;
+			if (ev.message.role === "user" && ev.message.source === "browser") pending.push(ev);
+			else if (ev.message.role === "assistant") {
+				const botId = ev.message.botId || "";
+				const idx = botId ? pending.findIndex((row) => (row.message.botId || "") === botId) : 0;
+				if (idx >= 0 && pending.length) pending.splice(idx, 1);
+			}
+		}
+		return pending.filter((ev) => ev.cursor > after).map((ev) => publicPending(ev, "chatbot"));
 	}
 
 	function setChatWebhook(sessionId, token, url) {
@@ -709,6 +746,8 @@ export function createAgentHub(options = {}) {
 				sessionId: session.id,
 				agentName: session.agentName || "",
 			},
+			...(message.botId ? { botId: message.botId } : {}),
+			...(message.botName ? { botName: message.botName } : {}),
 		};
 		try {
 			const res = await fetchImpl(session.chatWebhook, {
@@ -751,6 +790,9 @@ export function createAgentHub(options = {}) {
 		const channel = normalizeChannel(input?.channel);
 		if (channel === null) return fail(400, "channel must be scene, theme, or chatbot");
 		const messageChannelName = channel || "scene";
+		const botId = sanitizeBotId(input?.botId);
+		if (botId === null) return fail(400, "botId must be 1-80 characters (letters, numbers, . _ : -)");
+		const botName = sanitizeBotName(input?.botName);
 		let clientId = "";
 		if (input.clientId != null && input.clientId !== "") {
 			if (typeof input.clientId !== "string" || !/^[A-Za-z0-9._:-]{1,80}$/.test(input.clientId)) {
@@ -777,6 +819,8 @@ export function createAgentHub(options = {}) {
 			channel: messageChannelName,
 			ts: now(),
 			...(clientId ? { clientId } : {}),
+			...(botId ? { botId } : {}),
+			...(botName ? { botName } : {}),
 		};
 		const stored = pushEvent(session, { type: "message", message });
 		rememberClient(session, clientId, message.id);

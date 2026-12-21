@@ -3553,6 +3553,7 @@
 			position: static; max-height: none; overflow: visible;
 		}
 		#gs-chatbots-subtabs { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px 0; flex-shrink: 0; }
+		#gs-chatbots-bot-agent-label { padding: 8px 10px 0; }
 		#gs-chatbots-subtabs .dchat-subtab { flex: 0 0 auto; min-height: 44px; }
 		#gs-chatbots-log { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 		.gs-chatbots-empty { margin: 8px 0; color: rgba(255,255,255,0.72); font-size: 13px; }
@@ -3569,6 +3570,30 @@
 		#gs-chatbots-pair-status { font-size: 12px; color: rgba(255,255,255,0.8); }
 		#gs-chatbots-pair-code { flex: 1 1 100%; font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
 		#gs-chatbots-mcp-get { flex: 1 1 100%; }
+		#gs-chatbots-default-agent-label,
+		#gs-chatbots-bot-agent-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #fff; width: 100%; }
+		#gs-chatbots-default-agent,
+		#gs-chatbots-bot-agent {
+			-webkit-appearance: none;
+			appearance: none;
+			min-height: 44px;
+			flex: 1 1 160px;
+			min-width: 0;
+			padding: 0 32px 0 10px;
+			border-radius: 8px;
+			border: 1px solid #6d7088;
+			background-color: #1c1e2a;
+			color: #fff;
+			color-scheme: dark;
+			font: 600 16px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		}
+		#gs-chatbots-agent-list { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+		.gs-chatbots-agent-item { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; }
+		.gs-chatbots-agent-name { font-size: 13px; color: #fff; }
+		.gs-chatbots-agent-code { font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; }
+		.gs-chatbots-agent-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+		.gs-chatbots-agent-actions button { min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
+		.gs-chatbots-agent-help { margin: 0; font-size: 12px; line-height: 1.35; color: rgba(255,255,255,0.65); }
 		#gs-chatbots-use-agent-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-model-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-target,
@@ -4550,9 +4575,14 @@
 				</button>
 				<div id="gs-chatbots-agent-body" class="gs-chatbots-fold-body">
 					<div id="gs-chatbots-bar">
-						<button type="button" id="gs-chatbots-pair">Pair agent</button>
+						<label id="gs-chatbots-default-agent-label" for="gs-chatbots-default-agent">Default chatbot agent
+							<select id="gs-chatbots-default-agent" aria-label="Default external agent for chatbots"></select>
+						</label>
+						<button type="button" id="gs-chatbots-pair">Pair chatbot agent</button>
 						<span id="gs-chatbots-pair-status"></span>
 						<div id="gs-chatbots-pair-code" hidden></div>
+						<p class="gs-chatbots-agent-help">The main chat agent stays on the Chat tab. Pair a separate agent here for chatbots, or keep Same as main chat. Each bot can use the default, the main chat agent, or its own agent.</p>
+						<div id="gs-chatbots-agent-list"></div>
 						<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
 							<div class="gs-agent-mcp-actions">
 								<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
@@ -4586,6 +4616,9 @@
 				</div>
 			</div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
+			<label id="gs-chatbots-bot-agent-label" for="gs-chatbots-bot-agent" hidden>This chatbot's agent
+				<select id="gs-chatbots-bot-agent" aria-label="External agent for this chatbot"></select>
+			</label>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
 			<form id="gs-chatbots-form">
 				<select id="gs-chatbots-target" aria-label="Which chatbot to address"></select>

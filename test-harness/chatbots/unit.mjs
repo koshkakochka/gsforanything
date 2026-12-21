@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { groupTranscript, splitEmotion, uniqueBotName } from '../../site-source/chatbots.js';
+import { resolveAssignedAgentId, readAssignments } from '../../site-source/agentRoster.js';
 import { handleChatbotTurn } from '../../worker/chatbots.js';
 
 test('an emotion tag is stripped and anything else stays neutral', () => {
@@ -57,3 +58,11 @@ test('a chatbot turn uses the server model and not a secret', async () => {
 	assert.equal(seen.system, 'Be brief.');
 	assert.equal(JSON.stringify(result).includes('sk-'), false);
 });
+
+test('chatbot assignment helpers keep a shared default and a per-bot override', () => {
+	const extras = [{ id: 'a_shared', agentName: 'Shared' }];
+	const assignments = readAssignments({ chatbotDefault: 'a_shared', bots: { mira: 'main' } });
+	assert.equal(resolveAssignedAgentId({ name: 'Pete' }, assignments, extras), 'a_shared');
+	assert.equal(resolveAssignedAgentId({ name: 'Mira' }, assignments, extras), 'main');
+});
+

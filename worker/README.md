@@ -9,7 +9,7 @@ the `server.js` API on Cloudflare:
 | --- | --- |
 | `POST /api/chat`, `/api/fix-code`, `/api/theme-chat` | LLM proxy (Claude / OpenAI / xAI Grok), prompts from `prompts.js`. Backend `agent` is refused here; that mode uses `/api/agent`. |
 | `GET /api/backends` | available models (depends on which secrets are set). `agent` is always available. |
-| `/api/agent`, `/api/agent/sessions`, `/api/agent/pair`, `.../messages`, `.../events`, `.../stream`, `.../scene` | External-agent session. Pairing code from the GS window, bearer token after that. See `skills/gsforanything/SKILL.md`. |
+| `/api/agent`, `/api/agent/sessions`, `/api/agent/pair`, `.../messages`, `.../events`, `.../stream`, `.../scene` | External-agent sessions. The window can hold several at once (main chat and chatbots). Pairing code from the GS window, bearer token after that. Chatbot messages may include `botId`. See `skills/gsforanything/SKILL.md`. |
 | `/api/community-scenes` (+ `/:id`, `/:id/context`, `/:id/hdri`) | Community scenes in KV `SCENES`; creation context stored under `scene:<id>:context`; a custom environment HDRI file (one-shot `PUT` right after the upload, max 20 MB) under `scene:<id>:hdri` |
 | `/api/community-themes`, `/api/save-scene`, `/api/load-scene`, `/api/prompts` | themes, private saves (KV), prompts |
 | `GET /api/p5-editor/:user/:id` | relay for p5 web editor projects (only `editor.p5js.org`; same validation as `server.js`) |
