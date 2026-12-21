@@ -982,6 +982,10 @@ let sceneFileExtension = 'vrscene';
 let scenePanelSubTab = 'scenes'; // 'scenes' | 'code' | 'community' - see SCENE_PANEL_SUB_TABS
 let communityScenesCache = []; // last-fetched list
 let communityListTotal = 0;
+let communityListPage = 1;
+let communityListPages = 1;
+let communityListTicket = 0;
+const COMMUNITY_PAGE_SIZE = 10;
 let communityThemesCache = [];
 let communitySection = 'scenes'; // Community tab: 'scenes' | 'genres' | 'themes'
 let communityGenreFilter = { mode: 'all' };
@@ -4700,40 +4704,64 @@ async function setCommunitySceneAllowExport(cs, allowExport) {
 	}
 }
 
-function applyCommunityPage(data, replace) {
+function communityListQuery() {
+	const params = new URLSearchParams();
+	params.set('page', String(communityListPage));
+	params.set('limit', String(COMMUNITY_PAGE_SIZE));
+	const pressed = document.querySelector('#gs-store-order button[aria-pressed="true"]');
+	params.set('order', pressed && pressed.dataset.order === 'oldest' ? 'oldest' : 'newest');
+	const query = document.getElementById('gs-store-search')?.value.trim() || '';
+	if (query) params.set('q', query);
+	const when = document.getElementById('gs-store-when')?.value || '';
+	if (when) params.set('when', when);
+	const chip = dchatCommunityList?._gsStore?.chip || 'all';
+	if (chip && chip !== 'all' && chip !== 'featured') params.set('genre', chip);
+	return params;
+}
+
+function applyCommunityPage(data) {
 	const batch = Array.isArray(data.scenes) ? data.scenes : [];
-	if (replace) {
-		communityScenesCache = batch.slice();
-		if (dchatCommunityList) dchatCommunityList._gsIds = null;
-		const genres = document.getElementById('dchat-community-genres-list');
-		if (genres) genres._gsIds = null;
-	} else {
-		const seen = new Set(communityScenesCache.map((s) => s && s.id));
-		for (const scene of batch) {
-			if (scene && !seen.has(scene.id)) communityScenesCache.push(scene);
-		}
-	}
+	communityScenesCache = batch.slice();
+	if (dchatCommunityList) dchatCommunityList._gsIds = null;
+	const genres = document.getElementById('dchat-community-genres-list');
+	if (genres) genres._gsIds = null;
 	communityListTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : communityScenesCache.length;
+	communityListPage = Number.isFinite(Number(data.page)) ? Math.max(1, Number(data.page)) : communityListPage;
+	communityListPages = Number.isFinite(Number(data.totalPages)) ? Math.max(1, Number(data.totalPages)) : Math.max(1, Math.ceil(communityListTotal / COMMUNITY_PAGE_SIZE));
+	if (dchatCommunityList) {
+		if (!dchatCommunityList._gsStore) dchatCommunityList._gsStore = { detailId: '', chip: 'all', grid: false, page: 0 };
+		dchatCommunityList._gsStore.page = communityListPage - 1;
+	}
 	renderCommunitySceneList(communityScenesCache);
 }
 
-function refreshCommunityScenes() {
+function refreshCommunityScenes({ resetPage = false } = {}) {
 	if (!dchatCommunityList) return;
-	dchatCommunityList.innerHTML = '<div class="dchat-scene-empty">Loading...</div>';
-	// Full metadata is small. Previews load only for the 10 scenes on the current page.
-	fetch('/api/community-scenes')
+	if (resetPage) communityListPage = 1;
+	const ticket = ++communityListTicket;
+	if (!communityScenesCache.length) {
+		dchatCommunityList.innerHTML = '<div class="dchat-scene-empty">Loading...</div>';
+	}
+	fetch(`/api/community-scenes?${communityListQuery()}`)
 		.then(res => res.json().then(data => ({ ok: res.ok, data })))
 		.then(({ ok, data }) => {
+			if (ticket !== communityListTicket) return;
 			if (!ok || data.error) throw new Error(data.error || 'Failed to list community scenes');
-			applyCommunityPage(data, true);
+			applyCommunityPage(data);
 		})
 		.catch(err => {
+			if (ticket !== communityListTicket) return;
 			dchatCommunityList.innerHTML = '';
 			const empty = document.createElement('div');
 			empty.className = 'dchat-scene-empty';
 			empty.textContent = err.message;
 			dchatCommunityList.appendChild(empty);
 		});
+}
+
+function requestCommunityPage(page) {
+	communityListPage = Math.max(1, Number(page) || 1);
+	refreshCommunityScenes();
 }
 
 /** Short local datetime for Community list meta (browser locale / TZ). */
@@ -5176,6 +5204,11 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		totalCount: container && container.id === 'dchat-community-genres-list'
 			? scenes.length
 			: (communityListTotal || scenes.length),
+		serverPaged: !(container && container.id === 'dchat-community-genres-list'),
+		page: communityListPage,
+		totalPages: communityListPages,
+		onPage: (page) => requestCommunityPage(page),
+		onQuery: () => refreshCommunityScenes({ resetPage: true }),
 	});
 }
 
@@ -6003,10 +6036,10 @@ async function bootSharedScene() {
 	try {
 		await new Promise((resolve) => {
 			// Kick a refresh without blocking forever if Blob isn't configured.
-			const p = fetch('/api/community-scenes')
+			const p = fetch('/api/community-scenes?page=1&limit=10&order=newest')
 				.then(res => res.json().then(data => ({ ok: res.ok, data })))
 				.then(({ ok, data }) => {
-					if (ok && !data.error) renderCommunitySceneList(data.scenes || []);
+					if (ok && !data.error) applyCommunityPage(data);
 				})
 				.catch(() => {})
 				.finally(resolve);

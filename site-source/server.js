@@ -1766,7 +1766,7 @@ app.get('/api/community-scenes', async (req, res) => {
 				...urls(s.id)
 			};
 		});
-		res.json(pageCommunityList(scenes, req.query));
+		res.json(pageCommunityList(scenes, req.query || {}));
 	} catch (error) {
 		console.error('Community list error:', error);
 		res.status(500).json({ error: error.message });

@@ -1465,15 +1465,12 @@ async function handleApi(request, env) {
     const missing = requireStore(env);
     if (missing) return missing;
     const index = await readIndex(env, "cs-index");
-    const scenes = [];
-    for (const s of index) {
-      let identity = listIdentityFields(s);
-      if (!identity.ownerId || !(identity.ownerName || identity.authorName)) {
-        const record = await kvGetJson(env, `cs:${s.id}`);
-        if (record) identity = { ...listIdentityFields(record), ...identity, ...listIdentityFields({ ...record, ...identity }) };
-      }
+    // List rows come from the metadata index. Full scene records are not read
+    // here: those payloads include code, and older rows were fetched one by one.
+    const scenes = index.map((s) => {
+      const identity = listIdentityFields(s);
       if (!identity.authorName && identity.ownerName) identity.authorName = identity.ownerName;
-      scenes.push({
+      return {
         id: s.id,
         name: s.name,
         url: `${requestOrigin(request)}/api/community-scenes/${s.id}`,
@@ -1488,11 +1485,24 @@ async function handleApi(request, env) {
         ...listItemTimestamps(s),
         version: uploadVersionOf(s),
         ...sceneUrls(request, s.id),
-      });
-    }
+      };
+    });
     const query = {};
     url.searchParams.forEach((value, key) => { query[key] = value; });
-    return json(pageCommunityList(scenes, query));
+    const paged = pageCommunityList(scenes, query);
+    const paging = (query.limit != null && query.limit !== "") || (query.page != null && query.page !== "");
+    if (paging) {
+      paged.scenes = await Promise.all(paged.scenes.map(async (item) => {
+        const identity = listIdentityFields(item);
+        if (identity.ownerId && (identity.ownerName || identity.authorName)) return item;
+        const record = await kvGetJson(env, `cs:${item.id}`);
+        if (!record) return item;
+        const filled = { ...listIdentityFields(record), ...identity, ...listIdentityFields({ ...record, ...identity }) };
+        if (!filled.authorName && filled.ownerName) filled.authorName = filled.ownerName;
+        return { ...item, ...filled };
+      }));
+    }
+    return json(paged);
   }
 
   if (sceneIdMatch && method === "GET") {
