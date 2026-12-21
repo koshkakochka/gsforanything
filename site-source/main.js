@@ -982,8 +982,6 @@ let sceneFileExtension = 'vrscene';
 let scenePanelSubTab = 'scenes'; // 'scenes' | 'code' | 'community' - see SCENE_PANEL_SUB_TABS
 let communityScenesCache = []; // last-fetched list
 let communityListTotal = 0;
-let communityListLoading = null;
-const COMMUNITY_PAGE_SIZE = 24;
 let communityThemesCache = [];
 let communitySection = 'scenes'; // Community tab: 'scenes' | 'genres' | 'themes'
 let communityGenreFilter = { mode: 'all' };
@@ -4720,13 +4718,12 @@ function applyCommunityPage(data, replace) {
 function refreshCommunityScenes() {
 	if (!dchatCommunityList) return;
 	dchatCommunityList.innerHTML = '<div class="dchat-scene-empty">Loading...</div>';
-	communityListLoading = null;
-	fetch(`/api/community-scenes?offset=0&limit=${COMMUNITY_PAGE_SIZE}`)
+	// Full metadata is small. Previews load only for the 10 scenes on the current page.
+	fetch('/api/community-scenes')
 		.then(res => res.json().then(data => ({ ok: res.ok, data })))
 		.then(({ ok, data }) => {
 			if (!ok || data.error) throw new Error(data.error || 'Failed to list community scenes');
 			applyCommunityPage(data, true);
-			loadMoreCommunityScenes();
 		})
 		.catch(err => {
 			dchatCommunityList.innerHTML = '';
@@ -4736,30 +4733,6 @@ function refreshCommunityScenes() {
 			dchatCommunityList.appendChild(empty);
 		});
 }
-
-function loadMoreCommunityScenes() {
-	if (communityListTotal > 0 && communityScenesCache.length >= communityListTotal) return Promise.resolve(false);
-	if (communityListLoading) return communityListLoading;
-	const offset = communityScenesCache.length;
-	let job;
-	job = fetch(`/api/community-scenes?offset=${offset}&limit=${COMMUNITY_PAGE_SIZE}`)
-		.then(res => res.json().then(data => ({ ok: res.ok, data })))
-		.then(({ ok, data }) => {
-			if (!ok || data.error) return false;
-			const before = communityScenesCache.length;
-			applyCommunityPage(data, false);
-			if (communityScenesCache.length > before && communityScenesCache.length < communityListTotal) {
-				communityListLoading = null;
-				return loadMoreCommunityScenes();
-			}
-			return communityScenesCache.length > before;
-		})
-		.catch(() => false)
-		.finally(() => { if (communityListLoading === job) communityListLoading = null; });
-	communityListLoading = job;
-	return job;
-}
-
 
 /** Short local datetime for Community list meta (browser locale / TZ). */
 function formatCommunityDate(iso) {
@@ -5201,7 +5174,6 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		totalCount: container && container.id === 'dchat-community-genres-list'
 			? scenes.length
 			: (communityListTotal || scenes.length),
-		onNearEnd: () => { loadMoreCommunityScenes(); },
 	});
 }
 
