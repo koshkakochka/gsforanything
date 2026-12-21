@@ -1210,8 +1210,7 @@ refocusBtn.addEventListener('click', (e) => {
 	refocusCamera();
 });
 xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
-document.body.appendChild(refocusBtn);
-refocusBtn.classList.add('gs-refocus-float');
+if (gsDock) gsDock.insertBefore(refocusBtn, rerunBtn);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -8933,72 +8932,15 @@ function syncVisualViewportPin() {
 window.gsSyncVisualViewportPin = syncVisualViewportPin;
 
 function placeRefocusButton() {
-	const pin = syncVisualViewportPin();
+	syncVisualViewportPin();
 	touchGame.place();
 	const btn = refocusBtn;
-	if (!btn) return;
-	const chat = document.getElementById('desktop-chat');
-	const chatOpen = chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode;
 	const dock = document.getElementById('gs-dock');
-	// While the chat is open, sit in its header next to Re-run. A floating
-	// button on a phone lands on top of the messages.
-	if (chatOpen && dock) {
-		btn.classList.remove('gs-refocus-float');
-		btn.style.left = '';
-		btn.style.top = '';
-		btn.style.right = '';
-		btn.style.bottom = '';
-		btn.style.transform = '';
-		const rerun = document.getElementById('gs-rerun-btn');
-		if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
-			dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
-		}
-		return;
+	if (!btn || !dock) return;
+	const rerun = document.getElementById('gs-rerun-btn');
+	if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
+		dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
 	}
-	btn.classList.add('gs-refocus-float');
-	if (btn.parentNode !== document.body) document.body.appendChild(btn);
-	const margin = 16;
-	const vw = pin.width;
-	const vh = pin.height;
-	btn.style.right = 'auto';
-	btn.style.transform = 'none';
-	const blockers = [];
-	const add = (el) => {
-		if (!el) return;
-		const style = getComputedStyle(el);
-		if (style.display === 'none' || style.visibility === 'hidden') return;
-		const r = el.getBoundingClientRect();
-		if (r.width < 2 || r.height < 2) return;
-		blockers.push(r);
-	};
-	if (chat && !chat.classList.contains('hidden') && !chat.hidden && !displayOnlyMode) add(chat);
-	add(document.getElementById('ui-toggle'));
-	add(document.getElementById('gs-stick-left'));
-	add(document.getElementById('gs-stick-right'));
-	add(document.getElementById('gs-touch-stick'));
-	add(document.getElementById('gs-touch-dpad'));
-	add(document.getElementById('gs-touch-actions'));
-	add(document.getElementById('mobile-xr-walk'));
-	add(document.getElementById('mobile-xr-exit'));
-	const bw = btn.offsetWidth || 96;
-	const bh = btn.offsetHeight || 44;
-	const hits = (x, y) => blockers.some((r) => x < r.right && x + bw > r.left && y < r.bottom && y + bh > r.top);
-	const spots = [
-		[(vw - bw) / 2, vh - bh - margin],
-		[(vw - bw) / 2, vh - bh - margin - 120],
-		[vw - bw - margin, (vh - bh) / 2],
-		[margin, vh - bh - margin],
-		[vw - bw - margin, margin],
-	];
-	let spot = spots[0];
-	for (const candidate of spots) {
-		const x = Math.max(margin, Math.min(vw - bw - margin, candidate[0]));
-		const y = Math.max(margin, Math.min(vh - bh - margin, candidate[1]));
-		if (!hits(x, y)) { spot = [x, y]; break; }
-	}
-	btn.style.left = `${Math.round(pin.left + spot[0])}px`;
-	btn.style.top = `${Math.round(pin.top + spot[1])}px`;
-	btn.style.bottom = 'auto';
 }
 window.addEventListener('resize', () => placeRefocusButton());
 placeRefocusButton();
