@@ -237,15 +237,18 @@ export function installAccountUi() {
 		#gs-account-btn, #gs-account-vr { border: 0; border-radius: 8px; padding: 6px 8px; background: rgba(255,255,255,0.1); color: #fff; cursor: pointer; font: inherit; white-space: nowrap; flex: 0 0 auto; }
 		#desktop-chat-header-buttons #gs-account-btn { width: auto; max-width: 88px; height: 24px; padding: 0 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 		html.gs-phone #desktop-chat-header-buttons #gs-account-btn { width: auto; max-width: 120px; height: 44px; padding: 0 12px; font-size: 14px; }
-		#gs-menu-nav:has(+ #gs-dock) { max-width: calc(100% - 168px); }
-		/* Default 380px header cannot fit Sign in beside Re-run and VR. Keep
-		   the window buttons on the first row and drop the dock underneath. */
-		@container gs-chat-header (max-width: 430px) {
+		#desktop-chat-header:has(#gs-account-btn) #gs-menu-nav { max-width: calc(100% - 168px); }
+		/* Query the chat window, not the header: a container cannot restyle
+		   itself. Default 380px cannot fit Sign in beside Re-run and VR, so
+		   the dock drops to its own row and Sign in stays with the window buttons. */
+		@container desktop-chat (max-width: 460px) {
 			#desktop-chat-header:has(#gs-account-btn) { flex-wrap: wrap; }
+			#desktop-chat-header:has(#gs-account-btn) #gs-menu-nav { margin-right: 0; }
+			#desktop-chat-header:has(#gs-account-btn) #desktop-chat-header-buttons { margin-left: auto; }
 			#desktop-chat-header:has(#gs-account-btn) #gs-dock {
 				order: 3;
 				flex: 1 0 100%;
-				margin: 0 !important;
+				margin: 4px 0 0 !important;
 				justify-content: flex-start;
 				flex-wrap: wrap;
 			}

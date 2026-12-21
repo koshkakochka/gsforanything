@@ -144,7 +144,7 @@ check("worker owner check accepts the signed-in owner", workerSource.includes("s
 
 const uiSource = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../../site-source/userAccountUi.js", import.meta.url), "utf8"));
 check("header Sign in button is not forced to the 24px icon width", uiSource.includes("#desktop-chat-header-buttons #gs-account-btn { width: auto;"));
-check("narrow headers wrap the dock so Sign in stays visible", uiSource.includes("#desktop-chat-header:has(#gs-account-btn) { flex-wrap: wrap; }"));
+check("narrow headers wrap the dock so Sign in stays visible", uiSource.includes("@container desktop-chat (max-width: 460px)") && uiSource.includes("#desktop-chat-header:has(#gs-account-btn) { flex-wrap: wrap; }"));
 
 if (failures.length) {
 	console.error(failures.join("\n"));
