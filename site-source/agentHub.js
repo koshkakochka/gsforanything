@@ -271,6 +271,7 @@ export function createAgentHub(options = {}) {
 				scene: s.scene,
 				clientIds: s.clientIds,
 				chatWebhook: s.chatWebhook || null,
+				chatbotOnly: !!s.chatbotOnly,
 			})),
 		};
 	}
@@ -302,6 +303,7 @@ export function createAgentHub(options = {}) {
 				scene: row.scene || null,
 				clientIds: Array.isArray(row.clientIds) ? row.clientIds : [],
 				chatWebhook: typeof row.chatWebhook === "string" ? row.chatWebhook : null,
+				chatbotOnly: row.chatbotOnly === true,
 			};
 			sessions.set(session.id, session);
 			if (session.pairingCode && session.pairingExpiresAt > now()) indexCode(session);
@@ -449,6 +451,7 @@ export function createAgentHub(options = {}) {
 			expiresAt: new Date(session.hardExpiresAt).toISOString(),
 			cursor: session.cursor,
 			chatWebhook: session.chatWebhook || "",
+			chatbotOnly: !!session.chatbotOnly,
 			messageCount: session.events.filter((ev) => ev.type === "message").length,
 			scene: publicSceneStub(session.scene),
 			store: storeLabel,
@@ -490,7 +493,7 @@ export function createAgentHub(options = {}) {
 		});
 	}
 
-	function createSession(ip) {
+	function createSession(ip, opts = {}) {
 		prune();
 		const key = ip || "unknown";
 		if (hitLimit(createHits, key, limits.createPerIp, limits.createWindowMs, now())) {
@@ -515,6 +518,7 @@ export function createAgentHub(options = {}) {
 			scene: null,
 			clientIds: [],
 			chatWebhook: null,
+			chatbotOnly: opts?.chatbotOnly === true,
 		};
 		sessions.set(session.id, session);
 		indexCode(session);
@@ -656,8 +660,15 @@ export function createAgentHub(options = {}) {
 		return { url: url.toString() };
 	}
 
+	function channelMatches(session, channel, message) {
+		if (!channel) return true;
+		const actual = messageChannel(message);
+		if (session?.chatbotOnly && channel === "scene" && actual === "chatbot") return true;
+		return actual === channel;
+	}
+
 	function pendingChatMessages(session, channel, after) {
-		if (channel === "chatbot") return pendingChatbotMessages(session, after);
+		if (channel === "chatbot" || (channel === "scene" && session?.chatbotOnly)) return pendingChatbotMessages(session, after);
 		let lastAssistant = 0;
 		const rows = [];
 		for (const ev of session.events) {
@@ -789,7 +800,8 @@ export function createAgentHub(options = {}) {
 		}
 		const channel = normalizeChannel(input?.channel);
 		if (channel === null) return fail(400, "channel must be scene, theme, or chatbot");
-		const messageChannelName = channel || "scene";
+		let messageChannelName = channel || "scene";
+		if (session.chatbotOnly && messageChannelName === "scene") messageChannelName = "chatbot";
 		const botId = sanitizeBotId(input?.botId);
 		if (botId === null) return fail(400, "botId must be 1-80 characters (letters, numbers, . _ : -)");
 		const botName = sanitizeBotName(input?.botName);
@@ -862,13 +874,18 @@ export function createAgentHub(options = {}) {
 		const session = found.session;
 		const cursor = clampInt(after, 0, 1_000_000_000, 0);
 		if (slideActivity(session, false)) mutate();
-		const pred = waitPredicate(waitFor, channel);
+		const pred = waitFor || channel ? (ev) => {
+			if (ev.type !== "message") return false;
+			if (!channelMatches(session, channel, ev.message)) return false;
+			if (!waitFor || waitFor === "any") return true;
+			return ev.message?.role === waitFor;
+		} : null;
 		const waited = await wait(session, cursor, waitMs, pred, signal);
 		if (waited === null) return fail(429, "Too many listeners on this session.");
 		const live = sessions.get(session.id);
 		if (!live) return fail(404, "Session not found");
 		const all = collect(live, cursor);
-		const events = channel ? all.filter((ev) => ev.type === "message" && messageChannel(ev.message) === channel) : all;
+		const events = channel ? all.filter((ev) => ev.type === "message" && channelMatches(live, channel, ev.message)) : all;
 		const matched = !pred || all.some(pred);
 		const askedToWait = Number(waitMs) > 0;
 		return {
@@ -947,6 +964,15 @@ export function createAgentHub(options = {}) {
 		deleteSession,
 		postMessage,
 		setChatWebhook,
+		markChatbotOnly(sessionId, token) {
+			const found = requireSession(sessionId, token);
+			if (!found.ok) return found;
+			if (found.kind !== "browser") return fail(403, "Only the GS window can mark a chatbot session.");
+			found.session.chatbotOnly = true;
+			found.session.lastActivity = now();
+			mutate();
+			return { ok: true, sessionId: found.session.id, chatbotOnly: true };
+		},
 		getChatPending,
 		getEvents,
 		subscribe,

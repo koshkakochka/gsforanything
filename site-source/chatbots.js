@@ -296,6 +296,35 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 		return { text: reply, toolCalls };
 	}
 
+	function botsForAgent(agentId) {
+		return ordered().filter((bot) => (roster()?.assignmentFor?.(bot) || "main") === agentId);
+	}
+
+	function ingestAgentChat(agentId, message) {
+		if (!message || (message.role !== "user" && message.role !== "assistant")) return;
+		const id = message.id || "";
+		if (id && botsForAgent(agentId).some((bot) => bot.messages.some((row) => row.agentMessageId === id))) return;
+		const assigned = botsForAgent(agentId);
+		let bot = message.botId ? assigned.find((row) => row.id === message.botId) : null;
+		if (!bot && message.botName) bot = assigned.find((row) => row.name.toLowerCase() === String(message.botName).toLowerCase()) || null;
+		if (!bot && assigned.length === 1) bot = assigned[0];
+		if (!bot) bot = assigned.find((row) => row.awaitingAgent) || null;
+		if (!bot) return;
+		if (message.role === "assistant" && bot.awaitingAgent) return;
+		const text = String(message.text || "").trim();
+		if (!text) return;
+		if (message.role === "user") {
+			pushBotMessage(bot, { role: "user", text, ts: Date.now(), agentMessageId: id });
+			render();
+			return;
+		}
+		const parsed = splitEmotion(chatbotReplyText(text));
+		pushBotMessage(bot, { role: "assistant", text: parsed.text || text, ts: Date.now(), emotion: parsed.emotion, agentMessageId: id });
+		emit(bot, "reply", { text: parsed.text || text, emotion: parsed.emotion, raw: text });
+		if (bot.speak) speakAloud(parsed.text || text, bot);
+		render();
+	}
+
 	function agentLinkFor(bot) {
 		const book = roster();
 		if (book?.linkForBot) return book.linkForBot(bot);
@@ -314,8 +343,14 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 			systemPrompt: bot.systemPrompt,
 			messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 		};
-		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Pass botId ${bot.id}. Do not include vr-exec.`;
-		const raw = await link.waitForAssistant("user", text, 90000, { channel: "chatbot", botId: bot.id, botName: bot.name });
+		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply or gs_reply. text is this bot's next line only. Pass botId ${bot.id}. Do not include vr-exec.`;
+		bot.awaitingAgent = true;
+		let raw = "";
+		try {
+			raw = await link.waitForAssistant("user", text, 90000, { channel: "chatbot", botId: bot.id, botName: bot.name });
+		} finally {
+			bot.awaitingAgent = false;
+		}
 		const reply = chatbotReplyText(raw);
 		if (!reply) throw new Error("The external agent returned nothing.");
 		bot.model = "agent";
@@ -710,6 +745,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 
 	window.GS = window.GS || {};
 	window.GS.chatbots = api;
+	window.gsIngestChatbotAgentMessage = (agentId, message) => ingestAgentChat(agentId || "main", message);
 	window.addEventListener("gs-chatbot-agents", () => render());
 	render();
 	return api;

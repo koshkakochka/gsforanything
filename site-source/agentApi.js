@@ -6,7 +6,7 @@
 import { builtinProviders } from "../worker/modelGenerators/providers.js";
 import { createModelGen } from "../worker/modelGenerators/registry.js";
 
-const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect|mcp|chat-webhook|chat-pending))?$/;
+const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect|mcp|chat-webhook|chat-pending|chatbot))?$/;
 const MODEL_GEN_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})\/model-gen(?:\/([A-Za-z0-9_-]+))?$/;
 
 const CORS = {
@@ -216,7 +216,7 @@ export async function handleAgentHttp(hub, req) {
 		return jsonResult(discovery(origin, hub, !!(req.ephemeral || req.ephemeralMessage), req.ephemeralMessage));
 	}
 	if (method === "POST" && path === "/api/agent/sessions") {
-		return present(hub.createSession(ip), extra);
+		return present(hub.createSession(ip, { chatbotOnly: req.body?.chatbotOnly === true }), extra);
 	}
 	if (method === "POST" && path === "/api/agent/pair") {
 		const code = req.body?.pairingCode ?? req.body?.code;
@@ -240,6 +240,7 @@ export async function handleAgentHttp(hub, req) {
 	if (action === "mcp" && method === "POST") return present(hub.issueMcpAccess(sessionId, token), extra);
 	if (action === "disconnect" && method === "POST") return present(hub.disconnect(sessionId, token));
 	if (action === "chat-webhook" && method === "POST") return present(hub.setChatWebhook(sessionId, token, req.body?.url));
+	if (action === "chatbot" && method === "POST") return present(hub.markChatbotOnly(sessionId, token));
 	if (action === "chat-pending" && method === "GET") {
 		const channel = req.searchParams?.get("channel") || "scene";
 		const after = req.searchParams?.get("after") || "0";

@@ -100,7 +100,7 @@ function saveJson(store, key, value) {
 	try { store.setItem(key, JSON.stringify(value)); } catch { /* storage blocked */ }
 }
 
-export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {}) {
+export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgentChat } = {}) {
 	let extras = [];
 	let assignments = readAssignments(null);
 	let pairingTarget = "";
@@ -231,7 +231,12 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {})
 				row.seen.add(message.id);
 			}
 			if (message.source === "browser") continue;
-			if (message.channel === "chatbot" && message.role === "assistant") deliver(row, message);
+			const channel = message.channel === "theme" ? "theme" : message.channel === "chatbot" ? "chatbot" : "scene";
+			if (channel === "theme") continue;
+			if (message.role === "assistant" && deliver(row, message)) continue;
+			if (message.role === "user" || message.role === "assistant") {
+				onAgentChat?.({ agentId: row.id, message });
+			}
 		}
 		persistRoster();
 		notify();
@@ -240,10 +245,16 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {})
 	function deliver(row, message) {
 		const pending = [...row.chatbotCaptures.keys()];
 		const botId = matchChatbotReply(pending, message);
-		if (!botId || !row.chatbotCaptures.has(botId)) return;
+		if (!botId || !row.chatbotCaptures.has(botId)) return false;
 		const slot = row.chatbotCaptures.get(botId);
 		row.chatbotCaptures.delete(botId);
 		slot(message.text || "");
+		return true;
+	}
+
+	async function markChatbotSession(row) {
+		if (!row?.session) return;
+		await request(row, "POST", "/chatbot", {});
 	}
 
 	async function pollLoop(row, generation) {
@@ -302,7 +313,7 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {})
 		const res = await fetch("/api/agent/sessions", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: "{}",
+			body: JSON.stringify({ chatbotOnly: true }),
 		});
 		const data = await res.json();
 		if (!res.ok) throw new Error(data.error || `Could not start an agent session (${res.status})`);
@@ -317,6 +328,7 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {})
 		extras.push(row);
 		pairingTarget = row.id;
 		persistRoster();
+		markChatbotSession(row).catch(() => {});
 		startPoll(row);
 		publishScene(row);
 		notify();
@@ -357,6 +369,7 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {})
 			}
 			if (typeof data.cursor === "number") row.cursor = data.cursor;
 			persistRoster();
+			markChatbotSession(row).catch(() => {});
 			startPoll(row);
 		} catch {
 			/* forget() already recorded the error */
@@ -617,6 +630,25 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus } = {})
 			}
 			item.appendChild(actions);
 			if (info.id !== MAIN_AGENT_ID && extraById(info.id)?.session) {
+				const row = extraById(info.id);
+				const hook = document.createElement("div");
+				hook.className = "gs-chatbots-agent-webhook";
+				const input = document.createElement("input");
+				input.type = "url";
+				input.placeholder = "https://example.com/gs-chat";
+				input.setAttribute("aria-label", "Chat webhook for this chatbot agent");
+				input.value = row.chatWebhook || "";
+				const save = document.createElement("button");
+				save.type = "button";
+				save.textContent = "Save webhook";
+				save.addEventListener("click", () => {
+					request(row, "POST", "/chat-webhook", { url: input.value.trim() }).then((data) => {
+						row.chatWebhook = data.url || "";
+						onStatus?.(row.chatWebhook ? "Chat webhook saved" : "Chat webhook cleared");
+					}).catch((err) => onStatus?.(err.message));
+				});
+				hook.append(input, save);
+				item.appendChild(hook);
 				const mcp = document.createElement("div");
 				mcp.className = "gs-agent-mcp";
 				mcp.innerHTML = `<div class="gs-agent-mcp-actions">
