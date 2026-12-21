@@ -31,7 +31,12 @@ async function publicInbox() {
 			async texts() { return []; },
 		};
 	}
-	const created = await fetch('https://webhook.site/token', { method: 'POST' }).then((res) => res.json());
+	let created = null;
+	for (let attempt = 0; attempt < 3 && !created?.uuid; attempt++) {
+		const res = await fetch('https://webhook.site/token', { method: 'POST', headers: { accept: 'application/json' } });
+		created = await res.json().catch(() => null);
+		if (!created?.uuid) await sleep(1000);
+	}
 	if (!created?.uuid) throw new Error('Could not create a public webhook inbox');
 	return {
 		url: `https://webhook.site/${created.uuid}`,
