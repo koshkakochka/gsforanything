@@ -70,7 +70,10 @@ export function prepareChatbotTurn(env, body, ip) {
 	}
 	const requested = clip(body?.model, 80);
 	let backend = (requested || FALLBACK_BACKEND).toLowerCase();
-	if (backend === "agent" || backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
+	if (backend === "agent") {
+		return { error: { status: 400, body: { error: "External agent mode does not call a cloud model. Pair an external agent on the Chatbots tab." } } };
+	}
+	if (backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
 	if (backend === "agent" || backend === "ollama") backend = FALLBACK_BACKEND;
 	return {
 		systemPrompt,

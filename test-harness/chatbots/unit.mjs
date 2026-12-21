@@ -45,7 +45,7 @@ test('a chatbot turn uses the server model and not a secret', async () => {
 	let seen = null;
 	const result = await handleChatbotTurn({ LLM_BACKEND: 'openai-sol' }, {
 		systemPrompt: 'Be brief.',
-		model: 'agent',
+		model: 'openai-sol',
 		messages: [{ role: 'user', content: 'Say pear.' }],
 	}, '1.2.3.4', async (_env, system, messages, _max, backend) => {
 		seen = { system, messages, backend };
@@ -57,6 +57,21 @@ test('a chatbot turn uses the server model and not a secret', async () => {
 	assert.equal(seen.backend, 'openai-sol');
 	assert.equal(seen.system, 'Be brief.');
 	assert.equal(JSON.stringify(result).includes('sk-'), false);
+});
+
+test('external agent mode does not call a cloud chatbot model', async () => {
+	let called = false;
+	const result = await handleChatbotTurn({ LLM_BACKEND: 'openai-sol' }, {
+		systemPrompt: 'Be brief.',
+		model: 'agent',
+		messages: [{ role: 'user', content: 'Say pear.' }],
+	}, '1.2.3.4', async () => {
+		called = true;
+		return { data: { content: [{ text: 'Pear.' }] } };
+	});
+	assert.equal(called, false);
+	assert.equal(result.status, 400);
+	assert.match(result.body.error, /external agent/i);
 });
 
 test('chatbot assignment helpers keep a shared default and a per-bot override', () => {
