@@ -939,11 +939,55 @@ export function installGsSettings() {
 	});
 
 	registerSetting({
+		id: 'chat.mainAgent',
+		group: 'Chat',
+		label: 'Main chat agent',
+		type: 'enum',
+		aliases: ['main chat agent', 'scene agent', 'main agent'],
+		options: () => [...(el('desktop-main-chat-agent')?.options || el('gs-chatbots-main-agent')?.options || [])].map((opt) => ({
+			id: opt.value,
+			label: opt.textContent,
+		})),
+		get: () => el('desktop-main-chat-agent')?.value || el('gs-chatbots-main-agent')?.value || 'main',
+		set: (id) => {
+			const select = el('desktop-main-chat-agent') || el('gs-chatbots-main-agent');
+			if (!select) return missing('Main chat agent');
+			const opt = [...select.options].find((option) => option.value === id);
+			if (!opt) return { ok: false, error: 'That agent is not paired.' };
+			select.value = id;
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			return id;
+		},
+	});
+
+	registerSetting({
+		id: 'chatbots.mainAgent',
+		group: 'Chatbots',
+		label: 'Main chat agent',
+		type: 'enum',
+		aliases: ['chatbots main chat agent'],
+		options: () => [...(el('gs-chatbots-main-agent')?.options || [])].map((opt) => ({
+			id: opt.value,
+			label: opt.textContent,
+		})),
+		get: () => el('gs-chatbots-main-agent')?.value || 'main',
+		set: (id) => {
+			const select = el('gs-chatbots-main-agent');
+			if (!select) return missing('Main chat agent');
+			const opt = [...select.options].find((option) => option.value === id);
+			if (!opt) return { ok: false, error: 'That agent is not paired.' };
+			select.value = id;
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			return id;
+		},
+	});
+
+	registerSetting({
 		id: 'chatbots.defaultAgent',
 		group: 'Chatbots',
-		label: 'Default chatbot agent',
+		label: 'Default agent for chatbots',
 		type: 'enum',
-		aliases: ['default chatbot agent', 'chatbot agent', 'bots agent'],
+		aliases: ['default chatbot agent', 'chatbot agent', 'bots agent', 'default agent for chatbots'],
 		options: () => [...(el('gs-chatbots-default-agent')?.options || [])].map((opt) => ({
 			id: opt.value,
 			label: opt.textContent,
@@ -951,9 +995,9 @@ export function installGsSettings() {
 		get: () => el('gs-chatbots-default-agent')?.value || 'main',
 		set: (id) => {
 			const select = el('gs-chatbots-default-agent');
-			if (!select) return missing('Default chatbot agent');
+			if (!select) return missing('Default agent for chatbots');
 			const opt = [...select.options].find((option) => option.value === id);
-			if (!opt) return { ok: false, error: 'That chatbot agent is not paired.' };
+			if (!opt) return { ok: false, error: 'That agent is not paired.' };
 			select.value = id;
 			select.dispatchEvent(new Event('change', { bubbles: true }));
 			return id;
@@ -963,11 +1007,11 @@ export function installGsSettings() {
 	registerAction({
 		id: 'chatbots.pairAgent',
 		group: 'Chatbots',
-		label: 'Pair chatbot agent',
-		aliases: ['pair chatbot agent', 'pair a chatbot agent', 'new chatbot agent'],
+		label: 'Pair another agent',
+		aliases: ['pair chatbot agent', 'pair a chatbot agent', 'new chatbot agent', 'pair another agent'],
 		run: () => {
-			if (!click('#gs-chatbots-pair')) return { ok: false, error: 'Pair chatbot agent is not on the page.' };
-			return 'Started a new chatbot agent pairing. Enter the code in the agent tool.';
+			if (!click('#gs-chatbots-pair')) return { ok: false, error: 'Pair another agent is not on the page.' };
+			return 'Started a new agent pairing. Enter the code in the agent tool.';
 		},
 	});
 

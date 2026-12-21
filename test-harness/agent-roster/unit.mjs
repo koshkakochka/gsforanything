@@ -14,6 +14,7 @@ import { describeAgentRow } from '../../site-source/agentLink.js';
 test('legacy pairing stays on the main chat agent', () => {
 	const assignments = readAssignments(null);
 	assert.equal(assignments.chatbotDefault, MAIN_AGENT_ID);
+	assert.equal(assignments.mainChatAgent, MAIN_AGENT_ID);
 	assert.equal(resolveAssignedAgentId({ id: 'bot_1', name: 'Pete' }, assignments, []), MAIN_AGENT_ID);
 	const migrated = migrateRosterState(null, { sessionId: 's_abc', browserToken: 'tok' });
 	assert.equal(migrated.extras.length, 0);
@@ -50,6 +51,13 @@ test('shared-agent replies route by botId, or to the only waiting bot', () => {
 	assert.equal(matchChatbotReply(['bot_1'], { text: 'legacy reply' }), 'bot_1');
 	assert.equal(matchChatbotReply(['bot_1', 'bot_2'], { text: 'ambiguous' }), '');
 	assert.equal(matchChatbotReply([], { botId: 'bot_1' }), '');
+});
+
+test('main chat agent assignment is stored with chatbot assignment', () => {
+	const extras = [{ id: 'a_shared', agentName: 'Shared' }];
+	const assignments = readAssignments({ mainChatAgent: 'a_shared', chatbotDefault: 'a_shared' });
+	assert.equal(assignments.mainChatAgent, 'a_shared');
+	assert.equal(resolveAssignedAgentId({ name: 'Pete' }, assignments, extras), 'a_shared');
 });
 
 test('pairing row copy still describes a disconnected or waiting agent', () => {

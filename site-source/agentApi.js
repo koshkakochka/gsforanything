@@ -6,7 +6,7 @@
 import { builtinProviders } from "../worker/modelGenerators/providers.js";
 import { createModelGen } from "../worker/modelGenerators/registry.js";
 
-const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect|mcp|chat-webhook|chat-pending|chatbot))?$/;
+const SESSION_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})(?:\/(messages|events|stream|scene|pairing|disconnect|mcp|chat-webhook|chat-pending))?$/;
 const MODEL_GEN_RE = /^\/api\/agent\/sessions\/(s_[0-9a-f]{16})\/model-gen(?:\/([A-Za-z0-9_-]+))?$/;
 
 const CORS = {
@@ -51,7 +51,7 @@ function clientIp(headers, explicit) {
 function discovery(origin, hub, ephemeral, warningText) {
 	return {
 		name: "gsforanything agent session",
-		summary: "Pair an external agent with a live GS chat. Scene chat is the default channel. Theme chat (the Theme tab) uses channel \"theme\": those assistant replies are applied as themes, not as vr-exec scene code. In-scene chatbots use channel \"chatbot\". The GS window can hold several sessions at once: one for the main chat, and others assigned to chatbots.",
+		summary: "Pair an external agent with a live GS chat. Every session is a full session: scene chat is the default channel, Theme chat uses channel \"theme\", and in-scene chatbots use channel \"chatbot\". The same paired agent can handle main chat and chatbot chat in parallel. The GS window can hold several sessions at once and assign any of them to main chat, chatbots, or both.",
 		store: hub.storeLabel,
 		...(ephemeral ? { warning: warningText || ephemeralWarning() } : {}),
 		promptsUrl: `${origin}/api/prompts`,
@@ -216,7 +216,7 @@ export async function handleAgentHttp(hub, req) {
 		return jsonResult(discovery(origin, hub, !!(req.ephemeral || req.ephemeralMessage), req.ephemeralMessage));
 	}
 	if (method === "POST" && path === "/api/agent/sessions") {
-		return present(hub.createSession(ip, { chatbotOnly: req.body?.chatbotOnly === true }), extra);
+		return present(hub.createSession(ip), extra);
 	}
 	if (method === "POST" && path === "/api/agent/pair") {
 		const code = req.body?.pairingCode ?? req.body?.code;
@@ -240,7 +240,6 @@ export async function handleAgentHttp(hub, req) {
 	if (action === "mcp" && method === "POST") return present(hub.issueMcpAccess(sessionId, token), extra);
 	if (action === "disconnect" && method === "POST") return present(hub.disconnect(sessionId, token));
 	if (action === "chat-webhook" && method === "POST") return present(hub.setChatWebhook(sessionId, token, req.body?.url));
-	if (action === "chatbot" && method === "POST") return present(hub.markChatbotOnly(sessionId, token));
 	if (action === "chat-pending" && method === "GET") {
 		const channel = req.searchParams?.get("channel") || "scene";
 		const after = req.searchParams?.get("after") || "0";

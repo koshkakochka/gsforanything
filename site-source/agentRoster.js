@@ -1,7 +1,9 @@
-// Extra external-agent sessions for in-scene chatbots. The main chat keeps
-// its own pairing in agentLink.js. This roster can pair more agents, assign
-// one shared agent to several bots, or give each bot its own agent. The
-// default assignment is the main chat agent, so a single pairing still works.
+// Extra external-agent sessions. Every pairing is a full session: the same
+// agent can answer main chat (scene/theme) and chatbot chat in parallel.
+// The Chat tab pairing stays in agentLink.js. This roster can pair more
+// agents and assign any of them to main chat, chatbots, or both. The
+// default chatbot assignment is the main chat agent, so a single pairing
+// still works.
 
 import { localMcpConfig, mcpbZip, personalizeMcpServer } from "./mcpBundle.js";
 import { describeAgentRow } from "./agentLink.js";
@@ -84,10 +86,12 @@ export function readAssignments(raw) {
 			bots[name] = normalizeAgentChoice(value);
 		}
 	}
+	const mainChat = normalizeAgentChoice(raw?.mainChatAgent || MAIN_AGENT_ID);
 	return {
 		chatbotDefault: normalizeAgentChoice(raw?.chatbotDefault || MAIN_AGENT_ID) === "default"
 			? MAIN_AGENT_ID
 			: normalizeAgentChoice(raw?.chatbotDefault || MAIN_AGENT_ID),
+		mainChatAgent: mainChat === "default" ? MAIN_AGENT_ID : mainChat,
 		bots,
 	};
 }
@@ -100,7 +104,19 @@ function saveJson(store, key, value) {
 	try { store.setItem(key, JSON.stringify(value)); } catch { /* storage blocked */ }
 }
 
-export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgentChat } = {}) {
+export function createAgentRoster({
+	getMainLink,
+	getSceneState,
+	onStatus,
+	onAgentChat,
+	onAssistantMessage,
+	onParticipantMessage,
+	onSystemMessage,
+	onTimeout,
+	onThemeAssistant,
+	onThemeUser,
+	onThemeSystem,
+} = {}) {
 	let extras = [];
 	let assignments = readAssignments(null);
 	let pairingTarget = "";
@@ -207,6 +223,10 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		row.pollGeneration += 1;
 		row.error = error || "";
 		row.chatbotCaptures.clear();
+		row.sceneCapture = null;
+		row.themeCapture = null;
+		row.pendingTurn = null;
+		clearTimeout(row.replyTimer);
 		persistRoster();
 		notify();
 	}
@@ -232,17 +252,48 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			}
 			if (message.source === "browser") continue;
 			const channel = message.channel === "theme" ? "theme" : message.channel === "chatbot" ? "chatbot" : "scene";
-			if (channel === "theme") continue;
-			if (message.role === "assistant" && deliver(row, message)) continue;
-			if (message.role === "user" || message.role === "assistant") {
-				onAgentChat?.({ agentId: row.id, message });
+			if (channel === "chatbot") {
+				if (message.role === "assistant" && deliver(row, message)) continue;
+				if (message.role === "user" || message.role === "assistant") {
+					onAgentChat?.({ agentId: row.id, message });
+				}
+				continue;
 			}
+			if (!isMainChatAgent(row.id)) continue;
+			if (channel === "theme") {
+				if (message.role === "assistant" && row.themeCapture) {
+					const deliverTheme = row.themeCapture;
+					row.themeCapture = null;
+					deliverTheme(message.text || "");
+					continue;
+				}
+				if (message.role === "assistant") onThemeAssistant?.(message.text || "");
+				else if (message.role === "user") onThemeUser?.(message.text || "");
+				else if (message.role === "system") onThemeSystem?.(message.text || "");
+				continue;
+			}
+			if (message.role === "assistant" && row.sceneCapture) {
+				const deliverScene = row.sceneCapture;
+				row.sceneCapture = null;
+				deliverScene(message.text || "");
+				continue;
+			}
+			if (message.role === "assistant") {
+				const turn = row.pendingTurn;
+				row.pendingTurn = null;
+				clearTimeout(row.replyTimer);
+				void onAssistantMessage?.(message.text || "", turn);
+				continue;
+			}
+			if (message.role === "user") onParticipantMessage?.(message.text || "", row.agentName);
+			else if (message.role === "system") onSystemMessage?.(message.text || "");
 		}
 		persistRoster();
 		notify();
 	}
 
 	function deliver(row, message) {
+		if (message.channel && message.channel !== "chatbot") return false;
 		const pending = [...row.chatbotCaptures.keys()];
 		const botId = matchChatbotReply(pending, message);
 		if (!botId || !row.chatbotCaptures.has(botId)) return false;
@@ -252,9 +303,15 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		return true;
 	}
 
-	async function markChatbotSession(row) {
-		if (!row?.session) return;
-		await request(row, "POST", "/chatbot", {});
+	function isMainChatAgent(agentId) {
+		return resolvedMainChatAgent() === agentId;
+	}
+
+	function resolvedMainChatAgent() {
+		const id = assignments.mainChatAgent || MAIN_AGENT_ID;
+		if (id === MAIN_AGENT_ID) return MAIN_AGENT_ID;
+		if (extraById(id)) return id;
+		return MAIN_AGENT_ID;
 	}
 
 	async function pollLoop(row, generation) {
@@ -304,16 +361,20 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			pollGeneration: 0,
 			seen: new Set(),
 			chatbotCaptures: new Map(),
+			sceneCapture: null,
+			themeCapture: null,
+			pendingTurn: null,
+			replyTimer: 0,
 			error: "",
 		};
 	}
 
 	async function createExtra() {
-		if (extras.length >= MAX_EXTRA) throw new Error(`You can pair at most ${MAX_EXTRA} chatbot agents.`);
+		if (extras.length >= MAX_EXTRA) throw new Error(`You can pair at most ${MAX_EXTRA} extra agents.`);
 		const res = await fetch("/api/agent/sessions", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ chatbotOnly: true }),
+			body: "{}",
 		});
 		const data = await res.json();
 		if (!res.ok) throw new Error(data.error || `Could not start an agent session (${res.status})`);
@@ -328,7 +389,6 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		extras.push(row);
 		pairingTarget = row.id;
 		persistRoster();
-		markChatbotSession(row).catch(() => {});
 		startPoll(row);
 		publishScene(row);
 		notify();
@@ -369,7 +429,6 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			}
 			if (typeof data.cursor === "number") row.cursor = data.cursor;
 			persistRoster();
-			markChatbotSession(row).catch(() => {});
 			startPoll(row);
 		} catch {
 			/* forget() already recorded the error */
@@ -398,35 +457,80 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			id: agentId,
 			isPaired: () => !!(row?.session && row.paired),
 			connectedName: () => (row?.paired ? (row.agentName || "External agent") : ""),
+			async postUser(text, turn) {
+				if (!row?.session || !row.paired) throw new Error("No external agent is connected. Pair one, then send again.");
+				row.pendingTurn = turn || null;
+				clearTimeout(row.replyTimer);
+				row.replyTimer = setTimeout(() => {
+					if (!row.pendingTurn) return;
+					row.pendingTurn = null;
+					onTimeout?.();
+				}, 120000);
+				try {
+					const data = await request(row, "POST", "/messages", {
+						role: "user",
+						text,
+						clientId: `b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+					});
+					if (data.message?.id) row.seen.add(data.message.id);
+					ingest(row, data.events);
+				} catch (err) {
+					row.pendingTurn = null;
+					clearTimeout(row.replyTimer);
+					throw err;
+				}
+			},
+			cancelPending() {
+				if (!row) return;
+				row.pendingTurn = null;
+				clearTimeout(row.replyTimer);
+			},
+			mirror(role, text, opts = {}) {
+				if (!row?.session || !text) return;
+				const body = { role, text };
+				if (opts.channel === "theme") body.channel = "theme";
+				request(row, "POST", "/messages", body).catch(() => {});
+			},
 			async waitForAssistant(role, text, timeoutMs = 20000, opts = {}) {
-				if (!row?.session || !row.paired) throw new Error("No external agent is connected for this chatbot. Pair one on the Chatbots tab.");
-				const botId = String(opts.botId || "_");
+				if (!row?.session || !row.paired) throw new Error("No external agent is connected. Pair one, then send again.");
+				const channel = opts.channel === "theme" ? "theme" : opts.channel === "chatbot" ? "chatbot" : "";
+				const botId = channel === "chatbot" ? String(opts.botId || "") : "";
+				const slotKey = botId || "_";
+				const slot = () => channel === "theme" ? row.themeCapture : channel === "chatbot" ? row.chatbotCaptures.get(slotKey) : row.sceneCapture;
+				const clearSlot = () => {
+					if (channel === "theme") row.themeCapture = null;
+					else if (channel === "chatbot") row.chatbotCaptures.delete(slotKey);
+					else row.sceneCapture = null;
+				};
 				let rejectCapture = null;
 				const result = new Promise((resolve, reject) => {
 					const timer = setTimeout(() => {
-						if (row.chatbotCaptures.has(botId)) {
-							row.chatbotCaptures.delete(botId);
+						if (slot()) {
+							clearSlot();
 							reject(new Error("External agent did not reply in time. The agent is not listening. Set a chat webhook so GS can wake it."));
 						}
 					}, timeoutMs);
 					rejectCapture = (err) => {
 						clearTimeout(timer);
-						row.chatbotCaptures.delete(botId);
+						clearSlot();
 						reject(err);
 					};
-					row.chatbotCaptures.set(botId, (reply) => {
+					const deliverReply = (reply) => {
 						clearTimeout(timer);
-						row.chatbotCaptures.delete(botId);
+						clearSlot();
 						resolve(reply);
-					});
+					};
+					if (channel === "theme") row.themeCapture = deliverReply;
+					else if (channel === "chatbot") row.chatbotCaptures.set(slotKey, deliverReply);
+					else row.sceneCapture = deliverReply;
 				});
 				try {
 					const data = await request(row, "POST", "/messages", {
 						role,
 						text,
-						channel: "chatbot",
-						...(opts.botId ? { botId: opts.botId } : {}),
-						...(opts.botName ? { botName: opts.botName } : {}),
+						...(channel ? { channel } : {}),
+						...(botId ? { botId } : {}),
+						...(opts.botName ? { botName: String(opts.botName).slice(0, 40) } : {}),
 					});
 					if (data.message?.id) row.seen.add(data.message.id);
 					ingest(row, data.events);
@@ -452,6 +556,17 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		persistAssignments();
 		notify();
 		return assignments.chatbotDefault;
+	}
+
+	function assignMain(agentId) {
+		const next = normalizeAgentChoice(agentId);
+		assignments.mainChatAgent = next === "default" ? MAIN_AGENT_ID : next;
+		if (assignments.mainChatAgent !== MAIN_AGENT_ID && !extraById(assignments.mainChatAgent)) {
+			assignments.mainChatAgent = MAIN_AGENT_ID;
+		}
+		persistAssignments();
+		notify();
+		return resolvedMainChatAgent();
 	}
 
 	function assignBot(bot, agentId) {
@@ -493,6 +608,7 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		}
 		extras = extras.filter((item) => item.id !== agentId);
 		if (assignments.chatbotDefault === agentId) assignments.chatbotDefault = MAIN_AGENT_ID;
+		if (assignments.mainChatAgent === agentId) assignments.mainChatAgent = MAIN_AGENT_ID;
 		for (const [key, value] of Object.entries(assignments.bots)) {
 			if (value === agentId) delete assignments.bots[key];
 		}
@@ -558,16 +674,35 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		};
 		if (bot) add("default", "Use the default chatbot agent");
 		const main = publicAgent({ id: MAIN_AGENT_ID });
-		add(MAIN_AGENT_ID, main.paired ? `Main chat: ${main.agentName || "External agent"}` : "Main chat agent");
+		add(MAIN_AGENT_ID, main.paired ? `Chat tab pairing: ${main.agentName || "External agent"}` : "Chat tab pairing");
 		for (const row of extras) {
 			const info = publicAgent(row);
-			add(info.id, info.paired ? (info.agentName || "Chatbot agent") : (info.pairingCode ? `Waiting: ${info.pairingCode}` : "Chatbot agent"));
+			add(info.id, info.paired ? (info.agentName || "External agent") : (info.pairingCode ? `Waiting: ${info.pairingCode}` : "External agent"));
 		}
 		const wanted = bot
 			? (assignments.bots[botAssignKey(bot)] || "default")
 			: assignments.chatbotDefault;
 		select.value = [...select.options].some((opt) => opt.value === wanted) ? wanted : (bot ? "default" : MAIN_AGENT_ID);
 		if (previous && [...select.options].some((opt) => opt.value === previous) && !wanted) select.value = previous;
+	}
+
+	function optionListMain(select) {
+		if (!select) return;
+		select.innerHTML = "";
+		const add = (value, label) => {
+			const opt = document.createElement("option");
+			opt.value = value;
+			opt.textContent = label;
+			select.appendChild(opt);
+		};
+		const main = publicAgent({ id: MAIN_AGENT_ID });
+		add(MAIN_AGENT_ID, main.paired ? `Chat tab pairing: ${main.agentName || "External agent"}` : "Chat tab pairing");
+		for (const row of extras) {
+			const info = publicAgent(row);
+			add(info.id, info.paired ? (info.agentName || "External agent") : (info.pairingCode ? `Waiting: ${info.pairingCode}` : "External agent"));
+		}
+		const wanted = resolvedMainChatAgent();
+		select.value = [...select.options].some((opt) => opt.value === wanted) ? wanted : MAIN_AGENT_ID;
 	}
 
 	function renderAgentList() {
@@ -583,8 +718,8 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			const title = document.createElement("div");
 			title.className = "gs-chatbots-agent-name";
 			title.textContent = info.id === MAIN_AGENT_ID
-				? `Main chat · ${info.status}`
-				: `${info.agentName || "Chatbot agent"} · ${info.status}`;
+				? `Chat tab pairing · ${info.status}`
+				: `${info.agentName || "External agent"} · ${info.status}`;
 			item.appendChild(title);
 			if (info.pairingCode) {
 				const code = document.createElement("div");
@@ -618,7 +753,7 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			} else {
 				const pairMain = document.createElement("button");
 				pairMain.type = "button";
-				pairMain.textContent = info.paired ? "Main chat paired" : "Pair main chat agent";
+				pairMain.textContent = info.paired ? "Chat tab pairing connected" : "Pair on Chat tab";
 				pairMain.disabled = !!info.paired;
 				pairMain.addEventListener("click", () => {
 					const connect = document.getElementById("desktop-agent-connect");
@@ -636,7 +771,7 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 				const input = document.createElement("input");
 				input.type = "url";
 				input.placeholder = "https://example.com/gs-chat";
-				input.setAttribute("aria-label", "Chat webhook for this chatbot agent");
+				input.setAttribute("aria-label", "Chat webhook for this agent");
 				input.value = row.chatWebhook || "";
 				const save = document.createElement("button");
 				save.type = "button";
@@ -669,14 +804,18 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		const defaultSel = document.getElementById("gs-chatbots-default-agent");
 		const assigned = extras.find((row) => row.id === assignments.chatbotDefault);
 		const main = publicAgent({ id: MAIN_AGENT_ID });
-		let line = "Chatbot agent: same as main chat";
+		const mainChat = resolvedMainChatAgent();
+		const mainChatInfo = mainChat === MAIN_AGENT_ID ? main : publicAgent(extraById(mainChat));
+		let line = "Agents: main chat and chatbots can share a pairing";
 		if (assignments.chatbotDefault !== MAIN_AGENT_ID && assigned) {
 			const info = publicAgent(assigned);
-			line = info.paired ? `Chatbot agent: ${info.agentName || "External agent"} · Connected` : `Chatbot agent: ${info.status}`;
+			line = info.paired ? `Chatbots: ${info.agentName || "External agent"} · Connected` : `Chatbots: ${info.status}`;
+		} else if (mainChatInfo?.paired) {
+			line = `Chatbots: ${mainChatInfo.agentName || "External agent"}`;
 		} else if (main.paired) {
-			line = `Chatbot agent: main chat · ${main.agentName || "External agent"}`;
+			line = `Chatbots: ${main.agentName || "External agent"}`;
 		} else if (main.pairingCode) {
-			line = `Chatbot agent: main chat · ${main.pairingCode}`;
+			line = `Chatbots: waiting · ${main.pairingCode}`;
 		}
 		if (summary) summary.textContent = line;
 		const target = pairingTarget ? extraById(pairingTarget) : extras.find((row) => row.pairingCode) || null;
@@ -694,10 +833,12 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 			code.hidden = !view?.showCode;
 		}
 		if (pairBtn) {
-			pairBtn.textContent = "Pair chatbot agent";
+			pairBtn.textContent = "Pair another agent";
 			pairBtn.disabled = false;
 		}
 		optionList(defaultSel, null);
+		optionListMain(document.getElementById("gs-chatbots-main-agent"));
+		optionListMain(document.getElementById("desktop-main-chat-agent"));
 		renderAgentList();
 		const mcpGet = document.getElementById("gs-chatbots-mcp-get");
 		if (mcpGet) mcpGet.hidden = !(target?.session);
@@ -721,6 +862,12 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 	document.getElementById("gs-chatbots-default-agent")?.addEventListener("change", (event) => {
 		assignDefault(event.target.value);
 	});
+	document.getElementById("gs-chatbots-main-agent")?.addEventListener("change", (event) => {
+		assignMain(event.target.value);
+	});
+	document.getElementById("desktop-main-chat-agent")?.addEventListener("change", (event) => {
+		assignMain(event.target.value);
+	});
 	document.getElementById("gs-chatbots-agent-row")?.addEventListener("click", (event) => {
 		const button = event.target?.closest?.(".gs-agent-mcp-download, .gs-agent-mcp-copy, .gs-agent-mcp-mcpb, .gs-agent-mcp-remote");
 		if (!button || button.disabled) return;
@@ -742,12 +889,23 @@ export function createAgentRoster({ getMainLink, getSceneState, onStatus, onAgen
 		linkForBot,
 		linkForAgent,
 		assignDefault,
+		assignMain,
 		assignBot,
 		assignmentFor,
 		pairNew: createExtra,
 		disconnect,
 		remove,
 		defaultAgentId() { return assignments.chatbotDefault; },
+		mainAgentId() { return resolvedMainChatAgent(); },
+		mainLink() {
+			const id = resolvedMainChatAgent();
+			if (id === MAIN_AGENT_ID) {
+				const link = typeof getMainLink === "function" ? getMainLink() : null;
+				return link;
+			}
+			return linkForAgent(id);
+		},
+		handlesMainChat(agentId) { return resolvedMainChatAgent() === (agentId || MAIN_AGENT_ID); },
 		onChange(fn) { if (typeof fn === "function") listeners.add(fn); return api; },
 		noteSceneChanged() {
 			for (const row of extras) publishScene(row);

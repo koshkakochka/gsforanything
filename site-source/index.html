@@ -1085,6 +1085,8 @@
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
+		#desktop-main-chat-agent-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: rgba(255, 255, 255, 0.8); width: 100%; }
+		#desktop-main-chat-agent { flex: 1 1 10rem; min-width: 0; min-height: 28px; border-radius: 6px; border: 1px solid #6d7088; background: #1c1e2a; color: #fff; }
 		#desktop-agent-webhook-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; }
 		#desktop-agent-webhook-row[hidden] { display: none; }
 		#desktop-agent-webhook-label { font-size: 11px; color: rgba(255, 255, 255, 0.7); }
@@ -3607,8 +3609,10 @@
 		#gs-chatbots-pair-status { font-size: 12px; color: rgba(255,255,255,0.8); }
 		#gs-chatbots-pair-code { flex: 1 1 100%; font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
 		#gs-chatbots-mcp-get { flex: 1 1 100%; }
+		#gs-chatbots-main-agent-label,
 		#gs-chatbots-default-agent-label,
 		#gs-chatbots-bot-agent-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #fff; width: 100%; max-width: 100%; box-sizing: border-box; }
+		#gs-chatbots-main-agent,
 		#gs-chatbots-default-agent,
 		#gs-chatbots-bot-agent {
 			-webkit-appearance: none;
@@ -4618,13 +4622,16 @@
 				</button>
 				<div id="gs-chatbots-agent-body" class="gs-chatbots-fold-body">
 					<div id="gs-chatbots-bar">
-						<label id="gs-chatbots-default-agent-label" for="gs-chatbots-default-agent">Default chatbot agent
+						<label id="gs-chatbots-main-agent-label" for="gs-chatbots-main-agent">Main chat agent
+							<select id="gs-chatbots-main-agent" aria-label="External agent for main chat"></select>
+						</label>
+						<label id="gs-chatbots-default-agent-label" for="gs-chatbots-default-agent">Default agent for chatbots
 							<select id="gs-chatbots-default-agent" aria-label="Default external agent for chatbots"></select>
 						</label>
-						<button type="button" id="gs-chatbots-pair">Pair chatbot agent</button>
+						<button type="button" id="gs-chatbots-pair">Pair another agent</button>
 						<span id="gs-chatbots-pair-status"></span>
 						<div id="gs-chatbots-pair-code" hidden></div>
-						<p class="gs-chatbots-agent-help">The main chat agent stays on the Chat tab. Pair a separate agent here for chatbots, or keep Same as main chat. Each bot can use the default, the main chat agent, or its own agent.</p>
+						<p class="gs-chatbots-agent-help">Every paired agent is a full session. Main chat and chatbot chat can run in parallel on the same agent, or you can assign different agents. Pair the first agent on the Chat tab, or pair another agent here. Each bot can use the default, the main chat agent, or its own agent.</p>
 						<div id="gs-chatbots-agent-list"></div>
 						<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
 							<div class="gs-agent-mcp-actions">
@@ -4659,7 +4666,7 @@
 				</div>
 			</div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
-			<label id="gs-chatbots-bot-agent-label" for="gs-chatbots-bot-agent" hidden>This chatbot's agent
+			<label id="gs-chatbots-bot-agent-label" for="gs-chatbots-bot-agent" hidden>Agent for this chatbot
 				<select id="gs-chatbots-bot-agent" aria-label="External agent for this chatbot"></select>
 			</label>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
@@ -4725,7 +4732,10 @@
 						<p id="desktop-agent-webhook-note">Wakes an agent that does not poll.</p>
 					</div>
 					<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Run the file with node. It still works after the code expires.</p>
-					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot.</p>
+					<label id="desktop-main-chat-agent-label" for="desktop-main-chat-agent">Main chat agent
+						<select id="desktop-main-chat-agent" aria-label="External agent for main chat"></select>
+					</label>
+					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot. This pairing can also answer chatbots. Pair another agent on the Chatbots tab if you want a second session.</p>
 				</div>
 			</div>
 

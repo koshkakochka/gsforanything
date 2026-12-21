@@ -213,7 +213,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 		add("default", "Use the default chatbot agent");
 		for (const agent of agents) {
 			const name = agent.paired ? (agent.agentName || "External agent") : (agent.pairingCode ? `Waiting: ${agent.pairingCode}` : "Not connected");
-			add(agent.id, agent.id === "main" ? `Main chat · ${name}` : name);
+			add(agent.id, agent.id === "main" ? `Chat tab pairing · ${name}` : name);
 		}
 		select.value = [...select.options].some((opt) => opt.value === previous) ? previous : "default";
 	}
@@ -302,6 +302,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 
 	function ingestAgentChat(agentId, message) {
 		if (!message || (message.role !== "user" && message.role !== "assistant")) return;
+		if (message.channel && message.channel !== "chatbot") return;
 		const id = message.id || "";
 		if (id && botsForAgent(agentId).some((bot) => bot.messages.some((row) => row.agentMessageId === id))) return;
 		const assigned = botsForAgent(agentId);
@@ -334,7 +335,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 	async function askAgent(bot) {
 		const link = agentLinkFor(bot);
 		if (!link?.isPaired?.()) {
-			throw new Error("No external agent is paired for this chatbot. Pair an external agent on the Chatbots tab, or use the main chat agent, then send again.");
+			throw new Error("No external agent is paired for this chatbot. Pair an agent on the Chat tab or the Chatbots tab, then send again.");
 		}
 		const payload = {
 			id: bot.id,
@@ -343,7 +344,7 @@ export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 			systemPrompt: bot.systemPrompt,
 			messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 		};
-		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply or gs_reply. text is this bot's next line only. Pass botId ${bot.id}. Do not include vr-exec.`;
+		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply (channel chatbot). text is this bot's next line only. Pass botId ${bot.id}. Do not include vr-exec. Scene-channel gs_reply stays on the main chat.`;
 		bot.awaitingAgent = true;
 		let raw = "";
 		try {
