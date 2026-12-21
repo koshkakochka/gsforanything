@@ -131,7 +131,7 @@
 			flex-flow: row nowrap;
 			align-items: center;
 			justify-content: flex-end;
-			gap: 6px;
+			gap: 8px;
 			/* Never squeezed: leftover space sits between the tab name and this bar. */
 			flex: 0 0 auto;
 			margin: -4px 8px; /* 32px buttons without making the header taller */
@@ -227,7 +227,7 @@
 		#desktop-chat-header { container: gs-chat-header / inline-size; flex-wrap: nowrap; row-gap: 6px; }
 		/* Narrow desktop window: compact labels first (no icons, smaller text)... */
 		@container gs-chat-header (max-width: 345px) {
-			html:not(.gs-phone) #gs-dock { gap: 4px; margin: -4px 4px; }
+			html:not(.gs-phone) #gs-dock { gap: 8px; margin: -4px 4px; }
 			html:not(.gs-phone) #gs-dock #XRButton,
 			html:not(.gs-phone) #gs-dock .gs-dock-btn:not(#gs-exit-vr-btn) { padding: 0 7px !important; font-size: 11px !important; gap: 3px !important; }
 			html:not(.gs-phone) #gs-dock #XRButton::before,
@@ -344,7 +344,7 @@
 		}
 
 		@media (max-width: 420px) {
-			#gs-dock { gap: 4px; margin: 0 4px; }
+			#gs-dock { gap: 8px; margin: 0 4px; }
 			#gs-dock .gs-dock-btn,
 			#gs-dock #XRButton,
 			#gs-dock a#XRButton {
@@ -1097,7 +1097,7 @@
 
 		#desktop-chat-header-buttons {
 			display: flex;
-			gap: 6px;
+			gap: 8px;
 			flex-shrink: 0;
 		}
 
@@ -1660,7 +1660,7 @@
 		body.gs-camera-locked canvas { cursor: crosshair; }
 
 		/* --- Scenes tab (export / load / manage saved scenes) --- */
-		#dchat-scenes, #dchat-community { padding: 14px; gap: 10px; overflow: hidden; }
+		#dchat-scenes, #dchat-community { padding: 14px; gap: 8px; overflow: hidden; }
 
 		#dchat-theme-attachments {
 			display: flex; flex-wrap: wrap; gap: 8px; padding: 0 0 4px;
@@ -1893,7 +1893,7 @@
 		#dchat-community-list, #dchat-community-genres-list {
 			flex: 1 1 auto;
 			min-height: 0;
-			margin-top: 10px;
+			margin-top: 0;
 		}
 		#gs-store-bar {
 			flex: 0 0 auto;
@@ -1921,26 +1921,24 @@
 			display: flex;
 			flex: 1 1 14rem;
 			min-width: 0;
-			border-radius: 10px;
-			overflow: hidden;
+			gap: 8px;
 		}
 		#gs-store-order button {
 			flex: 1 1 50%;
 			min-width: 0;
 			padding: 8px 10px;
-			border-radius: 0;
+			border-radius: 10px;
 			cursor: pointer;
 			white-space: nowrap;
 			overflow: hidden;
 			text-overflow: ellipsis;
 		}
-		#gs-store-order button + button { border-left: 0; }
 		#gs-store-order button.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
 		#gs-store-when { flex: 0 1 auto; max-width: 100%; padding: 8px 10px; }
 		#gs-store-chips {
 			flex: 1 1 100%;
 			display: flex;
-			gap: 6px;
+			gap: 8px;
 			overflow-x: auto;
 			overscroll-behavior-x: contain;
 			scrollbar-width: none;
@@ -1964,7 +1962,7 @@
 			container-type: inline-size;
 			container-name: gsstore;
 			scroll-snap-type: none;
-			margin-top: 4px;
+			margin-top: 0;
 		}
 		.gs-store-home, .gs-store-grid-wrap, .gs-store-detail {
 			width: min(100%, 1120px);
@@ -3456,10 +3454,10 @@
 		}
 		@media (max-height: 520px) {
 			.dchat-community-loadhint { display: none; }
-			#dchat-community { padding: 8px; gap: 6px; }
+			#dchat-community { padding: 8px; gap: 8px; }
 			#dchat-community-buttons { max-height: 40px; }
 			#dchat-community-buttons .dchat-btn { height: 32px; min-height: 32px; max-height: 32px; line-height: 32px; }
-			#dchat-community-subtabs { padding-bottom: 4px; }
+			#dchat-community-subtabs { padding-bottom: 0; }
 		}
 		@media (max-width: 700px) {
 			.gs-comm-nav-btn, .gs-comm-play, .gs-comm-comment-submit { min-height: 44px; }
@@ -3474,7 +3472,8 @@
 			flex-shrink: 0;
 		}
 		#dchat-community-subtabs {
-			padding: 0 0 10px;
+			gap: 8px;
+			padding: 0;
 		}
 		.dchat-subtab {
 			flex: 1 1 0;
@@ -3563,6 +3562,7 @@
 		.dchat-chat-section { display: none; flex-direction: column; flex: 1; min-height: 0; }
 		.dchat-community-section.active,
 		.dchat-chat-section.active { display: flex; }
+		.dchat-community-section.active { gap: 8px; }
 
 		/* Chat → Prompt: the editable Scene chat prompt (chatPrompt.js) */
 		.dchat-subtab.has-custom::after {
@@ -3614,7 +3614,7 @@
 			flex-direction: column;
 			gap: 6px;
 			min-height: 0;
-			margin-top: 10px;
+			margin-top: 0;
 		}
 		#dchat-themes-list::-webkit-scrollbar { width: 8px; }
 		#dchat-themes-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 4px; }
@@ -3998,8 +3998,8 @@
 		   name, expand and minimize on one row by tightening gaps. */
 		@container gs-chat-header (max-width: 380px) {
 			#gs-menu-nav { gap: 4px; margin-right: auto; }
-			#desktop-chat-header-buttons { gap: 4px; }
-			html.gs-phone #desktop-chat-header-buttons { gap: 4px; margin-left: 24px; }
+			#desktop-chat-header-buttons { gap: 8px; }
+			html.gs-phone #desktop-chat-header-buttons { gap: 8px; margin-left: 24px; }
 		}
 		html.gs-phone .dchat-tab { min-height: 44px; font-size: 15px; }
 		html.gs-phone .dchat-subtab { min-height: 44px; }
@@ -4078,11 +4078,11 @@
 		html.gs-phone #desktop-chat .dchat-dep-meta a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 8px; }
 		/* Window top bar: 44px buttons; the greyed "VR not supported" pill is
 		   only status, so phones without WebXR drop it to make room. */
-		html.gs-phone #gs-dock { gap: 6px; }
+		html.gs-phone #gs-dock { gap: 8px; }
 		/* Phones: the header may wrap on very narrow widths (see the
 		   container query below). */
 		html.gs-phone #desktop-chat-header { flex-wrap: wrap; row-gap: 6px; }
-		html.gs-phone #gs-dock { margin: -4px 4px; gap: 4px; }
+		html.gs-phone #gs-dock { margin: -4px 4px; gap: 8px; }
 		/* Re-run sits on the title row. Drop its icon so the row stays one
 		   line on a phone now that the view toggle is gone. */
 		html.gs-phone #gs-dock #XRButton,
