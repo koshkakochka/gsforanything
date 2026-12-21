@@ -285,13 +285,20 @@ function matchesQuery(cs, query) {
 }
 
 function visibleScenes(container) {
+	const scenes = (container._gsScenes || []).filter((cs) => cs);
+	if (container._gsHooks?.serverPaged) return scenes;
 	const state = storeState(container);
 	const query = readQuery();
-	let list = (container._gsScenes || []).filter((cs) => cs && inDateRange(cs, readWhen()) && matchesQuery(cs, query));
+	let list = scenes.filter((cs) => inDateRange(cs, readWhen()) && matchesQuery(cs, query));
 	if (state.chip && state.chip !== 'all' && state.chip !== 'featured') {
 		list = list.filter((cs) => storeCategoryOf(cs).id === state.chip);
 	}
 	return sortScenes(list, readOrder());
+}
+
+function requestStoreQuery(container) {
+	if (container?._gsHooks?.onQuery) container._gsHooks.onQuery();
+	else rerenderStore();
 }
 
 function wantsGrid(container) {
@@ -333,7 +340,8 @@ function bindStoreChrome() {
 			storeState(list).detailId = '';
 			resetStorePage(list);
 		}
-		rerenderStore();
+		clearTimeout(search._gsTimer);
+		search._gsTimer = setTimeout(() => requestStoreQuery(list), 180);
 	});
 	if (when) when.addEventListener('change', () => {
 		const list = document.getElementById('dchat-community-list');
@@ -341,7 +349,7 @@ function bindStoreChrome() {
 			storeState(list).detailId = '';
 			resetStorePage(list);
 		}
-		rerenderStore();
+		requestStoreQuery(list);
 	});
 	document.querySelectorAll('#gs-store-order button').forEach((btn) => {
 		btn.addEventListener('click', () => {
@@ -355,7 +363,7 @@ function bindStoreChrome() {
 				storeState(list).detailId = '';
 				resetStorePage(list);
 			}
-			rerenderStore();
+			requestStoreQuery(list);
 		});
 	});
 	const chips = document.getElementById('gs-store-chips');
@@ -375,7 +383,7 @@ function bindStoreChrome() {
 			state.grid = false;
 			state.detailId = '';
 			state.page = 0;
-			rerenderStore();
+			requestStoreQuery(list);
 		});
 		chips.appendChild(b);
 	};
@@ -545,7 +553,7 @@ function renderHome(container, scenes, hooks) {
 			state.chip = 'all';
 			state.detailId = '';
 			state.page = 0;
-			rerenderStore();
+			requestStoreQuery(container);
 		}));
 	}
 	const groups = new Map();
@@ -565,7 +573,7 @@ function renderHome(container, scenes, hooks) {
 			state.grid = false;
 			state.detailId = '';
 			state.page = 0;
-			rerenderStore();
+			requestStoreQuery(container);
 		}));
 	}
 	return home;
@@ -592,6 +600,12 @@ function renderPager(container, page, pages) {
 	const nav = document.createElement('nav');
 	nav.className = 'gs-store-pager';
 	nav.setAttribute('aria-label', 'Scene pages');
+	const go = (nextPage) => {
+		storeState(container).page = nextPage;
+		container.scrollTop = 0;
+		if (container._gsHooks?.onPage) container._gsHooks.onPage(nextPage + 1);
+		else container._gsRerender?.();
+	};
 	const prev = document.createElement('button');
 	prev.type = 'button';
 	prev.className = 'dchat-btn secondary gs-store-page-prev';
@@ -599,9 +613,7 @@ function renderPager(container, page, pages) {
 	prev.disabled = page <= 0;
 	prev.addEventListener('click', () => {
 		if (storeState(container).page <= 0) return;
-		storeState(container).page -= 1;
-		container.scrollTop = 0;
-		container._gsRerender?.();
+		go(storeState(container).page - 1);
 	});
 	const label = document.createElement('span');
 	label.className = 'gs-store-page-label';
@@ -614,9 +626,7 @@ function renderPager(container, page, pages) {
 	next.addEventListener('click', () => {
 		const state = storeState(container);
 		if (state.page >= pages - 1) return;
-		state.page += 1;
-		container.scrollTop = 0;
-		container._gsRerender?.();
+		go(state.page + 1);
 	});
 	nav.append(prev, label, next);
 	return nav;
@@ -633,14 +643,15 @@ function renderGrid(container, scenes, hooks) {
 	const total = Number(hooks.totalCount) || loaded;
 	const count = document.createElement('span');
 	count.className = 'gs-store-count';
-	const noun = scenes.length === 1 ? '1 scene' : `${scenes.length} scenes`;
-	count.textContent = total > loaded ? `${noun} · loading the rest` : noun;
+	count.textContent = total === 1 ? '1 scene' : `${total} scenes`;
 	head.append(h, count);
 	const state = storeState(container);
-	const pages = pageCount(scenes.length);
+	const serverPaged = !!hooks.serverPaged;
+	const pages = serverPaged ? Math.max(1, Number(hooks.totalPages) || 1) : pageCount(scenes.length);
+	if (serverPaged) state.page = Math.max(0, (Number(hooks.page) || 1) - 1);
 	if (state.page >= pages) state.page = pages - 1;
-	const start = state.page * STORE_PAGE_SIZE;
-	const pageScenes = scenes.slice(start, start + STORE_PAGE_SIZE);
+	const start = serverPaged ? 0 : state.page * STORE_PAGE_SIZE;
+	const pageScenes = serverPaged ? scenes.slice(0, STORE_PAGE_SIZE) : scenes.slice(start, start + STORE_PAGE_SIZE);
 	const grid = document.createElement('div');
 	grid.className = 'gs-store-grid';
 	grid.dataset.order = readOrder();
@@ -657,7 +668,7 @@ function renderGrid(container, scenes, hooks) {
 	}
 	for (const cs of pageScenes) grid.appendChild(makeTile(cs, hooks, container));
 	wrap.append(head, grid);
-	if (scenes.length > STORE_PAGE_SIZE) wrap.appendChild(renderPager(container, state.page, pages));
+	if ((serverPaged ? total : scenes.length) > STORE_PAGE_SIZE) wrap.appendChild(renderPager(container, state.page, pages));
 	return wrap;
 }
 

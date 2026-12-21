@@ -1,3 +1,5 @@
+import { formatGenre, storeCategoryOf } from './sceneGenre.js';
+
 // Community comments and 2D preview backfill.
 //
 // Shared by the Cloudflare Worker (KV, key scene:<id>:comments) and the
@@ -71,19 +73,74 @@ export function effectiveSceneMode(record) {
 	return '3d';
 }
 
-/** Optional `limit`/`offset` on the community list. No limit returns every scene. */
+const LIST_DATE_DAYS = { week: 7, month: 31, year: 366 };
+
+function listCreatedTime(cs) {
+	const t = Date.parse(cs?.createdAt || '');
+	return Number.isFinite(t) ? t : 0;
+}
+
+function listMatchesQuery(cs, query) {
+	if (!query) return true;
+	const cat = storeCategoryOf(cs);
+	const hay = `${cs?.name || ''} ${cs?.authorName || ''} ${cs?.ownerName || ''} ${cs?.description || ''} ${cat.label} ${formatGenre(cs)}`.toLowerCase();
+	return hay.includes(query);
+}
+
+function sortCommunityList(list, order) {
+	const copy = list.slice();
+	copy.sort((a, b) => {
+		const d = listCreatedTime(a) - listCreatedTime(b);
+		if (d !== 0) return order === 'oldest' ? d : -d;
+		const id = String(a?.id || '').localeCompare(String(b?.id || ''));
+		return order === 'oldest' ? id : -id;
+	});
+	return copy;
+}
+
+/** Filter, sort, and optionally page a community metadata list.
+ *  `page` is 1-based. `limit` without `page` still accepts `offset`.
+ *  No limit and no page returns the filtered list. */
 export function pageCommunityList(scenes, query) {
-	const list = Array.isArray(scenes) ? scenes : [];
 	const q = query || {};
-	if (q.limit == null || q.limit === '') return { scenes: list };
+	let list = Array.isArray(scenes) ? scenes.slice() : [];
+	const text = String(q.q || q.search || '').trim().toLowerCase();
+	const when = LIST_DATE_DAYS[q.when] ? q.when : '';
+	const genre = String(q.genre || q.chip || '').trim();
+	const order = q.order === 'oldest' ? 'oldest' : 'newest';
+	const paging = (q.limit != null && q.limit !== '') || (q.page != null && q.page !== '');
+	if (when) {
+		const days = LIST_DATE_DAYS[when];
+		list = list.filter((cs) => {
+			const t = listCreatedTime(cs);
+			return t > 0 && Date.now() - t <= days * 86400000;
+		});
+	}
+	if (text) list = list.filter((cs) => listMatchesQuery(cs, text));
+	if (genre && genre !== 'all' && genre !== 'featured') {
+		list = list.filter((cs) => storeCategoryOf(cs).id === genre);
+	}
+	if (paging || q.order === 'oldest' || q.order === 'newest') list = sortCommunityList(list, order);
+	if (!paging) return { scenes: list };
 	const total = list.length;
-	const offset = Math.max(0, Number.parseInt(q.offset, 10) || 0);
 	let limit = Number.parseInt(q.limit, 10);
-	if (!Number.isFinite(limit) || limit < 1) limit = 8;
+	if (!Number.isFinite(limit) || limit < 1) limit = 10;
 	limit = Math.min(24, limit);
+	let page = Number.parseInt(q.page, 10);
+	let offset;
+	if (Number.isFinite(page) && page > 0) offset = (page - 1) * limit;
+	else {
+		offset = Math.max(0, Number.parseInt(q.offset, 10) || 0);
+		page = Math.floor(offset / limit) + 1;
+	}
+	const totalPages = Math.max(1, Math.ceil(total / limit) || 1);
+	if (page > totalPages) {
+		page = totalPages;
+		offset = (page - 1) * limit;
+	}
 	const slice = list.slice(offset, offset + limit);
 	const next = offset + slice.length < total ? offset + slice.length : null;
-	return { scenes: slice, total, offset, nextOffset: next };
+	return { scenes: slice, total, totalPages, page, limit, offset, nextOffset: next };
 }
 
 export function listIdentityFields(item) {

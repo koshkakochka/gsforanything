@@ -1465,15 +1465,12 @@ async function handleApi(request, env) {
     const missing = requireStore(env);
     if (missing) return missing;
     const index = await readIndex(env, "cs-index");
-    const scenes = [];
-    for (const s of index) {
-      let identity = listIdentityFields(s);
-      if (!identity.ownerId || !(identity.ownerName || identity.authorName)) {
-        const record = await kvGetJson(env, `cs:${s.id}`);
-        if (record) identity = { ...listIdentityFields(record), ...identity, ...listIdentityFields({ ...record, ...identity }) };
-      }
+    // List rows come from the metadata index only. Full scene records include
+    // code and are loaded when a scene is opened, not while paging the store.
+    const scenes = index.map((s) => {
+      const identity = listIdentityFields(s);
       if (!identity.authorName && identity.ownerName) identity.authorName = identity.ownerName;
-      scenes.push({
+      return {
         id: s.id,
         name: s.name,
         url: `${requestOrigin(request)}/api/community-scenes/${s.id}`,
@@ -1488,8 +1485,8 @@ async function handleApi(request, env) {
         ...listItemTimestamps(s),
         version: uploadVersionOf(s),
         ...sceneUrls(request, s.id),
-      });
-    }
+      };
+    });
     const query = {};
     url.searchParams.forEach((value, key) => { query[key] = value; });
     return json(pageCommunityList(scenes, query));
