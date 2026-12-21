@@ -302,8 +302,9 @@
 			font-weight: 700;
 		}
 		#gs-dock #dchat-clear-scene-btn::before { display: none; }
-		/* Default window and phones: the three actions take their own row so
-		   the long Clear label stays readable and does not collide with Sign in. */
+		/* The action buttons stay on their own row until the pane is wide
+		   enough for the hamburger, Refocus, Re-run, Clear, VR status, Sign in,
+		   and the window buttons to share one row without overlapping. */
 		html.gs-phone #desktop-chat-header { flex-wrap: wrap; }
 		html.gs-phone #gs-dock {
 			order: 3;
@@ -313,18 +314,16 @@
 			flex-wrap: wrap;
 			gap: 8px;
 		}
-		@container desktop-chat (max-width: 560px) {
+		@container desktop-chat (max-width: 760px) {
 			#desktop-chat-header { flex-wrap: wrap; }
 			#gs-dock {
 				order: 3;
 				flex: 1 0 100%;
-				margin: 0 !important;
+				margin: 4px 0 0 !important;
 				justify-content: flex-start;
 				flex-wrap: wrap;
 				gap: 8px;
 			}
-			/* Status-only VR pill would wrap under the scene actions. */
-			#gs-dock #XRButton[data-xr-state="unavailable"] { display: none !important; }
 		}
 
 		#gs-dock #XRButton::before,
