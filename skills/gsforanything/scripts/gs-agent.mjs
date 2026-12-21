@@ -415,13 +415,17 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_set_chat_webhook",
-		"description": "Save an http(s) URL for this pairing. When someone sends a chat message in GS, GS POSTs JSON { messageId, text, channel, role, cursor, ts, pairing: { sessionId, agentName } } to that URL so an agent that does not poll can wake up. Then call gs_chat_pending and gs_reply. Pass an empty url to clear it.",
+		"description": "Save an http(s) URL for this pairing. When someone sends a chat message in GS, GS POSTs JSON { messageId, text, channel, role, cursor, ts, pairing: { sessionId, agentName } } to that URL so an agent that does not poll can wake up. Then call gs_chat_pending and gs_reply. Pass secret to send Authorization: Bearer <secret> on that POST. Pass an empty url to clear the URL and secret. Omit secret to keep a stored key; pass secret \"\" to clear only the key.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
 				"url": {
 					"type": "string",
 					"description": "https://example.com/gs-chat, or empty to clear"
+				},
+				"secret": {
+					"type": "string",
+					"description": "Optional Bearer key. GS never returns it. Empty string clears a stored key."
 				}
 			}
 		}
@@ -765,10 +769,12 @@ async function callTool(name, args = {}) {
 	}
 	if (name === "gs_set_chat_webhook") {
 		const cfg = requireSession();
+		const body = { url: args.url == null ? "" : String(args.url) };
+		if (Object.prototype.hasOwnProperty.call(args, "secret")) body.secret = args.secret == null ? "" : String(args.secret);
 		return api("POST", `/api/agent/sessions/${cfg.sessionId}/chat-webhook`, {
 			token: cfg.agentToken,
 			baseUrl: cfg.baseUrl,
-			body: { url: args.url == null ? "" : String(args.url) },
+			body,
 		});
 	}
 	if (name === "gs_disconnect") return cmdDisconnect();

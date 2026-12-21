@@ -8,14 +8,13 @@
 // .splat, .ksplat when Spark can read them). A plain point-cloud .ply
 // (positions, no splat properties) falls back to THREE.Points.
 //
-// Persistence: each import that fits under MAX_PERSIST_BYTES becomes a
+// Persistence: each import is uploaded to /api/model-assets and becomes a
 // session code block
-//   await gsImportModel({ id, name, format, data, files, transform })
+//   await gsImportModel({ id, name, format, url, transform })
 // so it is saved / uploaded with the scene, appears in the Code tab, and
-// re-runs when the scene loads. Moving the model updates `transform` in
-// that block without re-importing. Larger files (over the Cloudflare KV
-// 25 MB value limit once base64-wrapped) load in-session only, with a
-// non-blocking notice, and are not embedded in the scene code.
+// reloads on any browser. The bytes are also kept in IndexedDB so Re-run
+// and a reload still restore the model if the upload is unavailable.
+// Sign-in is not required.
 //
 // Desktop: click a model to attach three.js TransformControls. M moves,
 // R rotates, S scales (W and E still move and rotate). Delete or Backspace
@@ -44,18 +43,21 @@ import { unzipSync, strFromU8 } from 'three/examples/jsm/libs/fflate.module.js';
 // wrapping, so only embed raw payloads that stay comfortably under that.
 const MAX_PERSIST_BYTES = 12 * 1024 * 1024;
 const PROGRESS_MIN_BYTES = 4 * 1024 * 1024;
-const SESSION_ONLY_NOTICE = 'This model is too large to save in the scene (Cloudflare KV limit is 25 MB). It will stay in this session only — re-import it after a reload.';
+const MODEL_UPLOAD_CHUNK = 8 * 1024 * 1024;
 let lastNotice = '';
 let lastError = null;
 const DEFAULT_POS = [0, 1.2, -2];
 const DEFAULT_TARGET_SIZE = 1.4;
-const MODEL_ACCEPT = '.ply,.glb,.gltf,.fbx,.obj,.mtl,.zip,.spz,.splat,.ksplat,model/gltf-binary,model/gltf+json,application/zip';
-const MODEL_EXT = /\.(ply|glb|gltf|fbx|obj|mtl|zip|spz|splat|ksplat)$/i;
+const MODEL_ACCEPT = '.ply,.glb,.gltf,.vrm,.fbx,.obj,.mtl,.zip,.spz,.splat,.ksplat,model/gltf-binary,model/gltf+json,application/zip';
+const MODEL_EXT = /\.(ply|glb|gltf|vrm|fbx|obj|mtl|zip|spz|splat|ksplat)$/i;
 const SCENE_EXT = /\.(vrscene\.json|vrscene|json)$/i;
 const SPLAT_EXT = /\.(ply|spz|splat|ksplat)$/i;
 const SH_C0 = 0.28209479177387814;
 
 const models = new Map(); // id -> handle
+const sources = new Map(); // id -> { id, name, format, data, files, bytes, blob, sessionOnly, transform }
+const IDB_NAME = 'gs-imported-models';
+const IDB_STORE = 'models';
 let hooks = {};
 let fileInput = null;
 let toolbar = null;
@@ -157,6 +159,7 @@ function rawSizeOf(recs) {
 function persistableRecord(rec) {
 	if (!rec) return rec;
 	if (typeof rec === 'string') return rec;
+	if (rec.url) return { name: rec.name, mime: rec.mime || 'application/octet-stream', url: rec.url };
 	if (rec.base64) return { name: rec.name, mime: rec.mime || 'application/octet-stream', base64: rec.base64 };
 	const bytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes || []);
 	return { name: rec.name, mime: rec.mime || 'application/octet-stream', base64: bytesToBase64(bytes) };
@@ -201,6 +204,47 @@ function base64ToBytes(b64) {
 async function fileToRecord(file) {
 	const buf = await file.arrayBuffer();
 	return { name: file.name || 'model', mime: file.type || 'application/octet-stream', base64: bytesToBase64(new Uint8Array(buf)) };
+}
+
+async function fetchModelBytes(url) {
+	let status = 0;
+	for (let attempt = 0; attempt < 6; attempt++) {
+		const res = await fetch(url);
+		if (res.ok) return new Uint8Array(await res.arrayBuffer());
+		status = res.status;
+		if (res.status !== 404) break;
+		await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+	}
+	throw new Error(`Could not load saved model (${status})`);
+}
+
+async function materializeRecord(rec, fallbackName) {
+	if (!rec || typeof rec === 'string' || rec.bytes || rec.base64 || !rec.url) return rec;
+	return { name: rec.name || fallbackName || 'model', mime: rec.mime || 'application/octet-stream', bytes: await fetchModelBytes(rec.url) };
+}
+
+async function uploadModelBytes(name, bytes) {
+	const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+	if (!raw.byteLength) throw new Error('Empty model file');
+	const count = Math.max(1, Math.ceil(raw.byteLength / MODEL_UPLOAD_CHUNK));
+	let id = '';
+	let url = '';
+	for (let i = 0; i < count; i++) {
+		const slice = raw.subarray(i * MODEL_UPLOAD_CHUNK, Math.min(raw.byteLength, (i + 1) * MODEL_UPLOAD_CHUNK));
+		const headers = {
+			'content-type': 'application/octet-stream',
+			'x-gs-model-name': name,
+			'x-gs-chunk-index': String(i),
+			'x-gs-chunk-count': String(count)
+		};
+		if (id) headers['x-gs-asset-id'] = id;
+		const res = await fetch('/api/model-assets', { method: 'POST', headers, body: slice });
+		const body = await res.json().catch(() => ({}));
+		if (!res.ok || !body.id) throw new Error(body.error || `Model upload failed (${res.status})`);
+		id = body.id;
+		url = body.url || `/api/model-assets/${id}`;
+	}
+	return url;
 }
 
 function recordToBytes(rec) {
@@ -533,7 +577,7 @@ async function loadByFormat(format, recs, primaryName, extra = {}) {
 	if (fmt === 'zip' || fmt === 'blender' || fmt === 'blender-zip') {
 		return loadFromZip(bytes, name);
 	}
-	if (fmt === 'glb' || fmt === 'gltf') {
+	if (fmt === 'glb' || fmt === 'gltf' || fmt === 'vrm') {
 		if (fmt === 'gltf' && typeof primary === 'string') {
 			return { object: await loadGltf(new TextEncoder().encode(primary), ''), format: 'gltf', label: name };
 		}
@@ -611,7 +655,7 @@ function applyTransformToObject(root, transform) {
 }
 
 function buildCodeBlock(opts) {
-	const { id, name, format, data, files, transform } = opts;
+	const { id, name, format, data, files, url, local, transform } = opts;
 	const lines = [];
 	lines.push(`// Imported model: ${String(name).replace(/[\r\n]+/g, ' ')} (${format})`);
 	lines.push('// Edit transform below or use the Move / Rotate / Scale gizmo (click the model; M move, R rotate, S scale; W and E still move and rotate). Delete or Backspace removes it after a confirm. In a headset, grip-grab the model (two hands or thumbstick to scale).');
@@ -619,6 +663,8 @@ function buildCodeBlock(opts) {
 	lines.push(`\tid: ${JSON.stringify(id)},`);
 	lines.push(`\tname: ${JSON.stringify(String(name))},`);
 	lines.push(`\tformat: ${JSON.stringify(format)},`);
+	if (url) lines.push(`\turl: ${JSON.stringify(url)},`);
+	if (local) lines.push('\tlocal: true,');
 	if (data) lines.push(`\tdata: ${JSON.stringify(data)},`);
 	if (files) {
 		lines.push('\tfiles: {');
@@ -666,6 +712,11 @@ function persistHandle(handle) {
 	if (!handle?.id || !handle.root) return;
 	const transform = currentTransform(handle.root);
 	handle.transform = transform;
+	const src = sources.get(handle.id);
+	if (src) {
+		src.transform = transform;
+		void writeStoredModel(src);
+	}
 	const api = window.gsSessionCode;
 	if (api && typeof api.patchWhere === 'function') {
 		api.patchWhere(
@@ -673,6 +724,228 @@ function persistHandle(handle) {
 			(code) => replaceTransformInCode(code, transform)
 		);
 	}
+}
+
+function rememberSource(id, opts, handle) {
+	const prev = sources.get(id) || {};
+	const src = {
+		id,
+		name: handle.name,
+		format: handle.format,
+		data: opts.data || prev.data,
+		files: opts.files || prev.files,
+		bytes: opts.bytes || prev.bytes,
+		blob: opts.blob || opts.data?.file || prev.blob || null,
+		sessionOnly: !!handle.sessionOnly,
+		transform: currentTransform(handle.root)
+	};
+	sources.set(id, src);
+	void writeStoredModel(src);
+}
+
+function openModelDb() {
+	return new Promise((resolve, reject) => {
+		if (typeof indexedDB === 'undefined') { resolve(null); return; }
+		const req = indexedDB.open(IDB_NAME, 1);
+		req.onupgradeneeded = () => {
+			const db = req.result;
+			if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+		};
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error);
+	});
+}
+
+function recordForStore(rec) {
+	if (!rec || typeof rec === 'string') return rec || null;
+	const bytes = recordToBytes(rec);
+	return {
+		name: rec.name || 'model',
+		mime: rec.mime || 'application/octet-stream',
+		bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+	};
+}
+
+async function writeStoredModel(src) {
+	if (!src?.id) return;
+	try {
+		const db = await openModelDb();
+		if (!db) return;
+		const files = {};
+		if (src.files) {
+			for (const [name, rec] of Object.entries(src.files)) files[name] = recordForStore(rec);
+		}
+		const row = {
+			id: src.id,
+			name: src.name,
+			format: src.format,
+			sessionOnly: !!src.sessionOnly,
+			transform: src.transform || null,
+			data: src.data ? recordForStore(src.data) : null,
+			files: src.files ? files : null,
+			bytes: src.bytes ? recordForStore({ name: src.name, bytes: src.bytes })?.bytes : null
+		};
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readwrite');
+			tx.objectStore(IDB_STORE).put(row);
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch (err) {
+		console.warn('[gs import] could not keep model for reload', err);
+	}
+}
+
+async function deleteStoredModel(id) {
+	try {
+		const db = await openModelDb();
+		if (!db) return;
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readwrite');
+			tx.objectStore(IDB_STORE).delete(id);
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch { /* storage blocked */ }
+}
+
+async function clearStoredModels() {
+	try {
+		const db = await openModelDb();
+		if (!db) return;
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readwrite');
+			tx.objectStore(IDB_STORE).clear();
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch { /* storage blocked */ }
+}
+
+async function readStoredModels() {
+	try {
+		const db = await openModelDb();
+		if (!db) return [];
+		const rows = await new Promise((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE, 'readonly');
+			const req = tx.objectStore(IDB_STORE).getAll();
+			req.onsuccess = () => resolve(req.result || []);
+			req.onerror = () => reject(req.error);
+		});
+		db.close();
+		return rows;
+	} catch {
+		return [];
+	}
+}
+
+function sourceFromStored(row) {
+	const revive = (rec) => {
+		if (!rec) return undefined;
+		if (rec.bytes) return { name: rec.name, mime: rec.mime, bytes: new Uint8Array(rec.bytes) };
+		return rec;
+	};
+	const files = {};
+	if (row.files) {
+		for (const [name, rec] of Object.entries(row.files)) files[name] = revive(rec);
+	}
+	return {
+		id: row.id,
+		name: row.name,
+		format: row.format,
+		sessionOnly: !!row.sessionOnly,
+		transform: row.transform || null,
+		data: revive(row.data),
+		files: row.files ? files : undefined,
+		bytes: row.bytes ? new Uint8Array(row.bytes) : undefined
+	};
+}
+
+async function importFromSource(src) {
+	if (!src?.id) return null;
+	return gsImportModel({
+		id: src.id,
+		name: src.name,
+		format: src.format,
+		data: src.data,
+		files: src.files,
+		bytes: src.bytes,
+		blob: src.blob,
+		transform: src.transform,
+		sessionOnly: !!src.sessionOnly
+	});
+}
+
+function holdImportedModels() {
+	const held = [];
+	for (const handle of models.values()) {
+		if (!handle?.root?.parent) continue;
+		persistHandle(handle);
+		handle.root.parent.remove(handle.root);
+		held.push(handle);
+	}
+	return held;
+}
+
+function releaseImportedModels(held) {
+	const parent = worldParent();
+	for (const handle of held || []) {
+		if (!handle?.root) continue;
+		parent.add(handle.root);
+		models.set(handle.id, handle);
+	}
+}
+
+async function restoreMissingImportedModels() {
+	for (const src of [...sources.values()]) {
+		const live = models.get(src.id);
+		if (live?.root?.parent) continue;
+		try {
+			await importFromSource(src);
+		} catch (err) {
+			console.error('[gs import] could not restore', src.name, err);
+		}
+	}
+}
+
+async function restoreStoredImportedModels(ids) {
+	const want = ids ? new Set(ids) : null;
+	const rows = await readStoredModels();
+	for (const row of rows) {
+		if (want && !want.has(row.id)) continue;
+		if (models.get(row.id)?.root?.parent) continue;
+		const src = sourceFromStored(row);
+		sources.set(src.id, src);
+		try {
+			await importFromSource(src);
+		} catch (err) {
+			console.error('[gs import] could not reload stored model', src.name, err);
+		}
+	}
+	if (typeof hooks.onModelsChanged === 'function') hooks.onModelsChanged();
+}
+
+function dropImportedModelMemory() {
+	for (const id of [...models.keys()]) forget(id);
+	sources.clear();
+}
+
+function clearImportedModels() {
+	dropImportedModelMemory();
+	void clearStoredModels();
+}
+
+function importedModelManifest() {
+	return [...sources.values()].map((src) => ({
+		id: src.id,
+		name: src.name,
+		format: src.format,
+		sessionOnly: !!src.sessionOnly,
+		transform: src.transform || null
+	}));
 }
 
 function disposeObject(obj) {
@@ -705,8 +978,12 @@ function forget(id, { persist = false } = {}) {
 	if (handle.root?.parent) handle.root.parent.remove(handle.root);
 	disposeObject(handle.root);
 	models.delete(id);
-	if (persist && window.gsSessionCode?.removeWhere) {
-		window.gsSessionCode.removeWhere((code) => typeof code === 'string' && code.includes('gsImportModel(') && code.includes(`id: ${JSON.stringify(id)}`));
+	if (persist) {
+		sources.delete(id);
+		void deleteStoredModel(id);
+		if (window.gsSessionCode?.removeWhere) {
+			window.gsSessionCode.removeWhere((code) => typeof code === 'string' && code.includes('gsImportModel(') && code.includes(`id: ${JSON.stringify(id)}`));
+		}
 	}
 }
 
@@ -723,7 +1000,7 @@ function groupFiles(fileList) {
 			groups.push({ kind: 'scene', files: [f] });
 			continue;
 		}
-		if (/\.zip$/i.test(f.name) || /\.(glb|fbx|spz|splat|ksplat)$/i.test(f.name)) {
+		if (/\.zip$/i.test(f.name) || /\.(glb|vrm|fbx|spz|splat|ksplat)$/i.test(f.name)) {
 			used.add(f);
 			groups.push({ kind: 'solo', files: [f] });
 			continue;
@@ -805,10 +1082,22 @@ async function gsImportModel(opts = {}) {
 	if (models.has(id)) forget(id);
 
 	const recs = {};
-	if (opts.data) recs.data = opts.data;
-	if (opts.files) Object.assign(recs, opts.files);
+	if (opts.url) recs.data = { name, bytes: await fetchModelBytes(opts.url) };
+	if (opts.data) recs.data = await materializeRecord(opts.data, name);
+	if (opts.files) {
+		for (const [fileName, rec] of Object.entries(opts.files)) recs[fileName] = await materializeRecord(rec, fileName);
+	}
 	if (opts.bytes && !recs.data) recs.data = { name, bytes: opts.bytes instanceof Uint8Array ? opts.bytes : new Uint8Array(opts.bytes) };
-	if (!opts.data && !opts.files && !opts.bytes) throw new Error('gsImportModel: no data given');
+	if (!recs.data && !opts.files) {
+		const cached = sources.get(id) || sourceFromStored((await readStoredModels()).find((row) => row.id === id) || {});
+		if (cached?.data || cached?.files || cached?.bytes) {
+			if (cached.data) recs.data = cached.data;
+			if (cached.files) Object.assign(recs, cached.files);
+			if (cached.bytes && !recs.data) recs.data = { name, bytes: cached.bytes };
+			if (!opts.transform && cached.transform) opts = { ...opts, transform: cached.transform };
+		}
+	}
+	if (!recs.data && !Object.keys(recs).length) throw new Error('gsImportModel: no data given');
 
 	const loaded = await loadByFormat(
 		format,
@@ -836,14 +1125,13 @@ async function gsImportModel(opts = {}) {
 		splat: !!loaded.splat,
 		pointCloud: (loaded.format || format) === 'ply-points',
 		plyInfo: loaded.plyInfo || null,
-		sessionOnly: !!opts.sessionOnly,
+		sessionOnly: false,
 		transform: currentTransform(root)
 	};
 	models.set(id, handle);
+	rememberSource(id, { ...opts, data: recs.data || opts.data, files: opts.files ? recs : opts.files }, handle);
 
-	if (handle.sessionOnly) {
-		notify(`${name} loaded in this session only. ${SESSION_ONLY_NOTICE}`, '');
-	} else if (handle.pointCloud) {
+	if (handle.pointCloud) {
 		notify(`Imported ${name} as a point cloud (this .ply has no Gaussian splat properties).`, '');
 	} else {
 		const extra = handle.splat && handle.inner.numSplats ? ` · ${handle.inner.numSplats} splats` : '';
@@ -1179,19 +1467,32 @@ function embeddedRawBytes(data, files) {
 	return n;
 }
 
-async function addImportBlock({ id, name, format, data, files, transform }) {
+async function addImportBlock({ id, name, format, data, files, url, local, transform }) {
 	if (!window.gsSessionCode?.add) throw new Error('GS is still starting; try again in a moment');
-	if (embeddedRawBytes(data, files) > MAX_PERSIST_BYTES) {
+	if (!url && !local && embeddedRawBytes(data, files) > MAX_PERSIST_BYTES) {
 		throw new Error(`This model is too large to embed in the scene (limit ${MAX_PERSIST_BYTES / 1048576} MB).`);
 	}
-	const persistData = data ? persistableRecord(data) : undefined;
+	const persistData = !url && data ? persistableRecord(data) : undefined;
 	const persistFiles = files ? persistableFiles(files) : undefined;
-	const code = buildCodeBlock({ id, name, format, data: persistData, files: persistFiles, transform });
+	const code = buildCodeBlock({ id, name, format, data: persistData, files: persistFiles, url, local, transform });
 	await window.gsSessionCode.add(code);
 	// The block runs before a pose exists, so write the placed transform
 	// back now. Save and Re-run then restore this model where the user left it.
 	const handle = models.get(id);
 	if (handle) persistHandle(handle);
+}
+
+async function uploadImportRecords(recs, primary, multi) {
+	if (multi) {
+		const files = {};
+		for (const [fileName, rec] of Object.entries(recs)) {
+			const bytes = recordToBytes(rec);
+			files[fileName] = { name: fileName, mime: rec.mime || 'application/octet-stream', url: await uploadModelBytes(fileName, bytes) };
+		}
+		return { files };
+	}
+	const rec = recs[primary.name] || recs[Object.keys(recs)[0]];
+	return { url: await uploadModelBytes(primary.name, recordToBytes(rec)) };
 }
 
 async function importUserFiles(fileList) {
@@ -1214,8 +1515,16 @@ async function importUserFiles(fileList) {
 			const { recs, primary, format } = await recordsFromGroup(group, showProgress ? showImportProgress : null);
 			const id = newId();
 			const rawSize = rawSizeOf(recs);
-			const multi = format === 'obj' || (format === 'gltf' && group.files.length > 1);
-			if (rawSize <= MAX_PERSIST_BYTES) {
+			const multi = format === 'obj' || ((format === 'gltf' || format === 'vrm') && group.files.length > 1);
+			let uploaded = null;
+			try {
+				uploaded = await uploadImportRecords(recs, primary, multi);
+			} catch (err) {
+				console.warn('[gs import] cloud upload failed, keeping a local copy', err);
+			}
+			if (uploaded?.url || uploaded?.files) {
+				await addImportBlock({ id, name: primary.name, format, url: uploaded.url, files: uploaded.files });
+			} else if (rawSize <= MAX_PERSIST_BYTES) {
 				if (multi) await addImportBlock({ id, name: primary.name, format, files: recs });
 				else await addImportBlock({ id, name: primary.name, format, data: recs[primary.name] });
 			} else {
@@ -1227,9 +1536,9 @@ async function importUserFiles(fileList) {
 					data: recs[primary.name],
 					files: multi ? recs : undefined,
 					blob,
-					onProgress: showProgress ? showImportProgress : null,
-					sessionOnly: true
+					onProgress: showProgress ? showImportProgress : null
 				});
+				await addImportBlock({ id, name: primary.name, format, local: true });
 				if (typeof hooks.onModelsChanged === 'function') hooks.onModelsChanged();
 			}
 		} catch (err) {
@@ -1415,6 +1724,14 @@ function api() {
 		getMode: () => (transformCtrl ? transformCtrl.getMode() : 'translate'),
 		applyTransform,
 		persist: (id) => persistHandle(models.get(id)),
+		holdForRerun: holdImportedModels,
+		releaseAfterRerun: releaseImportedModels,
+		restoreMissing: restoreMissingImportedModels,
+		restoreStored: restoreStoredImportedModels,
+		clearAll: clearImportedModels,
+		dropMemory: dropImportedModelMemory,
+		manifest: importedModelManifest,
+		hasModels: () => [...models.values()].some((h) => h?.root?.parent) || sources.size > 0,
 		isDragging: () => dragging,
 		spark: {
 			get renderer() { return sparkRenderer; },

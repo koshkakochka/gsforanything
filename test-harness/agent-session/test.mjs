@@ -685,7 +685,7 @@ test('chat webhook fires for a browser message and pending lists it until gs_rep
 	const posts = [];
 	const hub = createAgentHub({
 		fetchImpl: async (url, init) => {
-			posts.push({ url, body: JSON.parse(init.body) });
+			posts.push({ url, headers: init.headers, body: JSON.parse(init.body) });
 			return { ok: true, status: 204 };
 		},
 	});
@@ -702,6 +702,8 @@ test('chat webhook fires for a browser message and pending lists it until gs_rep
 	}));
 	assert.equal(saved.status, 200);
 	assert.equal(saved.body.url, 'https://hooks.example/gs');
+	assert.equal(saved.body.chatWebhookHasSecret, false);
+	assert.equal(saved.body.secret, undefined);
 	const user = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
 		token: browser,
 		body: { role: 'user', text: 'make a blue cube' },
@@ -709,6 +711,7 @@ test('chat webhook fires for a browser message and pending lists it until gs_rep
 	assert.equal(user.status, 200);
 	assert.equal(posts.length, 1);
 	assert.equal(posts[0].url, 'https://hooks.example/gs');
+	assert.equal(posts[0].headers.authorization, undefined);
 	assert.equal(posts[0].body.text, 'make a blue cube');
 	assert.equal(posts[0].body.messageId, user.body.message.id);
 	assert.equal(posts[0].body.pairing.sessionId, id);
@@ -727,6 +730,143 @@ test('chat webhook fires for a browser message and pending lists it until gs_rep
 		body: { url: 'ftp://example.com/hook' },
 	}));
 	assert.equal(bad.status, 400);
+});
+
+function assertNoSecretLeak(value, secret) {
+	const text = JSON.stringify(value);
+	assert.equal(text.includes(secret), false, 'secret leaked in API payload');
+	assert.equal(Object.prototype.hasOwnProperty.call(value || {}, 'secret'), false);
+	assert.equal(Object.prototype.hasOwnProperty.call(value || {}, 'chatWebhookSecret'), false);
+}
+
+test('chat webhook secret is stored, sent as Bearer, and never echoed', async () => {
+	const secret = 'cursor-hook-key-do-not-leak';
+	const posts = [];
+	const hub = createAgentHub({
+		fetchImpl: async (url, init) => {
+			posts.push({ url, headers: { ...init.headers }, body: JSON.parse(init.body) });
+			return { ok: true, status: 204 };
+		},
+	});
+	const created = await handleAgentHttp(hub, req('POST', '/api/agent/sessions'));
+	const browser = created.body.browserToken;
+	const id = created.body.sessionId;
+	const paired = await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: created.body.pairingCode, agentName: 'Hookbot' },
+	}));
+	const agent = paired.body.agentToken;
+
+	const saved = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'https://hooks.example/secure', secret },
+	}));
+	assert.equal(saved.status, 200);
+	assert.equal(saved.body.url, 'https://hooks.example/secure');
+	assert.equal(saved.body.chatWebhookHasSecret, true);
+	assertNoSecretLeak(saved.body, secret);
+
+	const session = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}`, { token: browser }));
+	assert.equal(session.body.chatWebhook, 'https://hooks.example/secure');
+	assert.equal(session.body.chatWebhookHasSecret, true);
+	assertNoSecretLeak(session.body, secret);
+
+	const sceneMsg = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'wake the agent', channel: 'scene' },
+	}));
+	assert.equal(sceneMsg.status, 200);
+	assert.equal(posts.length, 1);
+	assert.equal(posts[0].headers.authorization, `Bearer ${secret}`);
+	assert.equal(posts[0].body.channel, 'scene');
+	assertNoSecretLeak(sceneMsg.body, secret);
+
+	const botMsg = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'GS_CHATBOT_TURN pete', channel: 'chatbot', botId: 'bot_1', botName: 'Pete' },
+	}));
+	assert.equal(botMsg.status, 200);
+	assert.equal(posts.length, 2);
+	assert.equal(posts[1].headers.authorization, `Bearer ${secret}`);
+	assert.equal(posts[1].body.channel, 'chatbot');
+	assertNoSecretLeak(botMsg.body, secret);
+
+	const events = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}/events?after=0`, { token: agent }));
+	assertNoSecretLeak(events.body, secret);
+
+	const urlOnly = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'https://hooks.example/secure-2' },
+	}));
+	assert.equal(urlOnly.status, 200);
+	assert.equal(urlOnly.body.url, 'https://hooks.example/secure-2');
+	assert.equal(urlOnly.body.chatWebhookHasSecret, true);
+	assertNoSecretLeak(urlOnly.body, secret);
+
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'still signed' },
+	}));
+	assert.equal(posts.at(-1).url, 'https://hooks.example/secure-2');
+	assert.equal(posts.at(-1).headers.authorization, `Bearer ${secret}`);
+
+	const restored = createAgentHub({
+		snapshot: hub.exportSnapshot(),
+		fetchImpl: async (url, init) => {
+			posts.push({ url, headers: { ...init.headers }, body: JSON.parse(init.body) });
+			return { ok: true, status: 204 };
+		},
+	});
+	const restoredView = await handleAgentHttp(restored, req('GET', `/api/agent/sessions/${id}`, { token: agent }));
+	assert.equal(restoredView.body.chatWebhookHasSecret, true);
+	assertNoSecretLeak(restoredView.body, secret);
+	await handleAgentHttp(restored, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'after restore' },
+	}));
+	assert.equal(posts.at(-1).headers.authorization, `Bearer ${secret}`);
+
+	const clearedSecret = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'https://hooks.example/secure-2', secret: '' },
+	}));
+	assert.equal(clearedSecret.status, 200);
+	assert.equal(clearedSecret.body.chatWebhookHasSecret, false);
+	assertNoSecretLeak(clearedSecret.body, secret);
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/messages`, {
+		token: browser,
+		body: { role: 'user', text: 'unsigned now' },
+	}));
+	assert.equal(posts.at(-1).headers.authorization, undefined);
+
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'https://hooks.example/secure-2', secret },
+	}));
+	const cleared = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: '' },
+	}));
+	assert.equal(cleared.status, 200);
+	assert.equal(cleared.body.url, '');
+	assert.equal(cleared.body.chatWebhookHasSecret, false);
+	assertNoSecretLeak(cleared.body, secret);
+	const afterClear = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${id}`, { token: agent }));
+	assert.equal(afterClear.body.chatWebhook, '');
+	assert.equal(afterClear.body.chatWebhookHasSecret, false);
+	assertNoSecretLeak(afterClear.body, secret);
+
+	const badSecret = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${id}/chat-webhook`, {
+		token: agent,
+		body: { url: 'https://hooks.example/secure', secret: 12 },
+	}));
+	assert.equal(badSecret.status, 400);
+
+	const info = await handleAgentHttp(hub, req('GET', '/api/agent'));
+	const route = info.body.routes.find((row) => row.path === '/api/agent/sessions/:id/chat-webhook');
+	assert.equal(route.body.secret, 'optional-bearer-key');
+	assert.match(route.note, /Authorization: Bearer/);
+	assert.match(route.note, /chatWebhookHasSecret/);
+	assertNoSecretLeak(info.body, secret);
 });
 
 test('theme tab sends external-agent replies through the theme applier', async () => {

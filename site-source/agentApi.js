@@ -69,7 +69,7 @@ function discovery(origin, hub, ephemeral, warningText) {
 			{ method: "POST", path: "/api/agent/sessions/:id/disconnect", who: "either", note: "Drops the agent token and the downloaded MCP token. The session stays so a new code can be issued." },
 			{ method: "POST", path: "/api/agent/sessions/:id/mcp", who: "browser", note: "Returns a bearer token for a downloaded MCP config. It does not use or clear the pairing code, and it does not mark the chat agent as connected." },
 			{ method: "POST", path: "/api/agent/sessions/:id/messages", who: "either", body: { role: "user|assistant|system", text: "...", channel: "scene|theme|chatbot (default scene)", botId: "optional chatbot id", botName: "optional chatbot name", clientId: "optional", waitFor: "user|assistant|system|any", waitMs: 20000 } },
-			{ method: "POST", path: "/api/agent/sessions/:id/chat-webhook", who: "either", body: { url: "https://example.com/gs-chat" }, note: "Optional wake-up URL. GS POSTs each new browser chat message. Empty url clears it." },
+			{ method: "POST", path: "/api/agent/sessions/:id/chat-webhook", who: "either", body: { url: "https://example.com/gs-chat", secret: "optional-bearer-key" }, note: "Optional wake-up URL. GS POSTs each new browser chat message. Pass secret to send Authorization: Bearer <secret> on that POST (needed by receivers that reject unsigned requests). Empty url clears the URL and any stored secret. Omitting secret keeps the stored secret; secret \"\" clears only the secret. GET /sessions/:id and this response include chatWebhookHasSecret and never echo the secret." },
 			{ method: "GET", path: "/api/agent/sessions/:id/chat-pending?channel=scene&after=<cursor>", who: "either", note: "User chat messages still waiting for an assistant reply. Does not block." },
 			{ method: "GET", path: "/api/agent/sessions/:id/events?after=<cursor>&waitMs=<ms>&waitFor=<role>&channel=<scene|theme>", who: "either", note: "Long-poll. Omit channel to receive every event. waitMs is capped at 20 seconds." },
 			{ method: "GET", path: "/api/agent/sessions/:id/stream?after=<cursor>", who: "either", note: "Server-sent events: hello, message, scene, status, ping." },
@@ -239,7 +239,11 @@ export async function handleAgentHttp(hub, req) {
 	if (action === "pairing" && method === "POST") return present(hub.issuePairing(sessionId, token), extra);
 	if (action === "mcp" && method === "POST") return present(hub.issueMcpAccess(sessionId, token), extra);
 	if (action === "disconnect" && method === "POST") return present(hub.disconnect(sessionId, token));
-	if (action === "chat-webhook" && method === "POST") return present(hub.setChatWebhook(sessionId, token, req.body?.url));
+	if (action === "chat-webhook" && method === "POST") {
+		const body = req.body && typeof req.body === "object" ? req.body : {};
+		const secret = Object.prototype.hasOwnProperty.call(body, "secret") ? body.secret : undefined;
+		return present(hub.setChatWebhook(sessionId, token, body.url, secret));
+	}
 	if (action === "chat-pending" && method === "GET") {
 		const channel = req.searchParams?.get("channel") || "scene";
 		const after = req.searchParams?.get("after") || "0";

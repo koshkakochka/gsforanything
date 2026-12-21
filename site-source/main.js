@@ -3764,6 +3764,8 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 		const sessionImports = importedModelFirstIndexes(sessionCodes).filter((i) => isImportedModelBlock(sessionCodes[i]));
 		for (const i of sceneImports) await executeVrCode(codes[i], sceneBlockKey(sc, i));
 		for (const i of sessionImports) await executeVrCode(sessionCodes[i], sessionBlockKey(i));
+		// Large imports have no code block. Put those back from the in-memory copy.
+		if (typeof window.gsModelImport?.restoreMissing === 'function') await window.gsModelImport.restoreMissing();
 		for (let i = 0; i < codes.length; i++) {
 			if (isImportedModelBlock(codes[i])) continue;
 			await executeVrCode(codes[i], sceneBlockKey(sc, i));
@@ -3908,6 +3910,7 @@ async function clearSceneContent() {
 	recenterOrbitPivot();
 	agentLink?.publishSceneLoaded?.();
 	agentRoster?.noteSceneChanged?.();
+	try { window.gsModelImport?.clearAll?.(); } catch (err) { console.error('imported model clear failed:', err); }
 	updateStatus('Scene cleared', 'connected');
 }
 
@@ -3924,6 +3927,9 @@ function setActiveScene(sc) {
 	sceneViewRemembered = false;
 	restoreSavedPlayback();
 	clearUserObjects();
+	// Drop the previous scene's in-memory import copies. IndexedDB stays so a
+	// saved scene can restore its own large models by id after its code runs.
+	try { window.gsModelImport?.dropMemory?.(); } catch (err) { console.error('imported model reset failed:', err); }
 	executedCodeBlocks = [];
 	activeScene = sc;
 	resetSceneChat();
@@ -4030,10 +4036,12 @@ function buildSceneData(name) {
 	// scene is saved, uploaded, or downloaded.
 	persistImportedModelTransforms();
 	const codeBlocks = [...(activeScene?.codeBlocks || []), ...executedCodeBlocks];
+	const importedModels = (typeof window.gsModelImport?.manifest === 'function') ? window.gsModelImport.manifest() : [];
 
 	return {
 		version: 1,
 		name,
+		...(importedModels.length ? { importedModels } : {}),
 		sceneMode: playbackSceneMode(sceneEnv.dim),
 		sceneModePreference: normalizeSceneModePreference(sceneModePreference),
 		scene2dView: normalizeScene2dView(scene2dView),
@@ -4282,6 +4290,12 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	// writes the viewer's saved Environment default.
 	const rememberedView = applyRememberedSceneView(data);
 	await runLoadedSceneCode(sc);
+	// Large imports are not embedded in the scene JSON. Put them back from
+	// this browser's stored copy when the saved scene lists them.
+	const storedIds = Array.isArray(data.importedModels) ? data.importedModels.map((row) => row?.id).filter(Boolean) : [];
+	if (storedIds.length && typeof window.gsModelImport?.restoreStored === 'function') {
+		await window.gsModelImport.restoreStored(storedIds);
+	}
 	renderDomSceneList();
 	if (!rememberedView) settleLoadedScene(sc);
 	else if (sceneEnv.dim === '2.5d') update25dCamera();
@@ -6197,7 +6211,7 @@ function renderImportedModels(host, models) {
 		name.title = name.textContent;
 		const sub = document.createElement('div');
 		sub.className = 'dchat-scene-dates';
-		sub.textContent = h.sessionOnly ? `${h.format || 'model'} · this session only` : (h.format || 'model');
+		sub.textContent = h.format || 'model';
 		meta.append(name, sub);
 		const btn = document.createElement('button');
 		btn.type = 'button';
@@ -10358,7 +10372,7 @@ function sceneIsBuilding() {
 function syncRerunButton() {
 	const btn = document.getElementById('gs-rerun-btn');
 	if (!btn) return;
-	const disabled = _rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode();
+	const disabled = _rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneCanRerun();
 	btn.disabled = disabled;
 	btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
 }
@@ -10366,12 +10380,13 @@ function syncRerunButton() {
 let _rerunBusy = false;
 
 async function rerunCurrentScene() {
-	if (_rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode()) return;
+	if (_rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneCanRerun()) return;
 	const sc = activeScene;
 	persistImportedModelTransforms();
 	const sceneCodes = (sc?.codeBlocks || []).map((block) => String(block));
 	const sessionCodes = executedCodeBlocks.map((block) => String(block));
-	if (!sceneCodes.length && !sessionCodes.length) return;
+	const hasImported = typeof window.gsModelImport?.hasModels === 'function' && window.gsModelImport.hasModels();
+	if (!sceneCodes.length && !sessionCodes.length && !hasImported) return;
 	const href = location.href;
 	_rerunBusy = true;
 	syncRerunButton();
@@ -10384,14 +10399,15 @@ async function rerunCurrentScene() {
 			}
 		}
 		_rerunHoldMode = true;
+		// Keep the already-loaded meshes. clearUserObjects would dispose them,
+		// and a large import has no gsImportModel block to load them again.
+		const heldModels = window.gsModelImport?.holdForRerun?.() || [];
 		clearUserObjects();
-		// Restore imported models before any vr-exec that searches the scene
-		// for them. Scene and session imports both run first; other blocks
-		// keep their original order after that.
-		const sceneImports = importedModelFirstIndexes(sceneCodes).filter((i) => isImportedModelBlock(sceneCodes[i]));
-		const sessionImports = importedModelFirstIndexes(sessionCodes).filter((i) => isImportedModelBlock(sessionCodes[i]));
-		for (const i of sceneImports) await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
-		for (const i of sessionImports) await executeVrCode(sessionCodes[i], sessionBlockKey(i));
+		window.gsModelImport?.releaseAfterRerun?.(heldModels);
+		if (typeof window.gsModelImport?.restoreMissing === 'function') await window.gsModelImport.restoreMissing();
+		// Imported models are already back. Run the other blocks after them so
+		// code that looks the model up finds it. Import blocks are skipped here
+		// because re-running them would dispose the model that was just kept.
 		if (sc) {
 			for (let i = 0; i < sceneCodes.length; i++) {
 				if (isImportedModelBlock(sceneCodes[i])) continue;
@@ -10421,6 +10437,11 @@ async function rerunCurrentScene() {
 
 function sceneHasCode() {
 	return (activeScene?.codeBlocks?.length || 0) + executedCodeBlocks.length > 0;
+}
+
+function sceneCanRerun() {
+	if (sceneHasCode()) return true;
+	return typeof window.gsModelImport?.hasModels === 'function' && window.gsModelImport.hasModels();
 }
 
 function enterEmptyMode(id) {
@@ -11229,6 +11250,7 @@ window.gsSessionCode = {
 		renderSceneViewToggle();
 		notifyCodeEditorExternalChange();
 		renderDomSceneList();
+		syncRerunButton();
 	},
 	removeWhere(match) {
 		let removed = 0;
@@ -15024,9 +15046,17 @@ initModelImport({
 	getArGizmoActive: () => !!(arGizmoVisible || arGizmoDragging),
 	isTextEntry,
 	keyMovesCamera: (code) => keyMovesActiveCamera(code),
-	onModelsChanged: () => renderDomSceneList(),
+	onModelsChanged: () => { renderDomSceneList(); syncRerunButton(); },
 	importSceneFile: (file) => loadSceneFile(file)
 });
+// A refresh starts with an empty scene. Put back models this browser stored,
+// including large files that were never embedded in scene JSON.
+if (!parseShareRoute().sceneId) {
+	window.gsModelImport?.restoreStored?.().then(() => {
+		renderDomSceneList();
+		syncRerunButton();
+	}).catch((err) => console.warn('stored model restore failed', err));
+}
 
 // Add welcome message
 displayMessages.push({ role: 'assistant', content: WELCOME_MSG });
