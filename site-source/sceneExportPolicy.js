@@ -63,6 +63,43 @@ export function publicSceneRecord(record, { isOwner = false } = {}) {
 	return { ...rest, allowExport: exportAllowed(record), isOwner: !!isOwner };
 }
 
+/** Header value, trimmed. Empty means the caller sent no owner key. */
+export function presentedOwnerKey(key) {
+	return typeof key === 'string' ? key.trim() : '';
+}
+
+/**
+ * Who may delete a Community scene. GS has no accounts: the creator is the
+ * browser that holds the owner key minted at upload. Missing key is 401.
+ * A wrong key, or a legacy record with no ownerKeyHash, is 403.
+ */
+export async function authorizeSceneDelete(record, key) {
+	const presented = presentedOwnerKey(key);
+	if (!presented) {
+		return { ok: false, status: 401, error: 'Owner key required to delete this scene' };
+	}
+	if (!(await isSceneOwner(record, presented))) {
+		return { ok: false, status: 403, error: "Only the scene's creator can delete it" };
+	}
+	return { ok: true };
+}
+
+/**
+ * Who may rename a Community scene. Same creator check as delete: the owner
+ * key minted at upload. Missing key is 401. A wrong key, or a legacy record
+ * with no ownerKeyHash, is 403.
+ */
+export async function authorizeSceneRename(record, key) {
+	const presented = presentedOwnerKey(key);
+	if (!presented) {
+		return { ok: false, status: 401, error: 'Owner key required to rename this scene' };
+	}
+	if (!(await isSceneOwner(record, presented))) {
+		return { ok: false, status: 403, error: "Only the scene's creator can rename it" };
+	}
+	return { ok: true };
+}
+
 // Embedding was removed. Old <iframe src="/embed/:id"> snippets
 // and links get a 302 to the scene's view-only share link (/s/:id), so they
 // still show the scene instead of breaking. 302 (not 301) so browsers don't

@@ -24,7 +24,8 @@ The same routes exist on the Cloudflare Worker (`worker/index.js`, production an
 | POST | `/api/community-scenes` | New id, new share link. Returns `ownerKey` once. |
 | GET | `/api/community-scenes` | List (no code, no owner hash). |
 | GET | `/api/community-scenes/:id` | Full record. `isOwner` if the owner key header matches. |
-| PATCH | `/api/community-scenes/:id` | Name, description, genre, `allowExport`. Does **not** replace code or the thumbnail. |
+| PATCH | `/api/community-scenes/:id` | Description and genre stay open. Renaming (`name`) and `allowExport` require `x-gs-owner-key`. A rename with no key is 401; a wrong key or a legacy record with no owner hash is 403. Does **not** replace code or the thumbnail. |
+| DELETE | `/api/community-scenes/:id` | Removes the scene and its stored assets. Requires `x-gs-owner-key`. Missing key is 401; a wrong key or a legacy record with no owner hash is 403. |
 | GET/PUT | `.../:id/hdri` | Custom HDRI bytes. PUT once, within 15 minutes of upload. |
 | GET | `.../:id/context`, `.../:id/thumb` | Creation context and thumbnail, stored beside the record. |
 
@@ -41,7 +42,7 @@ Records have `createdAt` and `updatedAt`. They do not have a `version`, and prev
 
 POST mints a random `ownerKey` and stores only its SHA-256 as `ownerKeyHash`. The browser saves the key in `localStorage` under `gs.ownedScenes` (`{ [id]: key }`) and sends it as `x-gs-owner-key`. `isSceneOwner` checks the hash. The hash is never returned.
 
-That check gates the export toggle and the `isOwner` flag on GET (so the creator can still export a no-export scene). Rename, description, and genre are not owner-gated. Client-supplied `ownerKey` / `ownerKeyHash` / `isOwner` on upload are stripped.
+That check gates the export toggle, renaming, deleting the scene, and the `isOwner` flag on GET (so the creator can still export a no-export scene). Description and genre are not owner-gated. Client-supplied `ownerKey` / `ownerKeyHash` / `isOwner` on upload are stripped. The Community scene page shows **Rename** and **Delete** only when this browser holds the owner key. Legacy uploads with no `ownerKeyHash` cannot be renamed or deleted.
 
 Agents can edit the live scene through the pairing API. They have no community upload tool.
 

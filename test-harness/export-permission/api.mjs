@@ -63,7 +63,8 @@ for (const [H, base] of HOSTS) {
   ok(`${H} PATCH allowExport without key refused`, (await patch(base, d.id, { allowExport: true })).status === 403);
   ok(`${H} PATCH allowExport with wrong key refused`, (await patch(base, d.id, { allowExport: true }, a.ownerKey)).status === 403);
   ok(`${H} still off`, (await (await get(base, d.id)).json()).allowExport === false);
-  const pr = await patch(base, d.id, { name: `perm-deny renamed ${stamp}` });
+  ok(`${H} rename without key refused`, (await patch(base, d.id, { name: `perm-deny renamed ${stamp}` })).status === 401);
+  const pr = await patch(base, d.id, { name: `perm-deny renamed ${stamp}` }, d.ownerKey);
   const prj = await pr.json();
   ok(`${H} rename (no key) keeps exports off`, pr.ok && prj.allowExport === false && (await (await get(base, d.id)).json()).allowExport === false);
   const on = await patch(base, d.id, { allowExport: true }, d.ownerKey);

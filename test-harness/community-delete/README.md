@@ -1,0 +1,19 @@
+# Community scene delete
+
+Owner-only delete for Community scenes. GS has no accounts: the creator is
+the browser that holds the owner key minted at upload (`x-gs-owner-key`).
+
+- `unit.mjs`: `authorizeSceneDelete` (401 without a key, 403 for a wrong key
+  or a legacy record with no hash).
+- `api.mjs`: Worker in-process mock KV, plus the in-memory Vercel Blob sim.
+  Unauthenticated and non-owner deletes are refused; the owner delete removes
+  the record, list row, thumbnail, comments, HDRI, and creation context.
+  Legacy scenes stay undeletable.
+- `ui.mjs`: Community scene page shows Delete only for an owned scene,
+  asks for confirmation, updates the list, and hides Delete for other scenes.
+
+```bash
+node unit.mjs
+node api.mjs
+node ui.mjs
+```

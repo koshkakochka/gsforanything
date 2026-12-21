@@ -1,6 +1,6 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
-import { allowExportFromBody, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
+import { allowExportFromBody, authorizeSceneDelete, authorizeSceneRename, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
@@ -767,6 +767,19 @@ async function saveCommunityThumbnail(env, id, record, parsed, mode) {
   await env.SCENES.put("cs-index", JSON.stringify(next));
   const fields = versionedThumbFields(id, true, record.version, rev);
   return { thumbUrl: fields.thumbUrl, thumbRev: rev };
+}
+
+async function deleteCommunitySceneAssets(env, id) {
+  await env.SCENES.delete(`cs:${id}`);
+  await env.SCENES.delete(contextKey(id));
+  await env.SCENES.delete(thumbKey(id));
+  await env.SCENES.delete(hdriKey(id));
+  await env.SCENES.delete(previousVersionsKey(id));
+  await env.SCENES.delete(commentsKey(id));
+  const thumbs = await env.SCENES.list({ prefix: `scene:${id}:thumb` });
+  for (const k of thumbs.keys || []) await env.SCENES.delete(k.name);
+  const index = await readIndex(env, "cs-index");
+  await env.SCENES.put("cs-index", JSON.stringify(index.filter((s) => s.id !== id)));
 }
 
 // Keep the last few replaced copies beside the record (not inside it, so a
@@ -1603,8 +1616,12 @@ async function handleApi(request, env) {
     if (!record) return json({ error: "Scene not found" }, 404);
     if (body == null || (body.name == null && body.allowExport == null && body.description == null && body.genre == null && body.subGenre == null)) return json({ error: "Missing name" }, 400);
     const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
-    // Only the uploader (owner key) can change the export setting.
-    // Descriptions are editable by anyone, same as rename; sanitize + rate/size-guard them.
+    // Only the uploader (owner key) can rename or change the export setting.
+    // Descriptions and genres stay editable by anyone; sanitize + rate/size-guard them.
+    if (body.name != null) {
+      const renameAuth = await authorizeSceneRename(record, request.headers.get(OWNER_KEY_HEADER));
+      if (!renameAuth.ok) return json({ error: renameAuth.error }, renameAuth.status);
+    }
     if (body.allowExport != null && !isOwner) {
       return json({ error: "Only the scene's creator can change its export setting" }, 403);
     }
@@ -1654,6 +1671,25 @@ async function handleApi(request, env) {
       ...genreListFields(record),
       ...sceneUrls(request, id),
     });
+  }
+
+  // Only the original uploader (x-gs-owner-key) may delete a Community scene.
+  // Legacy records with no ownerKeyHash cannot be deleted by anyone.
+  if (sceneIdMatch && method === "DELETE") {
+    const missing = requireStore(env);
+    if (missing) return missing;
+    const id = decodeURIComponent(sceneIdMatch[1]);
+    if (!SCENE_ID_RE.test(id)) return json({ error: "Scene not found" }, 404);
+    const record = await kvGetJson(env, `cs:${id}`);
+    if (!record) return json({ error: "Scene not found" }, 404);
+    const auth = await authorizeSceneDelete(record, request.headers.get(OWNER_KEY_HEADER));
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
+    try {
+      await deleteCommunitySceneAssets(env, id);
+    } catch (error) {
+      return json({ error: error.message }, 500);
+    }
+    return json({ ok: true, id });
   }
 
   if (path === "/api/community-themes" && method === "POST") {
