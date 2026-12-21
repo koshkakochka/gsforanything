@@ -142,6 +142,9 @@ check("worker update rejects non-owners", workerSource.includes("Only the scene'
 check("worker delete rejects non-owners", workerSource.includes("Only the scene's creator can delete it"));
 check("worker owner check accepts the signed-in owner", workerSource.includes("sceneOwnedByUser(record, updater)") && workerSource.includes("sceneOwnedByUser(record, deleter)"));
 
+const uiSource = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../../site-source/userAccountUi.js", import.meta.url), "utf8"));
+check("header Sign in button is not forced to the 24px icon width", uiSource.includes("#desktop-chat-header-buttons #gs-account-btn { width: auto;"));
+
 if (failures.length) {
 	console.error(failures.join("\n"));
 	process.exit(1);
