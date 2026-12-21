@@ -74,7 +74,7 @@ function chatbotReplyText(raw) {
 	return trimmed;
 }
 
-export function installChatbots({ getBackend, getAgent } = {}) {
+export function installChatbots({ getBackend, getAgent, getRoster } = {}) {
 	const bots = new Map();
 	let seq = 0;
 	let view = "group";
@@ -177,6 +177,44 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			btn.disabled = !ordered().length && !sending;
 			btn.textContent = sending && chatbotAbort ? "Stop" : "Send";
 		}
+		renderBotAgent();
+		const book = roster();
+		book?.render?.();
+		if (book && !book._chatbotsBound) {
+			book._chatbotsBound = true;
+			book.onChange?.(() => render());
+		}
+	}
+
+	function roster() {
+		return typeof getRoster === "function" ? getRoster() : null;
+	}
+
+	function renderBotAgent() {
+		const label = document.getElementById("gs-chatbots-bot-agent-label");
+		const select = document.getElementById("gs-chatbots-bot-agent");
+		const bot = view === "group" ? null : bots.get(view);
+		if (label) label.hidden = !bot;
+		if (!select || !bot) return;
+		const book = roster();
+		const agents = book?.listAgents?.() || [{ id: "main", paired: false, agentName: "" }];
+		const saved = roster()?.assignmentFor?.(bot);
+		const previous = bot.agentChoice && bot.agentChoice !== "default"
+			? bot.agentChoice
+			: (saved && saved !== (roster()?.defaultAgentId?.() || "main") ? saved : (bot.agentChoice || "default"));
+		select.innerHTML = "";
+		const add = (value, text) => {
+			const opt = document.createElement("option");
+			opt.value = value;
+			opt.textContent = text;
+			select.appendChild(opt);
+		};
+		add("default", "Use the default chatbot agent");
+		for (const agent of agents) {
+			const name = agent.paired ? (agent.agentName || "External agent") : (agent.pairingCode ? `Waiting: ${agent.pairingCode}` : "Not connected");
+			add(agent.id, agent.id === "main" ? `Main chat · ${name}` : name);
+		}
+		select.value = [...select.options].some((opt) => opt.value === previous) ? previous : "default";
 	}
 
 	function useAgent() {
@@ -255,19 +293,26 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		return { text: reply, toolCalls };
 	}
 
+	function agentLinkFor(bot) {
+		const book = roster();
+		if (book?.linkForBot) return book.linkForBot(bot);
+		return typeof getAgent === "function" ? getAgent() : null;
+	}
+
 	async function askAgent(bot) {
-		const link = typeof getAgent === "function" ? getAgent() : null;
+		const link = agentLinkFor(bot);
 		if (!link?.isPaired?.()) {
-			throw new Error("No external agent is paired. Use Pair agent, or choose a built-in chatbot model.");
+			throw new Error("No external agent is paired for this chatbot. Pair one on the Chatbots tab, use the main chat agent, or choose a built-in chatbot model.");
 		}
 		const payload = {
 			id: bot.id,
 			name: bot.name,
+			agentId: roster()?.assignmentFor?.(bot) || "main",
 			systemPrompt: bot.systemPrompt,
 			messages: bot.messages.filter((message) => !message.pending).map((message) => ({ role: message.role === "user" ? "user" : "assistant", content: message.text })),
 		};
-		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Do not include vr-exec.`;
-		const raw = await link.waitForAssistant("user", text, 20000, { channel: "chatbot" });
+		const text = `GS_CHATBOT_TURN\n${JSON.stringify(payload)}\nReply with gs_chatbot_reply. text is this bot's next line only. Pass botId ${bot.id}. Do not include vr-exec.`;
+		const raw = await link.waitForAssistant("user", text, 20000, { channel: "chatbot", botId: bot.id, botName: bot.name });
 		const reply = chatbotReplyText(raw);
 		if (!reply) throw new Error("The external agent returned nothing.");
 		bot.model = "agent";
@@ -443,11 +488,20 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			voice: opts.voice ? String(opts.voice).slice(0, 80) : "",
 			rate: Number.isFinite(Number(opts.rate)) && Number(opts.rate) > 0 ? Number(opts.rate) : 1,
 			entity: null,
+			agentChoice: "default",
 		};
+		bots.set(bot.id, bot);
+		if (opts.agent) applyAgentChoice(bot, opts.agent);
+		else {
+			const saved = roster()?.assignmentFor?.(bot);
+			if (saved) bot.agentChoice = saved === (roster()?.defaultAgentId?.() || "main") ? "default" : saved;
+		}
 		const handle = {
 			id: bot.id,
 			name: bot.name,
 			get model() { return bot.model; },
+			get agent() { return roster()?.assignmentFor?.(bot) || bot.agentChoice || "main"; },
+			setAgent(agentId) { return applyAgentChoice(bot, agentId); },
 			send(text) { return sendTo(bot, String(text || "")); },
 			say(text) { return sendTo(bot, String(text || "")); },
 			on(event, fn) {
@@ -470,6 +524,15 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		return handle;
 	}
 
+	function applyAgentChoice(bot, agentId) {
+		const choice = String(agentId || "default").trim() || "default";
+		bot.agentChoice = choice;
+		const book = roster();
+		if (book?.assignBot) book.assignBot(bot, choice);
+		render();
+		return bot.agentChoice;
+	}
+
 	function remove(idOrName) {
 		const bot = find(idOrName);
 		if (!bot) return false;
@@ -487,10 +550,27 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 
 	const api = {
 		create,
-		list() { return ordered().map((bot) => ({ id: bot.id, name: bot.name, model: bot.model })); },
+		list() {
+			return ordered().map((bot) => ({
+				id: bot.id,
+				name: bot.name,
+				model: bot.model,
+				agent: roster()?.assignmentFor?.(bot) || bot.agentChoice || "main",
+			}));
+		},
 		get(idOrName) {
 			const bot = find(idOrName);
 			return bot ? bot.handle : null;
+		},
+		agents() { return roster()?.listAgents?.() || []; },
+		assignAgent(idOrName, agentId) {
+			const bot = find(idOrName);
+			if (!bot) return null;
+			return applyAgentChoice(bot, agentId);
+		},
+		defaultAgent(agentId) {
+			if (agentId == null) return roster()?.defaultAgentId?.() || "main";
+			return roster()?.assignDefault?.(agentId) || "main";
 		},
 		remove,
 		clear,
@@ -586,11 +666,10 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	bindFold("gs-chatbots-agent-toggle", "gs-chatbots-agent-row");
 	bindFold("gs-chatbots-mcp-toggle", "gs-chatbots-mcp-row");
 
-	document.getElementById("gs-chatbots-pair")?.addEventListener("click", () => {
-		const connect = document.getElementById("desktop-agent-connect");
-		const newer = document.getElementById("desktop-agent-new");
-		if (connect && !connect.hidden) connect.click();
-		else if (newer && !newer.hidden) newer.click();
+	document.getElementById("gs-chatbots-bot-agent")?.addEventListener("change", (event) => {
+		const bot = view === "group" ? null : bots.get(view);
+		if (!bot) return;
+		applyAgentChoice(bot, event.target.value);
 	});
 	const mcpBox = document.getElementById("gs-chatbots-use-mcp");
 	if (mcpBox) {
@@ -638,6 +717,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 
 	window.GS = window.GS || {};
 	window.GS.chatbots = api;
+	window.addEventListener("gs-chatbot-agents", () => render());
 	render();
 	return api;
 }

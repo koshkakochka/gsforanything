@@ -741,3 +741,85 @@ test('theme tab sends external-agent replies through the theme applier', async (
 	assert.match(link, /hooks\.onThemeAssistant\?\.\(message\.text/);
 	assert.equal(link.includes('executeVrCode'), false);
 });
+
+test('two sessions stay independent and chatbot turns keep botId', async () => {
+	const hub = createAgentHub({ storeLabel: 'memory' });
+	const main = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	const bots = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions'))).body;
+	assert.notEqual(main.sessionId, bots.sessionId);
+	const mainAgent = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: main.pairingCode, agentName: 'Scene agent' },
+	}))).body;
+	const botAgent = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: bots.pairingCode, agentName: 'Bot agent' },
+	}))).body;
+
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${main.sessionId}/messages`, {
+		token: main.browserToken,
+		body: { role: 'user', text: 'add a red box' },
+	}));
+	const pete = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${bots.sessionId}/messages`, {
+		token: bots.browserToken,
+		body: { role: 'user', text: 'GS_CHATBOT_TURN pete', channel: 'chatbot', botId: 'bot_1', botName: 'Pete' },
+	}));
+	assert.equal(pete.status, 200);
+	assert.equal(pete.body.message.botId, 'bot_1');
+	assert.equal(pete.body.message.botName, 'Pete');
+	const mira = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${bots.sessionId}/messages`, {
+		token: bots.browserToken,
+		body: { role: 'user', text: 'GS_CHATBOT_TURN mira', channel: 'chatbot', botId: 'bot_2', botName: 'Mira' },
+	}));
+	assert.equal(mira.body.message.botId, 'bot_2');
+
+	const mainEvents = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${main.sessionId}/events?after=0`, {
+		token: mainAgent.agentToken,
+	}));
+	assert.equal(mainEvents.body.events.some((ev) => ev.message?.channel === 'chatbot'), false);
+	assert.equal(mainEvents.body.events.some((ev) => ev.message?.text === 'add a red box'), true);
+
+	const pending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${bots.sessionId}/chat-pending?channel=chatbot`, {
+		token: botAgent.agentToken,
+	}));
+	assert.deepEqual(pending.body.messages.map((row) => row.botId), ['bot_1', 'bot_2']);
+
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${bots.sessionId}/messages`, {
+		token: botAgent.agentToken,
+		body: { role: 'assistant', text: 'Aye.', channel: 'chatbot', botId: 'bot_1', botName: 'Pete' },
+	}));
+	const still = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${bots.sessionId}/chat-pending?channel=chatbot`, {
+		token: botAgent.agentToken,
+	}));
+	assert.deepEqual(still.body.messages.map((row) => row.botId), ['bot_2']);
+
+	const bad = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${bots.sessionId}/messages`, {
+		token: bots.browserToken,
+		body: { role: 'user', text: 'nope', channel: 'chatbot', botId: 'bad id' },
+	}));
+	assert.equal(bad.status, 400);
+
+	const gone = await handleAgentHttp(hub, req('DELETE', `/api/agent/sessions/${bots.sessionId}`, { token: bots.browserToken }));
+	assert.equal(gone.body.deleted, true);
+	const missing = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${bots.sessionId}`, { token: bots.browserToken }));
+	assert.equal(missing.status, 404);
+	const stillMain = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${main.sessionId}`, { token: main.browserToken }));
+	assert.equal(stillMain.status, 200);
+	assert.equal(stillMain.body.paired, true);
+});
+
+test('worker memory hub can create two agent sessions', async () => {
+	const worker = (await import('../../worker/index.js')).default;
+	const first = await worker.fetch(new Request('https://gs.example/api/agent/sessions', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+	}), {});
+	const second = await worker.fetch(new Request('https://gs.example/api/agent/sessions', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+	}), {});
+	const a = await first.json();
+	const b = await second.json();
+	assert.equal(first.status, 200);
+	assert.equal(second.status, 200);
+	assert.notEqual(a.sessionId, b.sessionId);
+	const discovery = await worker.fetch(new Request('https://gs.example/api/agent'), {});
+	const doc = await discovery.json();
+	assert.match(doc.channels.chatbot, /botId/);
+});
