@@ -789,10 +789,10 @@ async function callTool(name, args = {}) {
 	if (name === "gs_pair") return cmdPair({ code: args.pairingCode, base: args.baseUrl, name: args.agentName || "External agent", _: [] });
 	if (name === "gs_status") return cmdStatus();
 	if (name === "gs_prompts") return cmdPrompts({ base: args.baseUrl });
-	if (name === "gs_transcript" || name === "gs_wait") return cmdWait({ after: args.after || 0, wait: args.waitFor || "", timeout: args.timeoutMs || 20000, channel: args.channel || "" });
-	if (name === "gs_reply") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", _: ["reply"] }, "assistant");
-	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", _: ["send"] }, args.role || "user");
-	if (name === "gs_mirror") return cmdMirror({ "user-text": args.userText || "", "reply-text": args.replyText || "", channel: args.channel || "" });
+	if (name === "gs_transcript" || name === "gs_wait") return cmdWait({ after: args.after || 0, wait: args.waitFor || "", timeout: args.timeoutMs || 20000, channel: args.channel || "", chatbotId: args.chatbotId || args.botId || "", chatbotName: args.chatbotName || args.botName || "", replyTo: args.replyTo || "" });
+	if (name === "gs_reply") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", chatbotId: args.chatbotId || args.botId || "", chatbotName: args.chatbotName || args.botName || "", replyTo: args.replyTo || "", _: ["reply"] }, "assistant");
+	if (name === "gs_send") return cmdSend({ text: args.text, wait: args.waitFor || "", timeout: args.timeoutMs || 0, channel: args.channel || "", chatbotId: args.chatbotId || args.botId || "", chatbotName: args.chatbotName || args.botName || "", replyTo: args.replyTo || "", _: ["send"] }, args.role || "user");
+	if (name === "gs_mirror") return cmdMirror({ "user-text": args.userText || "", "reply-text": args.replyText || "", channel: args.channel || "", chatbotId: args.chatbotId || args.botId || "", chatbotName: args.chatbotName || args.botName || "", replyTo: args.replyTo || "" });
 	if (name === "gs_scene") return cmdScene();
 	if (name === "gs_generate_model") return cmdGenerateModel(args);
 	if (name === "gs_model_status") return cmdModelStatus({ id: args.id });
