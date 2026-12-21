@@ -983,8 +983,6 @@ let sceneFileExtension = 'vrscene';
 let scenePanelSubTab = 'scenes'; // 'scenes' | 'code' | 'community' - see SCENE_PANEL_SUB_TABS
 let communityScenesCache = []; // last-fetched list
 let communityListTotal = 0;
-let communityListLoading = null;
-const COMMUNITY_PAGE_SIZE = 24;
 let communityThemesCache = [];
 let communitySection = 'scenes'; // Community tab: 'scenes' | 'genres' | 'themes'
 let communityGenreFilter = { mode: 'all' };
@@ -1212,6 +1210,8 @@ refocusBtn.addEventListener('click', (e) => {
 });
 xrModeToggle.parentNode.insertBefore(rerunBtn, xrModeToggle);
 if (gsDock) gsDock.insertBefore(refocusBtn, rerunBtn);
+const clearSceneBtn = document.getElementById('dchat-clear-scene-btn');
+if (gsDock && clearSceneBtn) gsDock.insertBefore(clearSceneBtn, rerunBtn.nextSibling);
 // The mode Enter will start: the saved choice when this device supports it,
 // else the one it does support.
 function effectiveXrMode() {
@@ -4766,13 +4766,12 @@ function applyCommunityPage(data, replace) {
 function refreshCommunityScenes() {
 	if (!dchatCommunityList) return;
 	dchatCommunityList.innerHTML = '<div class="dchat-scene-empty">Loading...</div>';
-	communityListLoading = null;
-	fetch(`/api/community-scenes?offset=0&limit=${COMMUNITY_PAGE_SIZE}`)
+	// Full metadata is small. Previews load only for the 10 scenes on the current page.
+	fetch('/api/community-scenes')
 		.then(res => res.json().then(data => ({ ok: res.ok, data })))
 		.then(({ ok, data }) => {
 			if (!ok || data.error) throw new Error(data.error || 'Failed to list community scenes');
 			applyCommunityPage(data, true);
-			loadMoreCommunityScenes();
 		})
 		.catch(err => {
 			dchatCommunityList.innerHTML = '';
@@ -4782,30 +4781,6 @@ function refreshCommunityScenes() {
 			dchatCommunityList.appendChild(empty);
 		});
 }
-
-function loadMoreCommunityScenes() {
-	if (communityListTotal > 0 && communityScenesCache.length >= communityListTotal) return Promise.resolve(false);
-	if (communityListLoading) return communityListLoading;
-	const offset = communityScenesCache.length;
-	let job;
-	job = fetch(`/api/community-scenes?offset=${offset}&limit=${COMMUNITY_PAGE_SIZE}`)
-		.then(res => res.json().then(data => ({ ok: res.ok, data })))
-		.then(({ ok, data }) => {
-			if (!ok || data.error) return false;
-			const before = communityScenesCache.length;
-			applyCommunityPage(data, false);
-			if (communityScenesCache.length > before && communityScenesCache.length < communityListTotal) {
-				communityListLoading = null;
-				return loadMoreCommunityScenes();
-			}
-			return communityScenesCache.length > before;
-		})
-		.catch(() => false)
-		.finally(() => { if (communityListLoading === job) communityListLoading = null; });
-	communityListLoading = job;
-	return job;
-}
-
 
 /** Short local datetime for Community list meta (browser locale / TZ). */
 function formatCommunityDate(iso) {
@@ -5247,7 +5222,6 @@ function fillCommunitySceneList(container, scenes, { emptyText } = {}) {
 		totalCount: container && container.id === 'dchat-community-genres-list'
 			? scenes.length
 			: (communityListTotal || scenes.length),
-		onNearEnd: () => { loadMoreCommunityScenes(); },
 	});
 }
 
@@ -8991,6 +8965,10 @@ function placeRefocusButton() {
 	const rerun = document.getElementById('gs-rerun-btn');
 	if (btn.parentNode !== dock || (rerun && btn.nextSibling !== rerun)) {
 		dock.insertBefore(btn, rerun && rerun.parentNode === dock ? rerun : dock.firstChild);
+	}
+	const clear = document.getElementById('dchat-clear-scene-btn');
+	if (clear && rerun && rerun.parentNode === dock && clear.previousSibling !== rerun) {
+		dock.insertBefore(clear, rerun.nextSibling);
 	}
 }
 window.addEventListener('resize', () => placeRefocusButton());
@@ -13860,7 +13838,7 @@ dchatColorPicker.addEventListener('input', () => {
 });
 dchatResetCameraBtn.addEventListener('click', resetCameraView);
 // Same confirm and clear as before (scenes:clear → clearSceneContent). The
-// button lives on the Environment tab now, not in the Scenes button list.
+// button lives in the window top bar, next to Refocus and Re-run.
 document.getElementById('dchat-clear-scene-btn')?.addEventListener('click', () => handleMenuAction('scenes:clear'));
 
 // Scenes / Community tabs: shared button specs (SCENES_BUTTONS,

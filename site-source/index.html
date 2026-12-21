@@ -289,9 +289,43 @@
 		/* Refocus stays in the chat header next to Re-run. */
 		#gs-refocus {
 			min-width: 44px;
+			min-height: 44px !important;
+			height: 44px !important;
 			font-weight: 700;
 		}
 		#gs-dock #gs-refocus::before { display: none; }
+		/* Clear all from scene sits with Refocus and Re-run in the top bar. */
+		#gs-dock #dchat-clear-scene-btn {
+			min-width: 44px;
+			min-height: 44px !important;
+			height: 44px !important;
+			font-weight: 700;
+		}
+		#gs-dock #dchat-clear-scene-btn::before { display: none; }
+		/* Default window and phones: the three actions take their own row so
+		   the long Clear label stays readable and does not collide with Sign in. */
+		html.gs-phone #desktop-chat-header { flex-wrap: wrap; }
+		html.gs-phone #gs-dock {
+			order: 3;
+			flex: 1 0 100%;
+			margin: 0 !important;
+			justify-content: flex-start;
+			flex-wrap: wrap;
+			gap: 8px;
+		}
+		@container desktop-chat (max-width: 560px) {
+			#desktop-chat-header { flex-wrap: wrap; }
+			#gs-dock {
+				order: 3;
+				flex: 1 0 100%;
+				margin: 0 !important;
+				justify-content: flex-start;
+				flex-wrap: wrap;
+				gap: 8px;
+			}
+			/* Status-only VR pill would wrap under the scene actions. */
+			#gs-dock #XRButton[data-xr-state="unavailable"] { display: none !important; }
+		}
 
 		#gs-dock #XRButton::before,
 		#gs-dock .gs-dock-btn::before,
@@ -1258,13 +1292,6 @@
 		}
 		.dchat-origin-fields .dchat-origin-snap { justify-content: flex-start; cursor: pointer; user-select: none; }
 		#dchat-origin-readout { margin-top: 8px; font-size: 12px; color: rgba(255, 255, 255, 0.7); }
-		/* Same full-width secondary button as Reset origin / Reset Camera View.
-		   Phones already lift every .dchat-btn to 44px. */
-		#dchat-clear-scene .dchat-btn {
-			width: 100%;
-			box-sizing: border-box;
-			white-space: normal;
-		}
 		html.gs-phone #dchat-origin-gizmo { width: 200px; height: 200px; }
 		html.gs-phone .dchat-origin-fields input[type="number"] { width: 88px; }
 
@@ -2087,6 +2114,27 @@
 			gap: clamp(10px, 2cqi, 16px);
 		}
 		.gs-store-grid .gs-store-tile { width: 100%; flex: none; }
+		.gs-store-pager {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			gap: 8px;
+			flex-wrap: wrap;
+			margin: 0;
+		}
+		.gs-store-pager .dchat-btn {
+			flex: 0 0 auto;
+			min-width: 72px;
+			min-height: 36px;
+			height: 36px;
+			padding: 0 12px;
+		}
+		.gs-store-page-label {
+			color: #d5d7e4;
+			font-size: 13px;
+			font-weight: 600;
+			white-space: nowrap;
+		}
 		.gs-store-count { color: #b7b9c8; font-size: 13px; flex: 0 0 auto; }
 		.gs-store-detail-layout { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 		.gs-store-detail-art { width: 100%; max-height: min(56cqb, 52dvh, 460px); border-radius: 14px; }
@@ -4436,7 +4484,8 @@
 			     before Exit VR) and, only inside a VR session (this window is
 			     the VR menu), a big red Exit VR button. Version and Cardboard
 			     VR are in the Meta Settings tab. -->
-			<div id="gs-dock" role="toolbar" aria-label="Re-run and VR">
+			<div id="gs-dock" role="toolbar" aria-label="Scene actions and VR">
+				<button type="button" id="dchat-clear-scene-btn" class="gs-dock-btn" data-action="scenes:clear" title="Clear all from scene" aria-label="Clear all from scene">Clear all from scene</button>
 				<button type="button" id="gs-exit-vr-btn" class="gs-dock-btn" title="Leave the VR session" aria-label="Exit VR">Exit VR</button>
 			</div>
 			<div id="desktop-chat-header-buttons">
@@ -4753,10 +4802,6 @@
 					</div>
 					<div id="dchat-origin-readout" aria-live="polite">Not rotated</div>
 					<button type="button" id="dchat-origin-reset" class="dchat-btn secondary" style="width:100%;margin-top:8px">Reset origin</button>
-				</div>
-				<div id="dchat-clear-scene">
-					<div class="dchat-section-label" style="margin-bottom:8px">Scene</div>
-					<button type="button" id="dchat-clear-scene-btn" class="dchat-btn secondary" data-action="scenes:clear">Clear All From Scene</button>
 				</div>
 			</div>
 		</div>

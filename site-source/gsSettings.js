@@ -331,12 +331,12 @@ export function installGsSettings() {
 
 	registerAction({
 		id: 'env.clearScene',
-		group: 'Environment',
+		group: 'Scene',
 		label: 'Clear scene',
 		aliases: ['clear scene', 'clear all from scene', 'empty the scene'],
 		run: () => {
 			if (!click('#dchat-clear-scene-btn')) return { ok: false, error: 'Clear scene is not on the page.' };
-			return 'Opened the Clear scene confirmation, the same one as Environment → Clear All From Scene.';
+			return 'Opened the Clear scene confirmation, the same one as the top-bar Clear all from scene button.';
 		},
 	});
 

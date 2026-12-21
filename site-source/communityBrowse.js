@@ -6,6 +6,7 @@ import { COMMENT_MAX, DISPLAY_NAME_MAX, COMMENT_NAME_STORAGE_KEY } from './commu
 import { formatGenre, storeCategoryById, storeCategoryOf, STORE_CATEGORIES, STORE_OTHER } from './sceneGenre.js';
 
 const MODE_LABEL = { '2d': '2D', '2.5d': '2.5D', '3d': '3D' };
+const STORE_PAGE_SIZE = 10;
 export function communityDisplayName() {
 	try { return (localStorage.getItem(COMMENT_NAME_STORAGE_KEY) || '').trim(); } catch { return ''; }
 }
@@ -242,8 +243,23 @@ function sortScenes(list, order) {
 }
 
 function storeState(container) {
-	if (!container._gsStore) container._gsStore = { detailId: '', chip: 'all', grid: false };
+	if (!container._gsStore) container._gsStore = { detailId: '', chip: 'all', grid: false, page: 0 };
+	if (!Number.isFinite(container._gsStore.page) || container._gsStore.page < 0) container._gsStore.page = 0;
 	return container._gsStore;
+}
+
+function resetStorePage(container) {
+	if (container) storeState(container).page = 0;
+}
+
+function releaseStorePreviews(container) {
+	if (!container) return;
+	container._gsPreviewEpoch = (container._gsPreviewEpoch || 0) + 1;
+	for (const img of container.querySelectorAll('img')) {
+		img.onload = null;
+		img.onerror = null;
+		img.removeAttribute('src');
+	}
 }
 
 function readOrder() {
@@ -313,12 +329,18 @@ function bindStoreChrome() {
 	const when = document.getElementById('gs-store-when');
 	if (search) search.addEventListener('input', () => {
 		const list = document.getElementById('dchat-community-list');
-		if (list) storeState(list).detailId = '';
+		if (list) {
+			storeState(list).detailId = '';
+			resetStorePage(list);
+		}
 		rerenderStore();
 	});
 	if (when) when.addEventListener('change', () => {
 		const list = document.getElementById('dchat-community-list');
-		if (list) storeState(list).detailId = '';
+		if (list) {
+			storeState(list).detailId = '';
+			resetStorePage(list);
+		}
 		rerenderStore();
 	});
 	document.querySelectorAll('#gs-store-order button').forEach((btn) => {
@@ -329,7 +351,10 @@ function bindStoreChrome() {
 				b.setAttribute('aria-pressed', on ? 'true' : 'false');
 			});
 			const list = document.getElementById('dchat-community-list');
-			if (list) storeState(list).detailId = '';
+			if (list) {
+				storeState(list).detailId = '';
+				resetStorePage(list);
+			}
 			rerenderStore();
 		});
 	});
@@ -349,6 +374,7 @@ function bindStoreChrome() {
 			state.chip = id;
 			state.grid = false;
 			state.detailId = '';
+			state.page = 0;
 			rerenderStore();
 		});
 		chips.appendChild(b);
@@ -367,7 +393,7 @@ function paintChips(active) {
 	});
 }
 
-function artBox(cs, hooks, { eager = false } = {}) {
+function artBox(cs, hooks, { eager = false, epoch = 0, host = null } = {}) {
 	const art = document.createElement('div');
 	art.className = 'dchat-community-thumb gs-store-art';
 	const mode = modeOf(cs);
@@ -383,8 +409,14 @@ function artBox(cs, hooks, { eager = false } = {}) {
 		img.alt = '';
 		img.decoding = 'async';
 		img.loading = eager ? 'eager' : 'lazy';
-		img.addEventListener('load', () => art.classList.add('has-image'));
-		img.addEventListener('error', () => { img.remove(); art.classList.remove('has-image'); });
+		img.dataset.sceneId = cs.id || '';
+		const current = () => img.isConnected && (!host || (host._gsPreviewEpoch || 0) === epoch);
+		img.addEventListener('load', () => { if (current()) art.classList.add('has-image'); });
+		img.addEventListener('error', () => {
+			if (!current()) return;
+			img.remove();
+			art.classList.remove('has-image');
+		});
 		img.src = url;
 		art.appendChild(img);
 	}
@@ -414,7 +446,7 @@ function makeTile(cs, hooks, container) {
 	btn.dataset.sceneId = cs.id || '';
 	if (cs.createdAt) btn.dataset.created = cs.createdAt;
 	const cat = storeCategoryOf(cs);
-	btn.appendChild(artBox(cs, hooks));
+	btn.appendChild(artBox(cs, hooks, { eager: true, epoch: container?._gsPreviewEpoch || 0, host: container }));
 	const name = document.createElement('span');
 	name.className = 'gs-store-tile-name';
 	name.textContent = cs.name || 'Untitled';
@@ -454,7 +486,7 @@ function shelf(title, scenes, hooks, container, onSeeAll) {
 function renderHero(parent, cs, hooks, container) {
 	const hero = document.createElement('article');
 	hero.className = 'gs-store-hero';
-	const art = artBox(cs, hooks, { eager: true });
+	const art = artBox(cs, hooks, { eager: true, epoch: container?._gsPreviewEpoch || 0, host: container });
 	art.classList.add('gs-store-hero-art');
 	art.tabIndex = 0;
 	art.setAttribute('role', 'link');
@@ -512,6 +544,7 @@ function renderHome(container, scenes, hooks) {
 			const state = storeState(container);
 			state.chip = 'all';
 			state.detailId = '';
+			state.page = 0;
 			rerenderStore();
 		}));
 	}
@@ -531,6 +564,7 @@ function renderHome(container, scenes, hooks) {
 			state.chip = id;
 			state.grid = false;
 			state.detailId = '';
+			state.page = 0;
 			rerenderStore();
 		}));
 	}
@@ -550,6 +584,44 @@ function gridTitle(container) {
 	return parts.join(' · ');
 }
 
+function pageCount(total) {
+	return Math.max(1, Math.ceil(Math.max(0, total) / STORE_PAGE_SIZE));
+}
+
+function renderPager(container, page, pages) {
+	const nav = document.createElement('nav');
+	nav.className = 'gs-store-pager';
+	nav.setAttribute('aria-label', 'Scene pages');
+	const prev = document.createElement('button');
+	prev.type = 'button';
+	prev.className = 'dchat-btn secondary gs-store-page-prev';
+	prev.textContent = 'Prev';
+	prev.disabled = page <= 0;
+	prev.addEventListener('click', () => {
+		if (storeState(container).page <= 0) return;
+		storeState(container).page -= 1;
+		container.scrollTop = 0;
+		container._gsRerender?.();
+	});
+	const label = document.createElement('span');
+	label.className = 'gs-store-page-label';
+	label.textContent = `Page ${page + 1} of ${pages}`;
+	const next = document.createElement('button');
+	next.type = 'button';
+	next.className = 'dchat-btn secondary gs-store-page-next';
+	next.textContent = 'Next';
+	next.disabled = page >= pages - 1;
+	next.addEventListener('click', () => {
+		const state = storeState(container);
+		if (state.page >= pages - 1) return;
+		state.page += 1;
+		container.scrollTop = 0;
+		container._gsRerender?.();
+	});
+	nav.append(prev, label, next);
+	return nav;
+}
+
 function renderGrid(container, scenes, hooks) {
 	const wrap = document.createElement('div');
 	wrap.className = 'gs-store-grid-wrap';
@@ -564,11 +636,18 @@ function renderGrid(container, scenes, hooks) {
 	const noun = scenes.length === 1 ? '1 scene' : `${scenes.length} scenes`;
 	count.textContent = total > loaded ? `${noun} · loading the rest` : noun;
 	head.append(h, count);
+	const state = storeState(container);
+	const pages = pageCount(scenes.length);
+	if (state.page >= pages) state.page = pages - 1;
+	const start = state.page * STORE_PAGE_SIZE;
+	const pageScenes = scenes.slice(start, start + STORE_PAGE_SIZE);
 	const grid = document.createElement('div');
 	grid.className = 'gs-store-grid';
 	grid.dataset.order = readOrder();
 	grid.dataset.loaded = String(loaded);
 	grid.dataset.total = String(total);
+	grid.dataset.page = String(state.page + 1);
+	grid.dataset.pages = String(pages);
 	if (!scenes.length) {
 		const empty = document.createElement('p');
 		empty.className = 'dchat-scene-empty';
@@ -576,8 +655,9 @@ function renderGrid(container, scenes, hooks) {
 		wrap.append(head, empty);
 		return wrap;
 	}
-	for (const cs of scenes) grid.appendChild(makeTile(cs, hooks, container));
+	for (const cs of pageScenes) grid.appendChild(makeTile(cs, hooks, container));
 	wrap.append(head, grid);
+	if (scenes.length > STORE_PAGE_SIZE) wrap.appendChild(renderPager(container, state.page, pages));
 	return wrap;
 }
 
@@ -641,7 +721,7 @@ function renderDetail(container, cs, hooks) {
 	});
 	const layout = document.createElement('div');
 	layout.className = 'gs-store-detail-layout';
-	const art = artBox(cs, hooks, { eager: true });
+	const art = artBox(cs, hooks, { eager: true, epoch: container?._gsPreviewEpoch || 0, host: container });
 	art.classList.add('gs-store-detail-art');
 	const main = document.createElement('div');
 	main.className = 'gs-store-detail-main gs-comm-main';
@@ -741,6 +821,7 @@ export function renderCommunityPager(container, scenes, hooks) {
 	container._gsRerender = () => renderCommunityPager(container, container._gsScenes || [], container._gsHooks || hooks);
 	container.classList.add('gs-store');
 	container.classList.remove('gs-comm-scroller');
+	releaseStorePreviews(container);
 	const view = renderStoreBody(container, hooks);
 	const shown = storeState(container).detailId || '';
 	container._gsShownDetail = shown;
