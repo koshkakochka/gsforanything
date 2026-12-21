@@ -57,7 +57,7 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 | `site-source/agentHub.js` | In-memory session hub for the external-agent API (pairing code, transcript, scene snapshot, long-poll). |
 | `site-source/agentApi.js` | HTTP routes under `/api/agent`, shared by `server.js` and the Worker. |
 | `site-source/agentLink.js` | Browser client: pairing row, long-poll, hands agent replies to the chat. |
-| `site-source/agentRoster.js` | Extra chatbot agent sessions, pairing UI, and per-bot assignment. Defaults to the main chat agent. |
+| `site-source/agentRoster.js` | Extra full agent sessions, pairing UI, and assignment for main chat and chatbots. Defaults to the Chat tab pairing. |
 | `skills/gsforanything/` | Skill for Claude Code, Grok Build, and GrokBot (`SKILL.md`, `scripts/gs-agent.mjs`). |
 | `worker/agentHubObject.js` | Durable Object that persists the same hub on Cloudflare. |
 | `site-source/vrWindows.js` | The one VR window path: DOM element → `htmlInCanvas.js` paint → textured plane, plus ray hover/click/drag/scroll and text-field focus for the menu, keyboard and HUD windows. |

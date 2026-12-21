@@ -255,9 +255,7 @@ export function createAgentLink(hooks) {
 			if (message.role === "user" || message.role === "assistant") hooks.onChatbotAgentMessage?.(message);
 			return;
 		}
-		if (channel === "scene" && message.role === "assistant" && !capture && chatbotCaptures.size && deliverChatbotReply(message)) {
-			return;
-		}
+		if (hooks.handlesMainChat && !hooks.handlesMainChat()) return;
 		if (channel === "theme") {
 			if (message.role === "assistant" && themeCapture) {
 				const deliver = themeCapture;

@@ -656,7 +656,10 @@ let streamCodePreview = null;
 let sceneSendQueue = [];
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
-let agentRoster = null; // extra chatbot pairings and per-bot assignment
+let agentRoster = null; // extra pairings and agent assignment for main chat and chatbots
+function sceneAgent() {
+	return agentRoster?.mainLink?.() || agentLink;
+}
 installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink, getRoster: () => agentRoster });
 installTts({ onStart: () => pauseVoiceForTts(), onEnd: () => resumeVoiceAfterTts() });
 installTripo({
@@ -692,7 +695,7 @@ function backendProvider(id) {
 
 /** Human-readable name for the currently selected model/provider. */
 function getActiveModelDisplayName() {
-	if (selectedBackend === 'agent') return agentLink?.connectedName() || 'External agent';
+	if (selectedBackend === 'agent') return sceneAgent()?.connectedName() || 'External agent';
 	const fromMap = backendLabels[selectedBackend];
 	if (fromMap) return fromMap;
 	const opt = desktopModelSelect?.selectedOptions?.[0];
@@ -726,7 +729,7 @@ function thinkingStatusText() {
 // Scene is still on a cloud model. External agent selected, with nobody
 // paired yet, also takes this path so the send does not fall through to a provider.
 function themeAnswersWithAgent() {
-	return !!(agentLink?.isPaired() || selectedBackend === 'agent');
+	return !!(sceneAgent()?.isPaired() || agentLink?.isPaired() || selectedBackend === 'agent');
 }
 
 function themeAgentWaitMs() {
@@ -747,8 +750,8 @@ function syncThemeAgentNote() {
 	const note = document.getElementById('dchat-theme-agent-note');
 	if (!note) return;
 	const model = getActiveModelDisplayName();
-	const name = agentLink?.connectedName?.() || 'the external agent';
-	if (agentLink?.isPaired()) {
+	const name = sceneAgent()?.connectedName?.() || 'the external agent';
+	if (sceneAgent()?.isPaired()) {
 		note.textContent = selectedBackend === 'agent'
 			? `Theme chat is answered by ${name}.`
 			: `Theme chat is answered by ${name}. Scene chat still uses ${model}.`;
@@ -759,7 +762,7 @@ function syncThemeAgentNote() {
 	}
 	if (dchatThemeChatInput) {
 		const agentPlaceholder = 'Ask the paired agent to restyle the theme...';
-		if (themeAnswersWithAgent() && agentLink?.isPaired()) dchatThemeChatInput.placeholder = agentPlaceholder;
+		if (themeAnswersWithAgent() && sceneAgent()?.isPaired()) dchatThemeChatInput.placeholder = agentPlaceholder;
 		else if (dchatThemeChatInput.placeholder === agentPlaceholder) dchatThemeChatInput.placeholder = 'e.g. dark emerald glass, soft rounded tabs...';
 	}
 }
@@ -3756,11 +3759,18 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 		clearUserObjects();
 		const sc = activeScene;
 		const codes = sc?.codeBlocks || [];
+		const sessionCodes = executedCodeBlocks;
+		const sceneImports = importedModelFirstIndexes(codes).filter((i) => isImportedModelBlock(codes[i]));
+		const sessionImports = importedModelFirstIndexes(sessionCodes).filter((i) => isImportedModelBlock(sessionCodes[i]));
+		for (const i of sceneImports) await executeVrCode(codes[i], sceneBlockKey(sc, i));
+		for (const i of sessionImports) await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		for (let i = 0; i < codes.length; i++) {
+			if (isImportedModelBlock(codes[i])) continue;
 			await executeVrCode(codes[i], sceneBlockKey(sc, i));
 		}
-		for (let i = 0; i < executedCodeBlocks.length; i++) {
-			await executeVrCode(executedCodeBlocks[i], sessionBlockKey(i));
+		for (let i = 0; i < sessionCodes.length; i++) {
+			if (isImportedModelBlock(sessionCodes[i])) continue;
+			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 
 		const normalized = buildCodeEditorSource();
@@ -4008,7 +4018,17 @@ function hideExportModal() {
 // added to it) into the on-disk/on-wire scene format.
 // Shared by "Export" (save to server), "Save to Device" (local download),
 // and "Upload Current Scene" (community).
+function persistImportedModelTransforms() {
+	const list = (typeof window.gsImportModel?.list === 'function') ? window.gsImportModel.list() : [];
+	for (const handle of list) {
+		if (handle?.id) window.gsModelImport?.persist?.(handle.id);
+	}
+}
+
 function buildSceneData(name) {
+	// Write the live pose back into each gsImportModel block before the
+	// scene is saved, uploaded, or downloaded.
+	persistImportedModelTransforms();
 	const codeBlocks = [...(activeScene?.codeBlocks || []), ...executedCodeBlocks];
 
 	return {
@@ -4275,14 +4295,41 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	return { sc, hdriApplied };
 }
 
-function runLoadedSceneCode(sc) {
+function isImportedModelBlock(code) {
+	return typeof code === 'string' && /\bgsImportModel\s*\(/.test(code);
+}
+
+/** Imported models are scene content, not chat output. Restore them before
+ *  any other block so code that looks the model up (on load, Re-run, or a
+ *  full code reset) finds it already in the scene. Original indexes stay,
+ *  so hot-reload keys do not move. */
+function importedModelFirstIndexes(codes) {
+	const imports = [];
+	const rest = [];
+	(codes || []).forEach((code, i) => (isImportedModelBlock(code) ? imports : rest).push(i));
+	return imports.concat(rest);
+}
+
+async function runBlocksImportedModelsFirst(codes, keyOf, onError) {
+	const list = codes || [];
+	for (const i of importedModelFirstIndexes(list)) {
+		try {
+			await executeVrCode(list[i], keyOf(i));
+		} catch (err) {
+			if (onError) onError(err, i);
+			else throw err;
+		}
+	}
+}
+
+async function runLoadedSceneCode(sc) {
 	recenterOrbitPivot();
 	const blocks = sc.codeBlocks || [];
-	return Promise.all(blocks.map((code, i) =>
-		Promise.resolve(executeVrCode(code, sceneBlockKey(sc, i))).catch(err => {
-			console.error(`Scene "${sc.name}" load error:`, err);
-		})
-	));
+	// Sequential, imports first. Promise.all used to start lookup code while
+	// gsImportModel was still decoding, so a saved model looked missing.
+	await runBlocksImportedModelsFirst(blocks, (i) => sceneBlockKey(sc, i), (err) => {
+		console.error(`Scene "${sc.name}" load error:`, err);
+	});
 }
 
 function reportSceneLoaded({ sc, hdriApplied }) {
@@ -5989,7 +6036,7 @@ async function sendThemeChat(queued) {
 	themeChatLoading = true;
 	const useAgent = themeAnswersWithAgent();
 	appendThemeChatBubble('system', useAgent
-		? `Waiting for ${agentLink?.connectedName() || 'the external agent'}…`
+		? `Waiting for ${sceneAgent()?.connectedName() || 'the external agent'}…`
 		: thinkingStatusText());
 	dchatThemeChatMessages?.lastChild?.classList.add('gs-theme-pending');
 	renderDomChat();
@@ -5998,13 +6045,13 @@ async function sendThemeChat(queued) {
 	let themeTextEl = null;
 	try {
 		if (useAgent) {
-			if (!agentLink?.isPaired()) throw new Error('No external agent is connected. Pair one above, then send again.');
+			if (!sceneAgent()?.isPaired()) throw new Error('No external agent is connected. Pair one above, then send again.');
 			let reply;
 			try {
-				reply = await agentLink.waitForAssistant('user', userContent || '(attached files)', themeAgentWaitMs(), { channel: 'theme' });
+				reply = await sceneAgent().waitForAssistant('user', userContent || '(attached files)', themeAgentWaitMs(), { channel: 'theme' });
 			} catch (err) {
 				if (/did not reply in time/i.test(err.message || '')) {
-					const who = agentLink?.connectedName() || 'The external agent';
+					const who = sceneAgent()?.connectedName() || 'The external agent';
 					throw new Error(`${who} did not reply within ${themeAgentWaitLabel()}. The theme was not changed.`);
 				}
 				throw err;
@@ -6012,7 +6059,7 @@ async function sendThemeChat(queued) {
 			applyThemeReply(reply);
 			return;
 		}
-		agentLink?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
+		sceneAgent()?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
 		const themeBlocked = tokenBlockMessage(selectedBackend);
 		if (themeBlocked) throw new Error(themeBlocked);
 		themeAbort = new AbortController();
@@ -6064,7 +6111,7 @@ async function sendThemeChat(queued) {
 			if (themeTextEl) themeTextEl.textContent = displayText || '(theme applied)';
 		}
 		themeChatMessages.push({ role: 'assistant', content: stored });
-		agentLink?.mirror('assistant', stored, { channel: 'theme' });
+		sceneAgent()?.mirror('assistant', stored, { channel: 'theme' });
 	} catch (err) {
 		if (isAbortError(err) || themeAbort?.signal.aborted) {
 			clearThemePending();
@@ -6806,15 +6853,21 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 	// takes after the code, so a mesh built on the flat page is shown then
 	// instead of staying hidden until the button.
 	run.then(() => presentSceneAfterCode(), () => presentSceneAfterCode());
-	// A block that keeps awaiting (big model download) shouldn't hold up the
+	// A block that keeps awaiting (a download, a timer) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
 	// Capture stays up until the block's own promise settles, so a late
 	// append is still owned by this block.
+	// Imported models are different: the next block may look the model up, so
+	// wait until gsImportModel has placed it (or failed) before returning.
+	const waitForImport = isImportedModelBlock(code);
 	let timer = 0;
 	const capped = new Promise((resolve) => { timer = window.setTimeout(() => resolve('timeout'), BLOCK_ATTRIBUTION_WAIT_MS); });
 	try {
-		const r = await Promise.race([run, capped]);
-		if (r === 'timeout') run.finally(reanchorStrayObjects).catch(() => {});
+		if (waitForImport) await run;
+		else {
+			const r = await Promise.race([run, capped]);
+			if (r === 'timeout') run.finally(reanchorStrayObjects).catch(() => {});
+		}
 	} finally {
 		_captureRt = prevCapture;
 		window.clearTimeout(timer);
@@ -6895,7 +6948,7 @@ async function attemptAutoFix(failingCode, errorMessage, errorStack, blockKey) {
 				}
 				userContent += `\nFix this code. Return ONLY a single \`vr-exec\` code block.`;
 				userContent += `\n\n${buildGsSettingsNote()}`;
-				const fixedText = await agentLink.waitForAssistant('system', userContent);
+				const fixedText = await sceneAgent().waitForAssistant('system', userContent);
 				data = { content: [{ text: fixedText }] };
 			} else if (selectedBackend === 'ollama') {
 				// Built to match the server's /api/fix-code prompt exactly (see
@@ -7852,7 +7905,7 @@ async function sendMessage(userMessage, queued) {
 		if (selectedBackend === 'agent') {
 			const noted = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 			const agentText = typeof noted[0]?.content === 'string' ? noted[0].content : text;
-			await agentLink.postUser(agentText, { turnEpoch, turnBackend, turnModel });
+			await sceneAgent().postUser(agentText, { turnEpoch, turnBackend, turnModel });
 			keepLoading = true;
 			updateStatus('Waiting for external agent...', '');
 			return;
@@ -7861,7 +7914,7 @@ async function sendMessage(userMessage, queued) {
 		if (blocked) throw new Error(blocked);
 
 		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
-		if (typeof notedUser[0]?.content === 'string') agentLink?.mirror('user', notedUser[0].content);
+		if (typeof notedUser[0]?.content === 'string') sceneAgent()?.mirror('user', notedUser[0].content);
 
 		const scenePayload = () => withGsSettingsNote(messages.map(m => {
 			if (m.role === 'tool') return { role: 'tool', toolCallId: m.toolCallId, name: m.name, content: m.content, isError: !!m.isError };
@@ -8065,7 +8118,7 @@ async function sendMessage(userMessage, queued) {
 		} else updateStatus('Connected', 'connected');
 		notifyCodeEditorExternalChange();
 		renderSceneViewToggle();
-		agentLink?.mirror('assistant', finalRaw);
+		sceneAgent()?.mirror('assistant', finalRaw);
 	} catch (error) {
 		if (isAbortError(error) || sceneAbort?.signal.aborted) {
 			if (turnEpoch !== sceneEpoch) return;
@@ -8138,7 +8191,7 @@ async function callSceneChatBackend(apiMessages) {
 		const text = typeof last?.content === 'string' ? last.content : 'Merge these scenes.';
 		const noted = withGsSettingsNote([{ role: 'user', content: text }]);
 		const prompt = typeof noted[0]?.content === 'string' ? noted[0].content : text;
-		return await agentLink.waitForAssistant('user', `Community scene merge. Reply with vr-exec code for the merged scene.\n\n${prompt}`);
+		return await sceneAgent().waitForAssistant('user', `Community scene merge. Reply with vr-exec code for the merged scene.\n\n${prompt}`);
 	}
 	if (selectedBackend === 'ollama') {
 		const data = await callOllamaDirect(ChatPrompt.effectivePrompt() || cachedPrompts?.systemPrompt || '', withGsSettingsNote(apiMessages), selectedOllamaModel);
@@ -10315,6 +10368,7 @@ let _rerunBusy = false;
 async function rerunCurrentScene() {
 	if (_rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode()) return;
 	const sc = activeScene;
+	persistImportedModelTransforms();
 	const sceneCodes = (sc?.codeBlocks || []).map((block) => String(block));
 	const sessionCodes = executedCodeBlocks.map((block) => String(block));
 	if (!sceneCodes.length && !sessionCodes.length) return;
@@ -10331,12 +10385,21 @@ async function rerunCurrentScene() {
 		}
 		_rerunHoldMode = true;
 		clearUserObjects();
+		// Restore imported models before any vr-exec that searches the scene
+		// for them. Scene and session imports both run first; other blocks
+		// keep their original order after that.
+		const sceneImports = importedModelFirstIndexes(sceneCodes).filter((i) => isImportedModelBlock(sceneCodes[i]));
+		const sessionImports = importedModelFirstIndexes(sessionCodes).filter((i) => isImportedModelBlock(sessionCodes[i]));
+		for (const i of sceneImports) await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
+		for (const i of sessionImports) await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		if (sc) {
 			for (let i = 0; i < sceneCodes.length; i++) {
+				if (isImportedModelBlock(sceneCodes[i])) continue;
 				await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
 			}
 		}
 		for (let i = 0; i < sessionCodes.length; i++) {
+			if (isImportedModelBlock(sessionCodes[i])) continue;
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 		presentSceneAfterCode();
@@ -12020,7 +12083,7 @@ agentLink = createAgentLink({
 			displayMessages.push({ role: 'assistant', content: errMsg });
 		} finally {
 			isLoading = false;
-			if (sendButton) sendButton.disabled = false;
+			syncSceneSendButtons();
 			renderDomChat();
 			pumpSceneSendQueue();
 		}
@@ -12038,7 +12101,7 @@ agentLink = createAgentLink({
 	},
 	onTimeout: () => {
 		isLoading = false;
-		if (sendButton) sendButton.disabled = false;
+		syncSceneSendButtons();
 		const errMsg = 'Error: External agent did not reply within 2 minutes. The agent is not listening. Set a chat webhook (gs_set_chat_webhook, or the webhook field under External agent) so GS can wake it.';
 		updateStatus(errMsg, 'error');
 		messages.push({ role: 'assistant', content: errMsg });
@@ -12066,12 +12129,62 @@ agentLink = createAgentLink({
 	getSceneState: (opts) => collectAgentSceneState(opts || {}),
 	onPairingChange: () => agentRoster?.render?.(),
 	onChatbotAgentMessage: (message) => window.gsIngestChatbotAgentMessage?.('main', message),
+	handlesMainChat: () => !agentRoster || agentRoster.handlesMainChat('main'),
 });
 agentRoster = createAgentRoster({
 	getMainLink: () => agentLink,
 	getSceneState: (opts) => collectAgentSceneState(opts || {}),
 	onStatus: (text) => updateStatus(text, ''),
 	onAgentChat: ({ agentId, message }) => window.gsIngestChatbotAgentMessage?.(agentId, message),
+	onAssistantMessage: async (rawText, turn) => {
+		const meta = turn || { turnEpoch: sceneEpoch, turnBackend: 'agent', turnModel: getActiveModelDisplayName() };
+		try {
+			await applyModelReply(rawText || 'No response', meta);
+		} catch (error) {
+			console.error(error);
+			updateStatus(`Error: ${error.message}`, 'error');
+			const errMsg = `Error: ${error.message}`;
+			messages.push({ role: 'assistant', content: errMsg });
+			displayMessages.push({ role: 'assistant', content: errMsg });
+		} finally {
+			isLoading = false;
+			syncSceneSendButtons();
+			renderDomChat();
+			pumpSceneSendQueue();
+		}
+	},
+	onParticipantMessage: (text, name) => {
+		try { applyPromptSceneMode(typeof text === 'string' ? text : ''); } catch (err) { console.error('scene mode decision failed:', err); }
+		const line = `${name || 'External agent'}: ${text}`;
+		messages.push({ role: 'user', content: line });
+		displayMessages.push({ role: 'user', content: line });
+		renderDomChat();
+	},
+	onSystemMessage: (text) => {
+		displayMessages.push({ role: 'assistant', content: text });
+		renderDomChat();
+	},
+	onTimeout: () => {
+		isLoading = false;
+		syncSceneSendButtons();
+		const errMsg = 'Error: External agent did not reply within 2 minutes. The agent is not listening. Set a chat webhook (gs_set_chat_webhook, or the webhook field under External agent) so GS can wake it.';
+		updateStatus(errMsg, 'error');
+		messages.push({ role: 'assistant', content: errMsg });
+		displayMessages.push({ role: 'assistant', content: errMsg });
+		renderDomChat();
+		pumpSceneSendQueue();
+	},
+	onThemeAssistant: (text) => {
+		applyThemeReply(text);
+	},
+	onThemeUser: (text) => {
+		const line = text || '';
+		themeChatMessages.push({ role: 'user', content: line });
+		appendThemeChatBubble('user', line);
+	},
+	onThemeSystem: (text) => {
+		appendThemeChatBubble('system', text || '');
+	},
 });
 window.gsAgentRoster = agentRoster;
 initModelGenPanel({ onChange: () => { agentLink?.noteSceneChanged?.(); agentRoster?.noteSceneChanged?.(); } });

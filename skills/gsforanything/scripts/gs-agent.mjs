@@ -399,7 +399,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_chat_pending",
-		"description": "Fetch GS chat messages that are still waiting for your reply. Does not block. Call this when a chat webhook wakes you, or any time you should check the GS chat. Each message has id, text, channel, and cursor. Answer with gs_reply so the text shows in the GS chat window. channel defaults to scene (the main chat). Pass after to skip messages you already handled.",
+		"description": "Fetch GS chat messages that are still waiting for your reply. Does not block. Call this when a chat webhook wakes you, or any time you should check the GS chat. Each message has id, text, channel, and cursor. Answer scene messages with gs_reply. Answer chatbot messages with gs_chatbot_reply. channel defaults to scene (the main chat). Pass channel=chatbot for GS_CHATBOT_TURN messages. Pass after to skip messages you already handled.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -594,7 +594,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_chatbot",
-		"description": "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol. agent is optional: main for the main chat agent, or a paired chatbot agent id.",
+		"description": "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol. agent is optional: main for the Chat tab pairing, or another paired agent id. The same agent can also answer main chat.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {

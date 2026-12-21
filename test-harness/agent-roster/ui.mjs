@@ -88,8 +88,8 @@ test('chatbots tab can pair a separate agent and assign bots', { timeout: 120000
 			mainPair: document.getElementById('desktop-agent-connect')?.textContent || '',
 			defaultValue: document.getElementById('gs-chatbots-default-agent')?.value || '',
 		}));
-		assert.equal(labels.pair, 'Pair chatbot agent');
-		assert.match(labels.help, /main chat agent stays/i);
+		assert.equal(labels.pair, 'Pair another agent');
+		assert.match(labels.help, /full session/i);
 		assert.match(labels.mainPair, /Pair an agent/);
 		assert.equal(labels.defaultValue, 'main');
 

@@ -734,7 +734,7 @@ test('theme tab sends external-agent replies through the theme applier', async (
 	const link = await readFile(path.join(root, 'site-source/agentLink.js'), 'utf8');
 	assert.equal(main.includes('Theme chat still uses a cloud model'), false);
 	assert.match(main, /themeAnswersWithAgent\(\)/);
-	assert.match(main, /waitForAssistant\('user', userContent \|\| '\(attached files\)', themeAgentWaitMs\(\), \{ channel: 'theme' \}\)/);
+	assert.match(main, /sceneAgent\(\)\.waitForAssistant\('user', userContent \|\| '\(attached files\)', themeAgentWaitMs\(\), \{ channel: 'theme' \}\)/);
 	assert.match(main, /onThemeAssistant: \(text\) => \{\s*applyThemeReply\(text\);/);
 	assert.match(main, /function applyThemeReply\(raw/);
 	assert.match(link, /if \(channel === "theme"\)/);
@@ -776,31 +776,59 @@ test('two sessions stay independent and chatbot turns keep botId', async () => {
 	}));
 	assert.equal(mainEvents.body.events.some((ev) => ev.message?.channel === 'chatbot'), false);
 
-	const dedicated = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions', { body: { chatbotOnly: true } }))).body;
-	const dedicatedAgent = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
-		body: { pairingCode: dedicated.pairingCode, agentName: 'chatbottest' },
+	const shared = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions', { body: {} }))).body;
+	assert.equal(shared.chatbotOnly, undefined);
+	const sharedAgent = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: shared.pairingCode, agentName: 'chatbottest' },
 	}))).body;
-	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${dedicated.sessionId}/messages`, {
-		token: dedicated.browserToken,
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${shared.sessionId}/messages`, {
+		token: shared.browserToken,
+		body: { role: 'user', text: 'add a green sphere' },
+	}));
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${shared.sessionId}/messages`, {
+		token: shared.browserToken,
 		body: { role: 'user', text: 'GS_CHATBOT_TURN elena', channel: 'chatbot', botId: 'bot_1', botName: 'Elena' },
 	}));
-	const sceneWait = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${dedicated.sessionId}/events?after=0&channel=scene&waitFor=user`, {
-		token: dedicatedAgent.agentToken,
+	const sceneWait = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/events?after=0&channel=scene&waitFor=user`, {
+		token: sharedAgent.agentToken,
 	}));
-	assert.equal(sceneWait.body.events.some((ev) => String(ev.message?.text || '').startsWith('GS_CHATBOT_TURN')), true);
-	const scenePending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${dedicated.sessionId}/chat-pending?channel=scene`, {
-		token: dedicatedAgent.agentToken,
+	assert.equal(sceneWait.body.events.some((ev) => ev.message?.text === 'add a green sphere'), true);
+	assert.equal(sceneWait.body.events.some((ev) => String(ev.message?.text || '').startsWith('GS_CHATBOT_TURN')), false);
+	const chatbotWait = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/events?after=0&channel=chatbot&waitFor=user`, {
+		token: sharedAgent.agentToken,
+	}));
+	assert.equal(chatbotWait.body.events.some((ev) => String(ev.message?.text || '').startsWith('GS_CHATBOT_TURN')), true);
+	const scenePending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/chat-pending?channel=scene`, {
+		token: sharedAgent.agentToken,
 	}));
 	assert.equal(scenePending.body.messages.length, 1);
-	const mirrored = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${dedicated.sessionId}/messages`, {
-		token: dedicatedAgent.agentToken,
-		body: { role: 'assistant', text: 'Hey! What are we building?' },
+	assert.equal(scenePending.body.messages[0].text, 'add a green sphere');
+	const chatbotPending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/chat-pending?channel=chatbot`, {
+		token: sharedAgent.agentToken,
 	}));
-	assert.equal(mirrored.body.message.channel, 'chatbot');
-	const cleared = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${dedicated.sessionId}/chat-pending?channel=scene`, {
-		token: dedicatedAgent.agentToken,
+	assert.equal(chatbotPending.body.messages.length, 1);
+	const sceneReply = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${shared.sessionId}/messages`, {
+		token: sharedAgent.agentToken,
+		body: { role: 'assistant', text: 'Added a green sphere.' },
 	}));
-	assert.equal(cleared.body.messages.length, 0);
+	assert.equal(sceneReply.body.message.channel, 'scene');
+	const chatbotStill = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/chat-pending?channel=chatbot`, {
+		token: sharedAgent.agentToken,
+	}));
+	assert.equal(chatbotStill.body.messages.length, 1);
+	const chatbotReply = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${shared.sessionId}/messages`, {
+		token: sharedAgent.agentToken,
+		body: { role: 'assistant', text: 'Hey! What are we building?', channel: 'chatbot', botId: 'bot_1', botName: 'Elena' },
+	}));
+	assert.equal(chatbotReply.body.message.channel, 'chatbot');
+	const sceneCleared = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/chat-pending?channel=scene`, {
+		token: sharedAgent.agentToken,
+	}));
+	assert.equal(sceneCleared.body.messages.length, 0);
+	const chatbotCleared = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${shared.sessionId}/chat-pending?channel=chatbot`, {
+		token: sharedAgent.agentToken,
+	}));
+	assert.equal(chatbotCleared.body.messages.length, 0);
 	assert.equal(mainEvents.body.events.some((ev) => ev.message?.text === 'add a red box'), true);
 
 	const pending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${bots.sessionId}/chat-pending?channel=chatbot`, {
