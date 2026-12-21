@@ -56,6 +56,7 @@ async function runHost(H, fetchFn, hooks = {}) {
 	const get = (id, key) => fetchFn(`/api/community-scenes/${id}`, { headers: key ? { [H_KEY]: key } : {} }).then(async (r) => ({ status: r.status, ...(await r.json().catch(() => ({}))) }));
 	const list = () => fetchFn('/api/community-scenes').then((r) => r.json()).then((d) => d.scenes || []);
 	const del = (id, key) => fetchFn(`/api/community-scenes/${id}`, { method: 'DELETE', headers: key ? { [H_KEY]: key } : {} }).then(async (r) => ({ status: r.status, ...(await r.json().catch(() => ({}))) }));
+	const patch = (id, body, key) => fetchFn(`/api/community-scenes/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', ...(key ? { [H_KEY]: key } : {}) }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, ...(await r.json().catch(() => ({}))) }));
 
 	const stamp = Date.now();
 	const owned = await post({
@@ -88,6 +89,23 @@ async function runHost(H, fetchFn, hooks = {}) {
 	ok(`${H} refused delete leaves the scene`, (await get(owned.id)).status === 200);
 	ok(`${H} refused delete leaves the list row`, (await list()).some((s) => s.id === owned.id));
 
+	const renameNoKey = await patch(owned.id, { name: 'stolen-name' });
+	ok(`${H} rename without owner key is 401`, renameNoKey.status === 401, JSON.stringify(renameNoKey));
+	const renameWrong = await patch(owned.id, { name: 'stolen-name' }, other.ownerKey);
+	ok(`${H} rename with another scene's key is 403`, renameWrong.status === 403, JSON.stringify(renameWrong));
+	ok(`${H} refused rename leaves the title`, (await get(owned.id)).name === `delete-owned ${stamp}`);
+	const renamed = await patch(owned.id, { name: `renamed-owned ${stamp}` }, owned.ownerKey);
+	ok(`${H} creator rename succeeds`, renamed.status === 200 && renamed.scene?.name === `renamed-owned ${stamp}`, JSON.stringify(renamed).slice(0, 200));
+	ok(`${H} list shows the new title`, (await list()).find((s) => s.id === owned.id)?.name === `renamed-owned ${stamp}`);
+	const descOpen = await patch(owned.id, { description: 'Still open' });
+	if (H === 'cf-mock') {
+		ok(`${H} description PATCH without owner credentials is refused`, descOpen.status === 403, JSON.stringify(descOpen).slice(0, 160));
+		const descOwner = await patch(owned.id, { description: 'Still open' }, owned.ownerKey);
+		ok(`${H} creator description PATCH still works`, descOwner.status === 200, JSON.stringify(descOwner).slice(0, 160));
+	} else {
+		ok(`${H} description PATCH without a key still works`, descOpen.status === 200, JSON.stringify(descOpen).slice(0, 160));
+	}
+
 	const missing = await del('zzzzzzzzzz', owned.ownerKey);
 	ok(`${H} DELETE of an unknown id is 404`, missing.status === 404, JSON.stringify(missing));
 
@@ -114,6 +132,10 @@ async function runHost(H, fetchFn, hooks = {}) {
 	ok(`${H} legacy DELETE without a key is 401`, legacyNoKey.status === 401, JSON.stringify(legacyNoKey));
 	const legacyKey = await del(legacy.id, legacy.ownerKey);
 	ok(`${H} legacy DELETE with the old key is 403`, legacyKey.status === 403, JSON.stringify(legacyKey));
+	const legacyRenameNoKey = await patch(legacy.id, { name: 'legacy-renamed' });
+	ok(`${H} legacy rename without a key is 401`, legacyRenameNoKey.status === 401, JSON.stringify(legacyRenameNoKey));
+	const legacyRenameKey = await patch(legacy.id, { name: 'legacy-renamed' }, legacy.ownerKey);
+	ok(`${H} legacy rename with the old key is 403`, legacyRenameKey.status === 403, JSON.stringify(legacyRenameKey));
 	ok(`${H} legacy scene stays listed`, (await list()).some((s) => s.id === legacy.id));
 }
 

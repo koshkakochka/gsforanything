@@ -1,5 +1,5 @@
 //   node unit.mjs
-import { authorizeSceneDelete, isSceneOwner, newOwnerKey, ownerKeyHash, presentedOwnerKey } from '../../site-source/sceneExportPolicy.js';
+import { authorizeSceneDelete, authorizeSceneRename, isSceneOwner, newOwnerKey, ownerKeyHash, presentedOwnerKey } from '../../site-source/sceneExportPolicy.js';
 
 let fails = 0, n = 0;
 const ok = (name, cond, extra = '') => { n++; if (!cond) fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`); };
@@ -36,6 +36,18 @@ const signedOutAccount = await authorizeSceneDelete(accountScene, '');
 ok('signed-out delete of an account scene is 401', signedOutAccount.status === 401, JSON.stringify(signedOutAccount));
 const legacySignedIn = await authorizeSceneDelete(legacy, '', { id: 'user-ada' });
 ok('legacy scene stays undeletable for a signed-in user', legacySignedIn.status === 403, JSON.stringify(legacySignedIn));
+
+const renameMissing = await authorizeSceneRename(rec, '');
+ok('rename with no key is 401', renameMissing.status === 401, JSON.stringify(renameMissing));
+const renameWrong = await authorizeSceneRename(rec, newOwnerKey());
+ok('rename with the wrong key is 403', renameWrong.status === 403, JSON.stringify(renameWrong));
+ok('rename with the creator key is allowed', (await authorizeSceneRename(rec, key)).ok === true);
+ok('legacy rename without a key is 401', (await authorizeSceneRename(legacy, '')).status === 401);
+ok('legacy rename with any key is 403', (await authorizeSceneRename(legacy, key)).status === 403);
+ok('signed-in owner can rename without the owner key', (await authorizeSceneRename(accountScene, '', { id: 'user-ada' })).ok === true);
+ok('signed-in non-owner rename is 403', (await authorizeSceneRename(accountScene, '', { id: 'user-bea' })).status === 403);
+ok('signed-out rename of an account scene is 401', (await authorizeSceneRename(accountScene, '')).status === 401);
+ok('legacy rename stays blocked for a signed-in user', (await authorizeSceneRename(legacy, '', { id: 'user-ada' })).status === 403);
 
 console.log(`\n${n - fails}/${n} passed`);
 process.exit(fails ? 1 : 0);

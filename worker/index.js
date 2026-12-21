@@ -1,6 +1,6 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
-import { allowExportFromBody, authorizeSceneDelete, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
+import { allowExportFromBody, authorizeSceneDelete, authorizeSceneRename, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
@@ -1639,7 +1639,13 @@ async function handleApi(request, env) {
     if (!record) return json({ error: "Scene not found" }, 404);
     if (body == null || (body.name == null && body.allowExport == null && body.description == null && body.genre == null && body.subGenre == null)) return json({ error: "Missing name" }, 400);
     const patchUser = await readSessionUser(request, env, env.SCENES);
-    const isOwner = (await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER))) || sceneOwnedByUser(record, patchUser);
+    const ownerKey = request.headers.get(OWNER_KEY_HEADER);
+    const isOwner = (await isSceneOwner(record, ownerKey)) || sceneOwnedByUser(record, patchUser);
+    if (body.name != null && !isOwner) {
+      const renameAuth = await authorizeSceneRename(record, ownerKey, patchUser);
+      const error = renameAuth.status === 401 ? renameAuth.error : "Only the scene's creator can rename it";
+      return json({ error }, renameAuth.status);
+    }
     if (!isOwner) return json({ error: "Only the scene's creator can update it" }, 403);
     if (body.description != null) {
       if (descriptionPayloadTooLarge(body.description)) {

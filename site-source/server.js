@@ -10,7 +10,7 @@ import selfsigned from 'selfsigned';
 import { randomBytes } from 'crypto';
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from './sceneHdri.js';
 import { normalizeSceneEnvironment } from './sceneEnvironment.js';
-import { allowExportFromBody, authorizeSceneDelete, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
+import { allowExportFromBody, authorizeSceneDelete, authorizeSceneRename, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from './sceneExportPolicy.js';
 import { listThumbFields, parseThumbnailPayload, publicThumbnailField, THUMB_PREFIX, thumbPathname, thumbStub } from './sceneThumbnail.js';
 import { THUMB_HISTORY_BLOB_PREFIX, historyBlobPath, nextEnvironmentHdri, previousVersionSnapshot, pushPreviousVersion, splitCommunityUpdate, thumbHistoryBlobPath, uploadVersionOf, versionedThumbFields, versionedThumbStub } from './sceneRevision.js';
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from './sceneDescription.js';
@@ -2090,8 +2090,12 @@ app.patch('/api/community-scenes/:id', async (req, res) => {
 		const record = await readCommunitySceneRecord(meta);
 		if (meta.allowExport === false) record.allowExport = false;
 		const isOwner = await isSceneOwner(record, req.get(OWNER_KEY_HEADER));
-		// Only the uploader (owner key) can change the export setting.
-		// Descriptions are editable by anyone, same as rename; sanitize + rate/size-guard them.
+		// Only the uploader (owner key) can rename or change the export setting.
+		// Descriptions and genres stay editable by anyone; sanitize + rate/size-guard them.
+		if (req.body.name != null) {
+			const renameAuth = await authorizeSceneRename(record, req.get(OWNER_KEY_HEADER));
+			if (!renameAuth.ok) return res.status(renameAuth.status).json({ error: renameAuth.error });
+		}
 		if (req.body.allowExport != null && !isOwner) {
 			return res.status(403).json({ error: 'Only the scene\'s creator can change its export setting' });
 		}

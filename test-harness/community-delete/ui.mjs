@@ -80,19 +80,32 @@ try {
 	await openScene(guest, owned.id);
 	const guestDelete = await guest.$(`[data-community-delete="${owned.id}"]`);
 	ok('guest does not see Delete on another user\'s scene', !guestDelete);
+	ok('guest does not see Rename on another user\'s scene', !(await guest.$(`[data-community-rename="${owned.id}"]`)));
 	await guest.close();
 
 	const page = await openCommunity({ [owned.id]: owned.ownerKey });
 	await openScene(page, other.id);
 	ok('owner does not see Delete on someone else\'s scene', !(await page.$(`[data-community-delete="${other.id}"]`)));
+	ok('owner does not see Rename on someone else\'s scene', !(await page.$(`[data-community-rename="${other.id}"]`)));
 
+	await openScene(page, owned.id);
+	ok('owner sees Rename on their scene', !!(await page.$(`[data-community-rename="${owned.id}"]`)));
+	await page.click(`[data-community-rename="${owned.id}"]`);
+	await page.waitForSelector('#rename-name', { timeout: 8000 });
+	await page.$eval('#rename-name', (el) => { el.value = 'Owned renamed scene'; });
+	const renameWait = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/community-scenes/${owned.id}`), { timeout: 15000 });
+	await page.keyboard.press('Enter');
+	const renameRes = await renameWait;
+	const renameJson = await renameRes.json();
+	ok('owner rename sends PATCH with the owner key', renameRes.ok() && renameRes.request().headers()['x-gs-owner-key'] === owned.ownerKey && renameJson.scene?.name === 'Owned renamed scene', JSON.stringify({ status: renameRes.status(), name: renameJson.scene?.name }));
+	ok('renamed title is stored', (await fetch(`${base}/api/community-scenes/${owned.id}`).then((r) => r.json())).name === 'Owned renamed scene');
 	await openScene(page, owned.id);
 	const delBtn = await page.$(`[data-community-delete="${owned.id}"]`);
 	ok('owner sees Delete on their scene', !!delBtn);
 	await delBtn.click();
 	await page.waitForSelector('#gs-dialog [data-gs-dialog="ok"]', { timeout: 8000 });
 	const confirmText = await page.$eval('#gs-dialog-message', (el) => el.textContent);
-	ok('delete asks for confirmation', /Delete "Owned delete scene"/.test(confirmText), confirmText);
+	ok('delete asks for confirmation', /Delete "Owned renamed scene"/.test(confirmText), confirmText);
 	await page.click('#gs-dialog [data-gs-dialog="cancel"]');
 	await sleep(300);
 	ok('cancel leaves the scene listed', (await fetch(`${base}/api/community-scenes/${owned.id}`)).status === 200);

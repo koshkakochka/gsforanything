@@ -674,12 +674,16 @@ function renderDetail(container, cs, hooks) {
 	share.className = 'dchat-btn';
 	share.textContent = 'Share';
 	share.addEventListener('click', () => hooks.onShare(cs));
-	const rename = document.createElement('button');
-	rename.type = 'button';
-	rename.className = 'dchat-btn';
-	rename.textContent = 'Rename';
-	rename.addEventListener('click', () => hooks.onRename(cs));
-	actions.append(play, share, rename);
+	actions.append(play, share);
+	if (hooks.isOwner?.(cs)) {
+		const rename = document.createElement('button');
+		rename.type = 'button';
+		rename.className = 'dchat-btn';
+		rename.dataset.communityRename = cs.id || '';
+		rename.textContent = 'Rename';
+		rename.addEventListener('click', () => hooks.onRename(cs));
+		actions.appendChild(rename);
+	}
 	hooks.fillActions?.(actions, cs);
 	const descWrap = document.createElement('div');
 	descWrap.className = 'dchat-community-desc-wrap';

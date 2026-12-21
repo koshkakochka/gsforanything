@@ -88,6 +88,26 @@ export async function authorizeSceneDelete(record, key, user = null) {
 	return { ok: false, status: 403, error: "Only the scene's creator can delete it" };
 }
 
+/**
+ * Who may rename a Community scene. Same creator check as delete: the owner
+ * key minted at upload, or the signed-in account stored as ownerUserId.
+ * No key and no session is 401. A wrong key, a different account, or a
+ * legacy record with no owner is 403.
+ */
+export async function authorizeSceneRename(record, key, user = null) {
+	if (record && user && record.ownerUserId && record.ownerUserId === user.id) {
+		return { ok: true };
+	}
+	const presented = presentedOwnerKey(key);
+	if (presented && (await isSceneOwner(record, presented))) {
+		return { ok: true };
+	}
+	if (!presented && !user) {
+		return { ok: false, status: 401, error: 'Sign in or send the owner key to rename this scene' };
+	}
+	return { ok: false, status: 403, error: "Only the scene's creator can rename it" };
+}
+
 // Embedding was removed. Old <iframe src="/embed/:id"> snippets
 // and links get a 302 to the scene's view-only share link (/s/:id), so they
 // still show the scene instead of breaking. 302 (not 301) so browsers don't

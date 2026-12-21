@@ -126,8 +126,10 @@ async function runHost(H, fetchFn) {
   ok(`${H} 413 did not change the stored description`, (stillCapped.description || '').length === 2000, String((stillCapped.description || '').length));
 
   // name-only PATCH still works (existing, no owner required)
-  const renamed = await patch(described.id, { name: 'renamed-thumb' });
-  ok(`${H} rename still works`, renamed.status === 200 && (renamed.scene?.name === 'renamed-thumb'), JSON.stringify(renamed).slice(0, 200));
+  const renameDenied = await patch(described.id, { name: 'renamed-thumb' });
+  ok(`${H} rename without owner key is refused`, renameDenied.status === 401, JSON.stringify(renameDenied).slice(0, 200));
+  const renamed = await patch(described.id, { name: 'renamed-thumb' }, { 'x-gs-owner-key': ownerKey });
+  ok(`${H} owner rename still works`, renamed.status === 200 && (renamed.scene?.name === 'renamed-thumb'), JSON.stringify(renamed).slice(0, 200));
 
   // --- genres ---
   ok(`${H} list: existing scene is uncategorized`, blankList && (blankList.genre || '') === '' && (blankList.subGenre || '') === '', JSON.stringify(blankList && { genre: blankList.genre, subGenre: blankList.subGenre }));
