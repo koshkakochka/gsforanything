@@ -129,7 +129,7 @@ export function budgetSnapshot({ ledger, env, dev }) {
 export function modelsFromBackends(backends, providers) {
   const models = {};
   for (const [id, info] of Object.entries(backends || {})) {
-    const provider = info?.provider === "claude" ? "anthropic" : info?.provider;
+    const provider = info?.provider === "claude" ? "anthropic" : info?.provider === "gemini" ? "google" : info?.provider;
     const row = providers?.[provider];
     if (!row) continue;
     models[id] = {

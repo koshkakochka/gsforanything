@@ -922,8 +922,9 @@
 			border: 1px solid var(--dchat-field-border, rgba(255, 255, 255, 0.5)); border-radius: 6px;
 			font-size: 12px; padding: 4px 6px;
 		}
-		#desktop-model-select option { background: #1f2030; color: #fff; }
-		#desktop-model-select option:disabled { color: rgba(255, 255, 255, 0.35); }
+		#desktop-model-select option, #gs-chatbots-model option, #gs-merge-model option { background: #1f2030; color: #fff; }
+		#desktop-model-select option:disabled, #gs-chatbots-model option:disabled { color: rgba(255, 255, 255, 0.35); }
+		#desktop-model-select optgroup, #gs-chatbots-model optgroup, #gs-merge-model optgroup { background: #1f2030; color: #c7d2fe; font-weight: 700; }
 		#gs-token-wrap { position: static; flex: 0 0 auto; }
 		#gs-token-pill {
 			border: 1px solid rgba(255, 255, 255, 0.28);
@@ -3513,7 +3514,8 @@
 		}
 		#gs-chatbots-target option,
 		#gs-chatbots-target optgroup,
-		#gs-chatbots-model option {
+		#gs-chatbots-model option,
+		#gs-chatbots-model optgroup {
 			background-color: #1c1e2a;
 			color: #fff;
 		}
@@ -4511,7 +4513,7 @@
 				<div id="gs-token-wrap">
 					<button type="button" id="gs-token-pill" aria-expanded="false" aria-controls="gs-token-pop">Tokens…</button>
 					<div id="gs-token-pop" hidden role="dialog" aria-label="Community token budget">
-						<p>Tokens left for community chat, from the budgets on this server.</p>
+						<p>Each provider shares one token pool across its models.</p>
 						<ul id="gs-token-list"></ul>
 					</div>
 				</div>

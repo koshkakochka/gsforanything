@@ -11656,10 +11656,12 @@ async function initModelSelect() {
 			const opt = document.createElement('option');
 			opt.value = id;
 			opt.dataset.gsLabel = info.label || id;
+			opt.dataset.gsProvider = info.provider || '';
 			opt.textContent = usable ? info.label : `${info.label} — no API key set`;
 			opt.disabled = !usable;
 			desktopModelSelect.appendChild(opt);
 		}
+		regroupModelSelect(desktopModelSelect);
 
 		const usableId = (id) => {
 			const info = backends[id];
@@ -11716,18 +11718,93 @@ function tokenBlockMessage(backendId) {
 	return '';
 }
 
+function budgetProviderId(provider) {
+	if (provider === 'claude') return 'anthropic';
+	if (provider === 'gemini') return 'google';
+	return provider || '';
+}
+
+function providerBudgetRow(provider) {
+	const id = budgetProviderId(provider);
+	return tokenBudget?.providers?.[id] || null;
+}
+
+function providerGroupLabel(provider, fallback) {
+	const row = providerBudgetRow(provider);
+	const name = row?.label || fallback || provider || 'Models';
+	const status = tokenStatusText(row);
+	return status ? `${name} · ${status}` : name;
+}
+
+function regroupModelSelect(sel) {
+	if (!sel) return;
+	const value = sel.value;
+	const items = [...sel.options].map((opt) => ({
+		value: opt.value,
+		label: opt.dataset.gsLabel || opt.textContent,
+		provider: opt.dataset.gsProvider || '',
+		disabled: opt.disabled,
+		text: opt.disabled ? opt.textContent : (opt.dataset.gsLabel || opt.textContent),
+	}));
+	const order = ['claude', 'openai', 'xai', 'gemini', 'google'];
+	const groups = new Map();
+	const loose = [];
+	for (const item of items) {
+		if (!item.provider || item.provider === 'agent' || item.provider === 'ollama') loose.push(item);
+		else {
+			if (!groups.has(item.provider)) groups.set(item.provider, []);
+			groups.get(item.provider).push(item);
+		}
+	}
+	sel.innerHTML = '';
+	const keys = [...order.filter((key) => groups.has(key)), ...[...groups.keys()].filter((key) => !order.includes(key))];
+	for (const key of keys) {
+		const group = document.createElement('optgroup');
+		group.dataset.gsProvider = key;
+		group.label = providerGroupLabel(key, key);
+		for (const item of groups.get(key)) {
+			const opt = document.createElement('option');
+			opt.value = item.value;
+			opt.dataset.gsLabel = item.label;
+			opt.dataset.gsProvider = item.provider;
+			opt.textContent = item.text;
+			opt.disabled = item.disabled;
+			group.appendChild(opt);
+		}
+		sel.appendChild(group);
+	}
+	for (const item of loose) {
+		const opt = document.createElement('option');
+		opt.value = item.value;
+		opt.dataset.gsLabel = item.label;
+		opt.dataset.gsProvider = item.provider;
+		opt.textContent = item.text;
+		opt.disabled = item.disabled;
+		sel.appendChild(opt);
+	}
+	if ([...sel.options].some((opt) => opt.value === value)) sel.value = value;
+}
+
 function paintTokenBudget() {
 	const pill = document.getElementById('gs-token-pill');
 	const list = document.getElementById('gs-token-list');
+	const selected = desktopModelSelect?.selectedOptions?.[0];
+	const selectedRow = providerBudgetRow(selected?.dataset.gsProvider || backendProviders[desktopModelSelect?.value] || '');
 	if (pill) {
-		const total = tokenBudget?.total;
-		const providers = Object.values(tokenBudget?.providers || {});
-		const allOut = providers.length > 0 && providers.every((row) => row.outOfCredits || row.remaining === 0);
-		if (total == null) pill.textContent = 'Tokens…';
-		else if (allOut && total === 0) pill.textContent = 'Out of credits';
-		else pill.textContent = `${formatTokenCount(total)} left`;
-		pill.dataset.state = allOut ? 'empty' : '';
-		pill.title = 'Community tokens left. Open for each provider.';
+		if (!selectedRow) {
+			pill.textContent = 'Tokens…';
+			pill.dataset.state = '';
+		} else if (selectedRow.outOfCredits || selectedRow.remaining === 0) {
+			pill.textContent = `${selectedRow.label}: out of credits`;
+			pill.dataset.state = 'empty';
+		} else if (selectedRow.remaining == null) {
+			pill.textContent = `${selectedRow.label}: tokens`;
+			pill.dataset.state = '';
+		} else {
+			pill.textContent = `${selectedRow.label}: ${formatTokenCount(selectedRow.remaining)} left`;
+			pill.dataset.state = '';
+		}
+		pill.title = 'Shared token pool for the selected model’s provider. Open for each provider.';
 	}
 	if (list) {
 		list.innerHTML = '';
@@ -11743,14 +11820,16 @@ function paintTokenBudget() {
 			list.appendChild(li);
 		}
 	}
-	for (const sel of [desktopModelSelect, document.getElementById('gs-chatbots-model')]) {
+	for (const sel of [desktopModelSelect, document.getElementById('gs-chatbots-model'), document.getElementById('gs-merge-model')]) {
 		if (!sel) continue;
+		if (!sel.querySelector('optgroup') && sel.options.length) regroupModelSelect(sel);
+		for (const group of sel.querySelectorAll('optgroup')) {
+			group.label = providerGroupLabel(group.dataset.gsProvider, group.dataset.gsProvider);
+		}
 		for (const opt of sel.options) {
 			const base = opt.dataset.gsLabel;
 			if (!base || opt.disabled) continue;
-			const fig = tokenBudget?.models?.[opt.value];
-			const status = tokenStatusText(fig);
-			opt.textContent = status ? `${base} · ${status}` : base;
+			opt.textContent = base;
 		}
 	}
 }
@@ -11766,6 +11845,7 @@ async function refreshTokenBudget() {
 
 window.gsRefreshTokenBudget = refreshTokenBudget;
 window.gsTokenBlockMessage = tokenBlockMessage;
+window.gsRegroupModelSelect = regroupModelSelect;
 
 function initTokenPill() {
 	const pill = document.getElementById('gs-token-pill');
@@ -11797,6 +11877,7 @@ desktopModelSelect?.addEventListener('change', () => {
 	selectedBackend = next;
 	agentLink?.syncBackend(selectedBackend);
 	syncThemeAgentNote();
+	paintTokenBudget();
 });
 
 let agentSceneRevision = 0;

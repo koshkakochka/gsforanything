@@ -441,7 +441,15 @@ export async function openMergeDialog() {
 	const model = el('select', { id: 'gs-merge-model', 'aria-label': 'Model' });
 	const src = host?.getModelSelect?.();
 	if (src) {
-		for (const o of src.options) model.appendChild(el('option', { value: o.value, ...(o.disabled ? { disabled: true } : {}) }, o.textContent));
+		for (const node of src.children) {
+			if (node.tagName === 'OPTGROUP') {
+				const group = el('optgroup', { label: node.label });
+				for (const o of node.children) group.appendChild(el('option', { value: o.value, ...(o.disabled ? { disabled: true } : {}) }, o.textContent));
+				model.appendChild(group);
+			} else if (node.tagName === 'OPTION') {
+				model.appendChild(el('option', { value: node.value, ...(node.disabled ? { disabled: true } : {}) }, node.textContent));
+			}
+		}
 		model.value = src.value;
 		model.addEventListener('change', () => { src.value = model.value; src.dispatchEvent(new Event('change', { bubbles: true })); });
 	}
