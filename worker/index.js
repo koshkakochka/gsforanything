@@ -1703,7 +1703,8 @@ async function handleApi(request, env) {
     const isOwner = (await isSceneOwner(record, ownerKey)) || sceneOwnedByUser(record, deleter);
     if (!isOwner) {
       const auth = await authorizeSceneDelete(record, ownerKey, deleter);
-      return json({ error: auth.error }, auth.status);
+      const error = auth.status === 401 ? auth.error : "Only the scene's creator can delete it";
+      return json({ error }, auth.status);
     }
     try {
       await deleteCommunitySceneAssets(env, id);

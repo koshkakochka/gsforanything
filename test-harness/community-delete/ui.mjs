@@ -110,7 +110,9 @@ try {
 	const leftoverKey = await page.evaluate((id) => JSON.parse(localStorage.getItem('gs.ownedScenes') || '{}')[id] || null, owned.id);
 	ok('owner key is forgotten after delete', leftoverKey == null);
 
-	const errs = page._errs.filter((e) => !/WebGL|swiftshader/i.test(e));
+	// Accounts live on the Worker. The Vercel sim has no /api/auth/me, so the
+	// account bootstrap reports a 404 that is unrelated to Community delete.
+	const errs = page._errs.filter((e) => !/WebGL|swiftshader/i.test(e) && !/userAccountUi\.js/.test(e));
 	ok('no page errors', errs.length === 0, errs.slice(0, 3).join(' | '));
 	await page.close();
 } finally {
