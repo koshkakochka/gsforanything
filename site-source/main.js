@@ -3756,11 +3756,18 @@ async function applyCodeFromEditor({ fromLive = false } = {}) {
 		clearUserObjects();
 		const sc = activeScene;
 		const codes = sc?.codeBlocks || [];
+		const sessionCodes = executedCodeBlocks;
+		const sceneImports = importedModelFirstIndexes(codes).filter((i) => isImportedModelBlock(codes[i]));
+		const sessionImports = importedModelFirstIndexes(sessionCodes).filter((i) => isImportedModelBlock(sessionCodes[i]));
+		for (const i of sceneImports) await executeVrCode(codes[i], sceneBlockKey(sc, i));
+		for (const i of sessionImports) await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		for (let i = 0; i < codes.length; i++) {
+			if (isImportedModelBlock(codes[i])) continue;
 			await executeVrCode(codes[i], sceneBlockKey(sc, i));
 		}
-		for (let i = 0; i < executedCodeBlocks.length; i++) {
-			await executeVrCode(executedCodeBlocks[i], sessionBlockKey(i));
+		for (let i = 0; i < sessionCodes.length; i++) {
+			if (isImportedModelBlock(sessionCodes[i])) continue;
+			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 
 		const normalized = buildCodeEditorSource();
@@ -4008,7 +4015,17 @@ function hideExportModal() {
 // added to it) into the on-disk/on-wire scene format.
 // Shared by "Export" (save to server), "Save to Device" (local download),
 // and "Upload Current Scene" (community).
+function persistImportedModelTransforms() {
+	const list = (typeof window.gsImportModel?.list === 'function') ? window.gsImportModel.list() : [];
+	for (const handle of list) {
+		if (handle?.id) window.gsModelImport?.persist?.(handle.id);
+	}
+}
+
 function buildSceneData(name) {
+	// Write the live pose back into each gsImportModel block before the
+	// scene is saved, uploaded, or downloaded.
+	persistImportedModelTransforms();
 	const codeBlocks = [...(activeScene?.codeBlocks || []), ...executedCodeBlocks];
 
 	return {
@@ -4275,14 +4292,41 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	return { sc, hdriApplied };
 }
 
-function runLoadedSceneCode(sc) {
+function isImportedModelBlock(code) {
+	return typeof code === 'string' && /\bgsImportModel\s*\(/.test(code);
+}
+
+/** Imported models are scene content, not chat output. Restore them before
+ *  any other block so code that looks the model up (on load, Re-run, or a
+ *  full code reset) finds it already in the scene. Original indexes stay,
+ *  so hot-reload keys do not move. */
+function importedModelFirstIndexes(codes) {
+	const imports = [];
+	const rest = [];
+	(codes || []).forEach((code, i) => (isImportedModelBlock(code) ? imports : rest).push(i));
+	return imports.concat(rest);
+}
+
+async function runBlocksImportedModelsFirst(codes, keyOf, onError) {
+	const list = codes || [];
+	for (const i of importedModelFirstIndexes(list)) {
+		try {
+			await executeVrCode(list[i], keyOf(i));
+		} catch (err) {
+			if (onError) onError(err, i);
+			else throw err;
+		}
+	}
+}
+
+async function runLoadedSceneCode(sc) {
 	recenterOrbitPivot();
 	const blocks = sc.codeBlocks || [];
-	return Promise.all(blocks.map((code, i) =>
-		Promise.resolve(executeVrCode(code, sceneBlockKey(sc, i))).catch(err => {
-			console.error(`Scene "${sc.name}" load error:`, err);
-		})
-	));
+	// Sequential, imports first. Promise.all used to start lookup code while
+	// gsImportModel was still decoding, so a saved model looked missing.
+	await runBlocksImportedModelsFirst(blocks, (i) => sceneBlockKey(sc, i), (err) => {
+		console.error(`Scene "${sc.name}" load error:`, err);
+	});
 }
 
 function reportSceneLoaded({ sc, hdriApplied }) {
@@ -6806,15 +6850,21 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
 	// takes after the code, so a mesh built on the flat page is shown then
 	// instead of staying hidden until the button.
 	run.then(() => presentSceneAfterCode(), () => presentSceneAfterCode());
-	// A block that keeps awaiting (big model download) shouldn't hold up the
+	// A block that keeps awaiting (a download, a timer) shouldn't hold up the
 	// rest; attribute what it made so far and let it finish in the background.
 	// Capture stays up until the block's own promise settles, so a late
 	// append is still owned by this block.
+	// Imported models are different: the next block may look the model up, so
+	// wait until gsImportModel has placed it (or failed) before returning.
+	const waitForImport = isImportedModelBlock(code);
 	let timer = 0;
 	const capped = new Promise((resolve) => { timer = window.setTimeout(() => resolve('timeout'), BLOCK_ATTRIBUTION_WAIT_MS); });
 	try {
-		const r = await Promise.race([run, capped]);
-		if (r === 'timeout') run.finally(reanchorStrayObjects).catch(() => {});
+		if (waitForImport) await run;
+		else {
+			const r = await Promise.race([run, capped]);
+			if (r === 'timeout') run.finally(reanchorStrayObjects).catch(() => {});
+		}
 	} finally {
 		_captureRt = prevCapture;
 		window.clearTimeout(timer);
@@ -10315,6 +10365,7 @@ let _rerunBusy = false;
 async function rerunCurrentScene() {
 	if (_rerunBusy || isLoading || codeEditorApplying || sceneIsBuilding() || !sceneHasCode()) return;
 	const sc = activeScene;
+	persistImportedModelTransforms();
 	const sceneCodes = (sc?.codeBlocks || []).map((block) => String(block));
 	const sessionCodes = executedCodeBlocks.map((block) => String(block));
 	if (!sceneCodes.length && !sessionCodes.length) return;
@@ -10331,12 +10382,21 @@ async function rerunCurrentScene() {
 		}
 		_rerunHoldMode = true;
 		clearUserObjects();
+		// Restore imported models before any vr-exec that searches the scene
+		// for them. Scene and session imports both run first; other blocks
+		// keep their original order after that.
+		const sceneImports = importedModelFirstIndexes(sceneCodes).filter((i) => isImportedModelBlock(sceneCodes[i]));
+		const sessionImports = importedModelFirstIndexes(sessionCodes).filter((i) => isImportedModelBlock(sessionCodes[i]));
+		for (const i of sceneImports) await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
+		for (const i of sessionImports) await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		if (sc) {
 			for (let i = 0; i < sceneCodes.length; i++) {
+				if (isImportedModelBlock(sceneCodes[i])) continue;
 				await executeVrCode(sceneCodes[i], sceneBlockKey(sc, i));
 			}
 		}
 		for (let i = 0; i < sessionCodes.length; i++) {
+			if (isImportedModelBlock(sessionCodes[i])) continue;
 			await executeVrCode(sessionCodes[i], sessionBlockKey(i));
 		}
 		presentSceneAfterCode();
