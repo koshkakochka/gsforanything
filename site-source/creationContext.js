@@ -249,8 +249,30 @@ export function recordUserTurn({ text, attachments = [], backend, model } = {}) 
 	});
 }
 
+/**
+ * If a model reply is recorded after the user line was wiped (a scene reset
+ * while its code ran) or never stored (an external agent posted only the
+ * reply), put that user line back immediately before the reply.
+ */
+function ensureUserTurn(userText, { backend, model } = {}) {
+	const text = String(userText ?? '');
+	if (!text.trim()) return;
+	for (let i = chatLog.length - 1; i >= 0; i--) {
+		const entry = chatLog[i];
+		if (entry.kind === 'note') continue;
+		if (entry.role === 'user') return;
+		break;
+	}
+	chatLog.push({
+		id: uid(), role: 'user', kind: 'message', ts: nowIso(),
+		text, attachments: [], backend: backend || null, model: model || null,
+		settings: compactSettings(settingsSnapshot())
+	});
+}
+
 /** The AI reply: raw text (with vr-exec blocks) for the API, cleaned text for display. */
-export function recordAssistantTurn({ raw, display, backend, model, codeBlockCount = 0, executedBlocks, error = false } = {}) {
+export function recordAssistantTurn({ raw, display, backend, model, codeBlockCount = 0, executedBlocks, error = false, userText } = {}) {
+	ensureUserTurn(userText, { backend, model });
 	const blocks = Array.isArray(executedBlocks) ? executedBlocks.map(c => String(c)) : null;
 	chatLog.push({
 		id: uid(), role: 'assistant', kind: error ? 'error' : 'message', ts: nowIso(),
@@ -260,6 +282,9 @@ export function recordAssistantTurn({ raw, display, backend, model, codeBlockCou
 		...(blocks && blocks.length ? { executedBlocks: blocks } : {})
 	});
 }
+
+/** Bumped by resetSession. Callers compare it to see if a running turn was wiped. */
+export function sessionStamp() { return sessionGeneration; }
 
 /** After auto-fix, the dropdown should show the code that actually ran. */
 export function reviseLastAssistantBlocks(executedBlocks) {
@@ -369,7 +394,7 @@ function buildPayload({ sceneName, includeFileContents = true, purpose = 'save' 
 		format: CONTEXT_FORMAT,
 		version: CONTEXT_VERSION,
 		scene: { name: sceneName || null },
-		app: { name: 'GS', version: host?.appVersion || null, origin: location.origin },
+		app: { name: 'GS', version: host?.appVersion || null, origin: (typeof location !== 'undefined' && location?.origin) || null },
 		purpose,
 		sessionStartedAt,
 		savedAt: nowIso(),
@@ -434,10 +459,27 @@ function shrinkPayload(p, step) {
 			return n > 0;
 		}
 		default: {
+			// Drop the oldest entries, but keep the newest user line and the
+			// newest model reply so a long code dump cannot erase one side.
+			const protect = new Set();
+			for (let i = p.chat.length - 1; i >= 0 && protect.size < 2; i--) {
+				const e = p.chat[i];
+				if (!e || e.kind === 'note') continue;
+				const side = e.role === 'user' ? 'user' : 'assistant';
+				if ([...protect].some((idx) => (p.chat[idx].role === 'user' ? 'user' : 'assistant') === side)) continue;
+				protect.add(i);
+			}
+			if (p.chat.length <= protect.size) return false;
 			const drop = Math.max(1, Math.floor(p.chat.length / 4));
-			if (p.chat.length <= 2) return false;
-			p.chat.splice(0, drop);
-			p.notes.push(`Oldest ${drop} chat entries dropped to fit the size limit.`);
+			const next = [];
+			let removed = 0;
+			for (let i = 0; i < p.chat.length; i++) {
+				if (removed < drop && !protect.has(i)) { removed++; continue; }
+				next.push(p.chat[i]);
+			}
+			if (!removed) return false;
+			p.chat = next;
+			p.notes.push(`Oldest ${removed} chat entries dropped to fit the size limit. The newest user message and the newest model reply were kept.`);
 			return true;
 		}
 	}
@@ -591,7 +633,7 @@ function mergeLines(payload, data) {
 }
 
 function userApiText(entry, payload) {
-	let text = entry.text || '';
+	let text = messageText(entry);
 	for (const fid of entry.attachments || []) {
 		const f = (payload.files || []).find(x => x.id === fid);
 		if (!f) continue;
@@ -599,6 +641,85 @@ function userApiText(entry, payload) {
 		else text += `\n\n[Attached ${f.kind === 'image' ? 'image' : 'file'} "${f.name}" (${formatBytes(f.size)}) - not re-sent]`;
 	}
 	return text;
+}
+
+/**
+ * Chat text for one log entry. User lines prefer `text` (what the person
+ * sent). Model lines prefer `display` (the reply shown in chat) unless
+ * `forModel` asks for the raw reply, code blocks included.
+ */
+export function messageText(entry, { forModel = false } = {}) {
+	if (!entry) return '';
+	if (entry.role === 'user') return String(entry.text || entry.display || entry.raw || entry.content || '');
+	if (forModel) return String(entry.raw || entry.display || entry.text || entry.content || '');
+	return String(entry.display || entry.text || entry.raw || entry.content || '');
+}
+
+/** Speaker label for a log entry or a restored history bubble. */
+export function speakerLabel(entry, { history = false } = {}) {
+	const suffix = history ? ' (history)' : '';
+	if (!entry || entry.role === 'user') return `You${suffix}`;
+	if (entry.kind === 'note') return `Note${suffix}`;
+	if (entry.kind === 'error') return `Error${suffix}`;
+	return `Model${entry.model ? ` (${entry.model})` : ''}${suffix}`;
+}
+
+function clipBody(text, max) {
+	const s = String(text || '');
+	if (s.length <= max) return s;
+	return `${s.slice(0, max)}\n\n[…truncated…]`;
+}
+
+/**
+ * Keep a chronological window of a conversation inside maxChars. A single
+ * long model reply is shortened so it cannot push every user line out.
+ * When the source has both roles, the result keeps at least one of each.
+ */
+export function fitHistoryMessages(messages, maxChars) {
+	const source = [];
+	(messages || []).forEach((m, index) => {
+		const content = String(m?.content ?? '');
+		if (!content) return;
+		source.push({ index, role: m.role === 'user' ? 'user' : 'assistant', content });
+	});
+	if (!source.length) return { messages: [], omitted: 0 };
+	const budget = Math.max(500, Number(maxChars) || 0);
+	// Newest whole turns that fit. The newest turn is always kept, even when
+	// it is longer than the budget; older turns stop at the first that does not fit.
+	const kept = [];
+	let total = 0;
+	for (let i = source.length - 1; i >= 0; i--) {
+		const m = source[i];
+		if (kept.length && total + m.content.length > budget) break;
+		kept.push({ ...m });
+		total += m.content.length;
+	}
+	kept.reverse();
+	const ensure = (role) => {
+		if (!source.some((m) => m.role === role) || kept.some((m) => m.role === role)) return;
+		const newest = [...source].reverse().find((m) => m.role === role);
+		const room = Math.max(200, Math.floor(budget / 2));
+		const forced = { ...newest, content: clipBody(newest.content, room) };
+		let size = kept.reduce((n, m) => n + m.content.length, 0) + forced.content.length;
+		while (size > budget && kept.length > 1) {
+			const otherRoles = new Set(kept.map((m) => m.role));
+			const dropWouldEraseOther = otherRoles.size > 1 && kept.filter((m) => m.role === kept[0].role).length === 1;
+			if (dropWouldEraseOther) break;
+			size -= kept.shift().content.length;
+		}
+		if (kept.length === 1 && size > budget) {
+			const allow = Math.max(200, budget - forced.content.length);
+			kept[0] = { ...kept[0], content: clipBody(kept[0].content, allow) };
+		}
+		kept.push(forced);
+		kept.sort((a, b) => a.index - b.index);
+	};
+	ensure('user');
+	ensure('assistant');
+	return {
+		messages: kept.map(({ role, content }) => ({ role, content })),
+		omitted: source.length - kept.length
+	};
 }
 
 /**
@@ -610,20 +731,17 @@ export function historyToMessages(payload, { sceneName } = {}) {
 	const api = [];
 	for (const e of turns) {
 		const role = e.role === 'user' ? 'user' : 'assistant';
-		const content = role === 'user' ? userApiText(e, payload) : (e.raw || e.display || '');
+		const content = role === 'user' ? userApiText(e, payload) : messageText(e, { forModel: true });
 		if (!content) continue;
 		const prev = api[api.length - 1];
 		if (prev && prev.role === role) prev.content += `\n\n${content}`;
 		else api.push({ role, content });
 	}
-	// Budget: keep the newest turns that fit.
-	let omitted = 0;
-	let total = api.reduce((n, m) => n + m.content.length, 0);
-	while (total > LIMITS.historyApiChars && api.length > 2) {
-		const dropped = api.splice(0, 2);
-		omitted += dropped.length;
-		total -= dropped.reduce((n, m) => n + m.content.length, 0);
-	}
+	// Budget: keep the newest turns that fit, with both speakers represented.
+	const fitted = fitHistoryMessages(api, LIMITS.historyApiChars);
+	const omitted = fitted.omitted;
+	api.length = 0;
+	api.push(...fitted.messages);
 	if (api[0] && api[0].role === 'assistant') api.unshift({ role: 'user', content: '' });
 	const lines = [
 		`[GS creation history: the messages below are the original chat that created the loaded scene "${sceneName || payload.scene?.name || 'Untitled'}"${payload.savedAt ? `, saved ${payload.savedAt}` : ''}. Its code is already running in the scene. Treat this as background so you can continue the work; vr-exec blocks in it already ran and should not be repeated unless asked. The code that is running now is also sent with each new message under [GS current scene source] and matches the Code tab. Build on that. Do not treat the scene as blank because this history is from when the scene was first made.]`
@@ -639,7 +757,15 @@ export function historyToMessages(payload, { sceneName } = {}) {
 	for (const e of payload.chat || []) {
 		if (e.role === 'user') {
 			const names = (e.attachments || []).map(fid => (payload.files || []).find(f => f.id === fid)?.name).filter(Boolean);
-			display.push({ role: 'user', content: (e.text || '') + (names.length ? `\n\n📎 ${names.join(', ')}` : ''), history: true, ts: e.ts });
+			const body = messageText(e);
+			display.push({
+				role: 'user',
+				content: body + (names.length ? `\n\n📎 ${names.join(', ')}` : ''),
+				history: true,
+				ts: e.ts,
+				model: e.model || null,
+				backend: e.backend || null
+			});
 		} else {
 			const fromLog = Array.isArray(e.executedBlocks) && e.executedBlocks.length
 				? e.executedBlocks.map(c => String(c))
@@ -647,9 +773,11 @@ export function historyToMessages(payload, { sceneName } = {}) {
 			const executedBlocks = fromLog || executedBlocksFromRaw(e.raw);
 			display.push({
 				role: 'assistant',
-				content: e.display || e.raw || '',
+				content: messageText(e),
 				history: true,
 				ts: e.ts,
+				model: e.model || null,
+				kind: e.kind || 'message',
 				...(e.kind === 'note' ? { note: true } : {}),
 				...(executedBlocks ? { executedBlocks } : {})
 			});
@@ -731,13 +859,11 @@ export function payloadToMarkdown(p) {
 	for (const l of settingsLines(p.settings)) out.push(l);
 	out.push('', '## Chat', '');
 	for (const e of p.chat || []) {
-		const who = e.role === 'user' ? 'User' : e.kind === 'note' ? 'Note' : e.kind === 'error' ? 'Error' : `AI${e.model ? ` (${e.model})` : ''}`;
+		const who = speakerLabel(e);
 		out.push(`### ${who} — ${e.ts || ''}${e.origin ? ` (from "${e.origin.sceneName}")` : ''}`, '');
-		if (e.role === 'user') {
-			out.push(e.text || '');
-			const names = (e.attachments || []).map(fid => (p.files || []).find(f => f.id === fid)?.name).filter(Boolean);
-			if (names.length) out.push('', `Attached: ${names.join(', ')}`);
-		} else out.push(e.raw || e.display || '');
+		out.push(messageText(e));
+		const names = (e.attachments || []).map(fid => (p.files || []).find(f => f.id === fid)?.name).filter(Boolean);
+		if (names.length) out.push('', `Attached: ${names.join(', ')}`);
 		out.push('');
 	}
 	out.push('## Files', '');
@@ -793,9 +919,11 @@ const CSS = `
 .gs-ctx-tabs button, .gs-ctx-actions button, .gs-ctx-file button { border: none; border-radius: 8px; padding: 6px 12px; background: rgba(255,255,255,0.12); color: #fff; cursor: pointer; font-size: 13px; }
 .gs-ctx-tabs button.active, .gs-ctx-actions .primary { background: linear-gradient(135deg, #6366f1, #8b5cf6); }
 .gs-ctx-body { overflow: auto; flex: 1; min-height: 160px; background: rgba(0,0,0,0.25); border-radius: 10px; padding: 10px; font-size: 13px; line-height: 1.45; }
-.gs-ctx-entry { margin-bottom: 10px; }
+.gs-ctx-entry { margin-bottom: 10px; padding-left: 8px; border-left: 3px solid rgba(165, 180, 252, 0.7); }
+.gs-ctx-entry.assistant { border-left-color: #6ee7b7; }
 .gs-ctx-entry .who { font-weight: 600; font-size: 12px; color: #a5b4fc; }
 .gs-ctx-entry.assistant .who { color: #6ee7b7; }
+.dchat-msg .gs-ctx-speaker { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.01em; opacity: 0.9; margin-bottom: 4px; }
 .gs-ctx-entry.note .who, .gs-ctx-entry.error .who { color: #fbbf24; }
 .gs-ctx-entry pre, .gs-ctx-pre { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
 .gs-ctx-file { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
@@ -903,6 +1031,7 @@ function injectUi() {
 }
 
 function updateHistoryButton() {
+	if (typeof document === 'undefined') return;
 	const btn = document.getElementById('gs-ctx-history-btn');
 	if (!btn) return;
 	btn.classList.toggle('has-history', loadedContexts.length > 0);
@@ -921,6 +1050,7 @@ export function decorateBubble(bubble, msg) {
 		}
 	} else {
 		bubble.title = `From the original creation chat${msg.ts ? ` (${fmtDate(msg.ts)})` : ''}`;
+		bubble.prepend(el('div', { class: 'gs-ctx-speaker' }, speakerLabel(msg, { history: true })));
 	}
 }
 
@@ -967,12 +1097,12 @@ export function openViewer(contextKey = null, { payload: forcedPayload = null, t
 		if (tab === 'chat') {
 			if (!(p.chat || []).length) body.appendChild(el('div', { class: 'gs-ctx-sub' }, 'No chat yet.'));
 			for (const e of p.chat || []) {
-				const who = e.role === 'user' ? 'You' : e.kind === 'note' ? 'Note' : e.kind === 'error' ? 'Error' : (e.model || 'AI');
+				const who = speakerLabel(e);
 				const meta = [fmtDate(e.ts), e.role === 'user' && e.backend ? `to ${e.model || e.backend}` : '', e.origin ? `from "${e.origin.sceneName}"` : ''].filter(Boolean).join(' · ');
 				const names = (e.attachments || []).map(fid => (p.files || []).find(f => f.id === fid)?.name).filter(Boolean);
 				body.appendChild(el('div', { class: `gs-ctx-entry ${e.role} ${e.kind || ''}` },
 					el('div', { class: 'who' }, `${who}${meta ? ` — ${meta}` : ''}`),
-					el('pre', {}, e.role === 'user' ? (e.text || '') : (e.raw || e.display || '')),
+					el('pre', {}, messageText(e)),
 					names.length ? el('div', { class: 'gs-ctx-sub' }, `📎 ${names.join(', ')}`) : null
 				));
 			}
