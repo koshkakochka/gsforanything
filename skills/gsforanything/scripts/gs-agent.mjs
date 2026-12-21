@@ -171,6 +171,8 @@ async function cmdSend(args, role) {
 	const channel = channelOf(args);
 	const body = { role, text };
 	if (channel) body.channel = channel;
+	if (args.botId || args["bot-id"]) body.botId = String(args.botId || args["bot-id"]).slice(0, 80);
+	if (args.botName || args["bot-name"]) body.botName = String(args.botName || args["bot-name"]).slice(0, 40);
 	if (args["client-id"]) body.clientId = args["client-id"];
 	if (waitFor) {
 		body.waitFor = waitFor;
@@ -592,7 +594,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_chatbot",
-		"description": "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol.",
+		"description": "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol. agent is optional: main for the main chat agent, or a paired chatbot agent id.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -604,17 +606,26 @@ const TOOLS = [
 				},
 				"model": {
 					"type": "string"
+				},
+				"agent": {
+					"type": "string"
 				}
 			}
 		}
 	},
 	{
 		"name": "gs_chatbot_reply",
-		"description": "Answer a GS_CHATBOT_TURN. Find those with gs_wait channel=chatbot waitFor=user. text is the bot's next line only. Do not include vr-exec.",
+		"description": "Answer a GS_CHATBOT_TURN. Find those with gs_wait channel=chatbot waitFor=user. text is the bot's next line only. Pass botId from the turn so a shared agent answers the right bot. Do not include vr-exec.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
 				"text": {
+					"type": "string"
+				},
+				"botId": {
+					"type": "string"
+				},
+				"botName": {
 					"type": "string"
 				}
 			},
@@ -723,7 +734,13 @@ async function callTool(name, args = {}) {
 	if (name === "gs_chatbot_reply") {
 		const text = String(args.text || "").trim();
 		if (!text) throw new Error("text is required");
-		return cmdSend({ text: text.slice(0, 4000), channel: "chatbot", _: ["reply"] }, "assistant");
+		return cmdSend({
+			text: text.slice(0, 4000),
+			channel: "chatbot",
+			botId: args.botId || "",
+			botName: args.botName || "",
+			_: ["reply"],
+		}, "assistant");
 	}
 	if (name === "gs_chatbot") {
 		const opts = {
@@ -731,6 +748,7 @@ async function callTool(name, args = {}) {
 		};
 		if (args.name) opts.name = String(args.name).slice(0, 40);
 		if (args.model) opts.model = String(args.model).slice(0, 64);
+		if (args.agent) opts.agent = String(args.agent).slice(0, 80);
 		const code = `await GS.chatbots.create(${JSON.stringify(opts)});`;
 		return cmdSend({ text: "```vr-exec\n" + code + "\n```", _: ["reply"] }, "assistant");
 	}
@@ -857,7 +875,7 @@ async function main() {
   prompts [--base URL]
   transcript [--after N] [--channel scene|theme]
   wait [--for user|assistant|system|any] [--channel scene|theme] [--timeout 120000]
-  reply --text "..." [--channel scene|theme] [--wait user]
+  reply --text "..." [--channel scene|theme|chatbot] [--bot-id bot_1] [--wait user]
   send --text "..." [--role user] [--channel scene|theme]
   mirror [--user-text "..."] [--reply-text "..."] [--channel scene|theme]
   scene
