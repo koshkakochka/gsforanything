@@ -602,29 +602,39 @@
 		.gs-vr-typing { outline: 3px solid #38bdf8 !important; outline-offset: 1px !important; }
 		/* Headset system keyboard: VR windows are parked off-screen, so typing
 		   goes through this in-viewport proxy. Meta's WebXR keyboard notes that
-		   focusing an off-screen field scrolls the page. */
-		#gs-xr-kb-proxy {
+		   focusing an off-screen field scrolls the page. The proxy is a real
+		   focusable field in the viewport; the headset composites the canvas. */
+		#gs-xr-kb-proxy { display: none; }
+		body.gs-xr-presenting #gs-xr-kb-proxy {
+			display: block;
 			position: fixed;
-			left: 0;
-			top: 0;
-			width: 2px;
-			height: 2px;
-			opacity: 0.02;
-			overflow: hidden;
-			z-index: 2147483646;
-			pointer-events: none;
+			left: 8px;
+			top: 8px;
+			width: 280px;
+			height: 48px;
+			opacity: 1;
+			overflow: visible;
+			z-index: 0;
+			pointer-events: auto;
 		}
-		#gs-xr-kb-proxy input, #gs-xr-kb-proxy textarea {
+		body.gs-xr-presenting #gs-xr-kb-proxy input,
+		body.gs-xr-presenting #gs-xr-kb-proxy textarea {
 			position: absolute;
 			left: 0;
 			top: 0;
-			width: 2px;
-			height: 2px;
+			width: 100%;
+			height: 100%;
 			margin: 0;
-			padding: 0;
-			border: 0;
-			opacity: 0.02;
+			padding: 8px 10px;
+			border: 1px solid #38bdf8;
+			border-radius: 8px;
+			font-size: 16px;
+			line-height: 1.2;
+			opacity: 1;
 			pointer-events: auto;
+			background: #111;
+			color: #fff;
+			box-sizing: border-box;
 		}
 		#gs-xr-kb-proxy [hidden] { display: none !important; }
 		#desktop-chat :focus-visible { outline: 2px solid #facc15; outline-offset: 1px; }

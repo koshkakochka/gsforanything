@@ -11,7 +11,7 @@
  * quick press still clicks). The same gesture on the header or another
  * non-scrolling part moves the window. Text fields are not focused in place
  * (VR sources are parked off-screen); onTextFieldFocus asks main.js to open
- * the headset system keyboard, or the in-scene fallback when that is missing.
+ * the headset system keyboard.
  *
  * Consistency rules every window follows:
  *  - Same pixel-to-metre scale (VR_PX_TO_M at the window distance; a
@@ -71,6 +71,11 @@ export function scrollBoxTo(el, top, left) {
 }
 const ACTIONABLE = 'button, a, label, select, input, textarea, summary, [data-action], [role="button"], [role="radio"], [role="tab"], [role="option"], [role="listbox"], .menu-btn, .gs-xr-select-option';
 const SOURCE_CLASS = 'html-in-canvas-source';
+let htmlTextFieldFocus = null;
+
+export function setHtmlTextFieldFocusHandler(fn) {
+	htmlTextFieldFocus = typeof fn === 'function' ? fn : null;
+}
 
 export function isHtmlTextField(el) {
 	if (!el) return false;
@@ -684,11 +689,17 @@ export function createVrHtmlPanelBinder(THREE) {
 		if (root.width < 2 || root.height < 2) return;
 		const x = root.left + Math.min(1, Math.max(0, uv.x)) * root.width;
 		const y = root.top + Math.min(1, Math.max(0, 1 - uv.y)) * root.height;
-		const stack = [element, ...element.querySelectorAll('button, a, label, input, summary, [role="button"]')];
+		const stack = [element, ...element.querySelectorAll('button, a, label, input, textarea, summary, [role="button"]')];
 		for (let i = stack.length - 1; i >= 0; i--) {
 			const r = stack[i].getBoundingClientRect();
 			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-				stack[i].click();
+				const node = stack[i];
+				const field = node.closest?.('input, textarea') || node;
+				if (isHtmlTextField(field) && element.contains(field)) {
+					if (htmlTextFieldFocus) htmlTextFieldFocus(field);
+					return;
+				}
+				node.click();
 				return;
 			}
 		}

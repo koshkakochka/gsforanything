@@ -46,22 +46,15 @@ const one = (await H()).h;
 await p.evaluate(() => __t.aimAt('right', document.getElementById('desktop-chat-input'), 'menu'));
 await frame(400); await click();
 const kb = await p.evaluate(() => ({ custom: __t.win('keyboard').mesh.visible, typing: document.getElementById('desktop-chat-input').classList.contains('gs-vr-typing'), enterLabel: document.querySelector('#gs-vr-keyboard .gs-vr-key-enter')?.textContent, system: window.__gsXrTextInput?.system?.() === true, available: window.__gsXrTextInput?.available?.() !== false, focused: document.activeElement === window.__gsXrTextInput?.proxy?.() }));
-check('Ray click on the (textarea) chat input opens VR typing', kb.available ? kb.system && kb.focused && !kb.custom : kb.custom, kb);
+check('Ray click on the (textarea) chat input opens VR typing', kb.system && kb.focused && !kb.custom, kb);
 check('Focus ring class on the textarea', kb.typing, kb);
-if (!kb.available) check('VR keyboard Enter key reads "Send" for the chat textarea', kb.enterLabel === 'Send', kb.enterLabel);
-if (kb.available) {
-  await p.keyboard.type('hi ');
-} else {
-  for (const c of ['h', 'i']) await key(`#gs-vr-keyboard [data-kb-value="${c}"]`);
-  await key('#gs-vr-keyboard [data-kb-action="space"]');
-}
+await p.keyboard.type('hi ');
 let a = await H();
 check('VR typing writes into the textarea', /^hi $/.test(a.val), a.val);
 // a long dictated/typed message (the VR keyboard writes .value)
 const LONG = 'a sunlit stone courtyard with ivy on the walls, a bronze fountain in the middle, long late-afternoon shadows, wet cobbles that reflect the sky and a wooden bench under an olive tree';
 await p.evaluate((t) => { const e = document.getElementById('desktop-chat-input'); e.value = e.value + t; e.setSelectionRange(e.value.length, e.value.length); e.dispatchEvent(new Event('input', { bubbles: true })); }, LONG);
-if (kb.available) await p.keyboard.type('ok');
-else for (const c of ['o', 'k']) await key(`#gs-vr-keyboard [data-kb-value="${c}"]`);
+await p.keyboard.type('ok');
 await frame(600);
 a = await H();
 check(`Textarea grows in the VR menu (${one}px → ${a.h}px)`, a.h > one + 30 && a.val.endsWith('ok'), a);
@@ -87,8 +80,7 @@ check('VR texture paints the cyan focus ring around the textarea', paint.ring, p
 fs.writeFileSync(`${SHOT_DIR}/vr-menu-texture-multiline.png`, Buffer.from((await p.evaluate(() => window.__menuPng)).split(',')[1], 'base64'));
 // caret end stays visible when capped
 await p.evaluate((t) => { const e = document.getElementById('desktop-chat-input'); e.value = e.value + ' ' + t + ' ' + t; e.setSelectionRange(e.value.length, e.value.length); e.dispatchEvent(new Event('input', { bubbles: true })); }, LONG);
-if (kb.available) await p.keyboard.type('z');
-else for (const c of ['z']) await key(`#gs-vr-keyboard [data-kb-value="${c}"]`);
+await p.keyboard.type('z');
 a = await H();
 check('Capped at max height in VR, scrolled to the caret', a.oy === 'auto' && a.st + a.ch >= a.sh - 2, a);
 const vrLay = await p.evaluate(() => {
@@ -100,9 +92,7 @@ check('VR menu: capped textarea fills its row up to Send', vrLay.fill, vrLay);
 check(`VR menu: history keeps at least half the input+history space (${vrLay.hist}px vs input ${vrLay.ta}px)`, vrLay.hist >= vrLay.ta - 1, vrLay);
 const p2 = await p.evaluate(() => { const w = __t.win('menu'); w.tick(true); return w.canvas.toDataURL('image/png'); });
 fs.writeFileSync(`${SHOT_DIR}/vr-menu-texture-capped.png`, Buffer.from(p2.split(',')[1], 'base64'));
-// Send: system keyboard Enter, or the fallback keyboard Send key
-if (kb.available) await p.keyboard.press('Enter');
-else await key('#gs-vr-keyboard .gs-vr-key-enter');
+await p.keyboard.press('Enter');
 for (let i = 0; i < 20 && chats.length === 0; i++) await sleep(150);
 await frame(500);
 a = await H();

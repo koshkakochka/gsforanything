@@ -13,7 +13,7 @@
  *    VR window (vrWindows.js / htmlInCanvas.js) in front of the user, wired up
  *    by main.js through configureDialogs() / configureModals(). Controller
  *    ray + trigger click the buttons; a prompt's text field opens the
- *    headset system keyboard (or the in-scene fallback), and Enter / OK
+ *    headset system keyboard, and Enter / OK
  *    answers the prompt.
  *
  * All three return Promises and dialogs queue: a second call waits until the

@@ -268,29 +268,22 @@ if (want('vr')) {
   const gpu = await p.evaluate(() => { const w = window.__gsVrWindows.byName('dialog'); const size = `${w.canvas.width}x${w.canvas.height}`; const tex = renderer.properties.get(w.texture).__webglTexture; return { before: window.__dlgGpu.size, after: size, realloc: !!tex && tex !== window.__dlgGpu.tex }; });
   ok(`${H} a question of a different size gets a new GPU texture (no stale picture of the last one)`, gpu.before !== gpu.after && gpu.realloc, gpu);
   d = await dlg(p); s = await vrState();
-  const sysKb = await p.evaluate(() => window.__gsXrTextInput?.available?.() !== false);
-  ok(`${H} Upload theme shows the prompt in VR`, d && d.kind === 'prompt' && d.mode === 'xr' && s.visible && (sysKb ? !s.kbVisible : s.kbVisible && s.kbUnderDialog), { d, s, sysKb });
-  ok(`${H} the prompt's field is the typing target`, await p.evaluate((sys) => {
+  ok(`${H} Upload theme shows the prompt in VR`, d && d.kind === 'prompt' && d.mode === 'xr' && s.visible && !s.kbVisible, { d, s });
+  ok(`${H} the prompt's field is the typing target`, await p.evaluate(() => {
     const field = document.getElementById('gs-dialog-input');
     const proxy = window.__gsXrTextInput?.proxy?.();
-    return field.classList.contains('gs-vr-typing') && document.activeElement !== field && (!sys || document.activeElement === proxy);
-  }, sysKb));
+    return field.classList.contains('gs-vr-typing') && document.activeElement !== field && document.activeElement === proxy;
+  }));
   await p.evaluate(() => { const i = document.getElementById('gs-dialog-input'); i.setSelectionRange(i.value.length, i.value.length); });
   for (let i = 0; i < 20; i++) { await p.evaluate(() => { const i = document.getElementById('gs-dialog-input'); if (i.value) { i.value = i.value.slice(0, -1); i.dispatchEvent(new Event('input', { bubbles: true })); } }); }
-  if (sysKb) {
-    await p.evaluate(() => window.__gsXrTextInput.proxy()?.focus());
-    await p.keyboard.type('vr');
-  } else {
-    await aimClick('[data-kb-action="char"][data-kb-value="v"]', 'keyboard');
-    await aimClick('[data-kb-action="char"][data-kb-value="r"]', 'keyboard');
-  }
+  await p.evaluate(() => window.__gsXrTextInput.proxy()?.focus());
+  await p.keyboard.type('vr');
   ok(`${H} VR typing writes into the dialog's field`, (await dlg(p))?.value === 'vr', await dlg(p));
   await sleep(300);
   const tex2 = await p.evaluate(() => [window.__gsVrWindows.byName('dialog').canvas.toDataURL('image/png'), window.__gsVrWindows.byName('keyboard').canvas.toDataURL('image/png')]);
   fs.writeFileSync(`${SHOT_DIR}/vr-dialog-prompt-texture.png`, Buffer.from(tex2[0].split(',')[1], 'base64'));
   await p.screenshot({ path: `${SHOT_DIR}/vr-prompt-with-keyboard.png` });
-  if (sysKb) await p.keyboard.press('Enter');
-  else await aimClick('[data-kb-action="enter"]', 'keyboard');
+  await p.keyboard.press('Enter');
   ok(`${H} Enter / Send answers OK: theme uploaded as "vr"`, p._themePosts.at(-1) === 'vr' && !(await dlg(p)), p._themePosts);
   s = await vrState();
   ok(`${H} closing the dialog hides it and puts the keyboard away`, !s.visible && !s.kbVisible, s);
