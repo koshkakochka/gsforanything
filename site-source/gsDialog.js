@@ -12,8 +12,9 @@
  *  - VR (an XR session is presenting): the same card element is shown as a
  *    VR window (vrWindows.js / htmlInCanvas.js) in front of the user, wired up
  *    by main.js through configureDialogs() / configureModals(). Controller
- *    ray + trigger click the buttons; a prompt's text field types with the
- *    in-scene VR keyboard, whose Send key is OK.
+ *    ray + trigger click the buttons; a prompt's text field opens the
+ *    headset system keyboard (or the in-scene fallback), and Enter / OK
+ *    answers the prompt.
  *
  * All three return Promises and dialogs queue: a second call waits until the
  * first one is answered. Because they're async, code that guards a

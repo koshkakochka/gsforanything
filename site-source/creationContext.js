@@ -39,6 +39,7 @@ import { executedBlocksFromRaw } from './chatCodeBlocks.js';
 
 import { sanitizeSceneName, SCENE_NAME_MAX, DEFAULT_UPLOAD_NAME } from './sceneName.js';
 import { mountGenrePicker } from './sceneGenre.js';
+import { publishContextPackMessage, publishGenreBlockMessage } from './communityUploadError.js';
 import { openGsModal, configureModals, refreshModalMode } from './gsModal.js';
 
 export const CONTEXT_FORMAT = 'gs-creation-context';
@@ -806,6 +807,9 @@ const CSS = `
 .gs-ctx-check input { margin-top: 3px; }
 .gs-ctx-share-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
 .gs-ctx-warn { color: #fbbf24; font-size: 12px; }
+#gs-ctx-publish-error { margin: 0; font-size: 15px; line-height: 1.45; }
+#gs-ctx-publish-error[hidden] { display: none !important; }
+.gs-ctx-inner.html-in-canvas-source #gs-ctx-publish-error { font-size: 18px; }
 .gs-ctx-name { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .gs-ctx-name .gs-ctx-name-label { font-weight: 600; }
 .gs-ctx-name-input { box-sizing: border-box; width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.5); background: #2c2e3e; color: #fff; font-family: inherit; font-size: 16px; line-height: 1.4; }
@@ -1060,6 +1064,13 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 	includeFiles.checked = pref.files;
 	const list = el('ul', { class: 'gs-ctx-share-list', id: 'gs-ctx-share-list' });
 	const warn = el('div', { class: 'gs-ctx-warn', id: 'gs-ctx-warn' });
+	const publishError = el('p', { class: 'gs-ctx-warn', id: 'gs-ctx-publish-error', role: 'alert' });
+	publishError.hidden = true;
+	const showPublishError = (text) => {
+		const msg = text ? String(text) : '';
+		publishError.textContent = msg;
+		publishError.hidden = !msg;
+	};
 	const codeWarn = Object.keys(secretsInCode).length
 		? el('div', { class: 'gs-ctx-warn' }, `⚠ The scene code itself looks like it contains ${Object.entries(secretsInCode).map(([k, v]) => `${v} ${k}`).join(', ')}. Scene code is always published as-is; remove it before uploading.`)
 		: null;
@@ -1085,17 +1096,16 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		if (busy || done) return;
 		sceneData.name = sanitizeSceneName(nameInput.value, DEFAULT_UPLOAD_NAME);
 		const tagged = genrePicker.getValue();
-		let genreErr = document.getElementById('gs-ctx-genre-error');
 		if (tagged.error) {
-			if (!genreErr) {
-				genreErr = el('div', { class: 'gs-ctx-warn', id: 'gs-ctx-genre-error' });
-				genreField.appendChild(genreErr);
+			showPublishError(publishGenreBlockMessage(tagged.error));
+			// Page only: the VR field is painted off-screen, so a headset click
+			// opens the system keyboard through main.js instead of focusing here.
+			if (publishMode !== 'xr' && /sub-genre/i.test(String(tagged.error))) {
+				document.getElementById('gs-ctx-publish-subgenre')?.focus();
 			}
-			genreErr.textContent = 'Choose a sub-genre before publishing.';
-			document.getElementById('gs-ctx-publish-subgenre')?.focus();
 			return;
 		}
-		if (genreErr) genreErr.textContent = '';
+		showPublishError('');
 		sceneData.genre = tagged.genre;
 		sceneData.subGenre = tagged.subGenre;
 		if (mode === 'update' && updateTarget) {
@@ -1111,9 +1121,17 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 			writePublishPref({ include: include.checked, files: includeFiles.checked });
 			if (include.checked) {
 				busy = true;
+				let packFailed = null;
 				try {
 					if (!packed) packed = await packContext({ sceneName: sceneData.name, includeFileContents: includeFiles.checked, purpose: 'publish' });
+				} catch (err) {
+					packFailed = err;
+					packed = null;
 				} finally { busy = false; }
+				if (packFailed) {
+					showPublishError(publishContextPackMessage(packFailed));
+					return;
+				}
 				if (packed) sceneData.creationContext = packed.envelope;
 			} else {
 				delete sceneData.creationContext;
@@ -1133,15 +1151,27 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		warn.textContent = '';
 		if (!include.checked) {
 			packed = null;
+			showPublishError('');
 			list.appendChild(el('li', {}, 'Only the scene (its code, name and thumbnail). The chat and files stay on this device.'));
 			return;
 		}
 		list.appendChild(el('li', {}, 'Working out what will be shared…'));
 		busy = true;
+		let packFailed = null;
 		try {
 			packed = await packContext({ sceneName: sanitizeSceneName(nameInput.value, DEFAULT_UPLOAD_NAME), includeFileContents: includeFiles.checked, purpose: 'publish' });
+		} catch (err) {
+			packFailed = err;
+			packed = null;
 		} finally { busy = false; }
 		list.innerHTML = '';
+		if (packFailed) {
+			const msg = publishContextPackMessage(packFailed);
+			list.appendChild(el('li', {}, msg));
+			showPublishError(msg);
+			return;
+		}
+		showPublishError('');
 		if (!packed) { list.appendChild(el('li', {}, 'Nothing recorded yet in this session.')); return; }
 		const s = packed.summary;
 		list.appendChild(el('li', {}, `The scene (code, name, thumbnail)`));
@@ -1180,6 +1210,7 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		? { genre: updateTarget.genre || '', subGenre: updateTarget.subGenre || '' }
 		: { genre: sceneData.genre, subGenre: sceneData.subGenre };
 	const genrePicker = mountGenrePicker(genreField, { idPrefix: 'gs-ctx-publish', allowUncategorized: true, value: genreValue });
+	genreField.addEventListener('change', () => showPublishError(''));
 	const contextBits = hasContext ? [
 		el('label', { class: 'gs-ctx-check' }, include, el('span', {}, el('strong', {}, 'Include creation context'), ' — the chat log and info log (settings, code edits)')),
 		el('label', { class: 'gs-ctx-check', style: 'margin-left:24px' }, includeFiles, el('span', {}, 'Include the contents of attached files (otherwise only their names and sizes)')),
@@ -1191,7 +1222,7 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		? 'Community scenes are public: anyone with the link can open them. The creation context lets you (or anyone who opens the scene) see the original chat and files and keep building from where it left off.'
 		: 'Community scenes are public: anyone with the link can open them.');
 	const bodyWrap = el('div', {});
-	bodyWrap.append(intro, nameField, genreField, allowExportField, ...contextBits);
+	bodyWrap.append(intro, nameField, genreField, publishError, allowExportField, ...contextBits);
 	if (updateTarget) {
 		const ver = updateTarget.version || 1;
 		const label = updateTarget.name || 'this upload';

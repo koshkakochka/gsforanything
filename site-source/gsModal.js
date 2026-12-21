@@ -20,9 +20,10 @@
  *
  * Desktop / phone: an accessible HTML overlay (role="dialog", aria-modal,
  * focus trap, Escape closes unless opts.closable is false). In an immersive
- * session the same card is shown as a VR window; text fields are not
- * DOM-focused (that summons the Quest system keyboard). main.js wires the
- * window through configureModals().
+ * session the same card is shown as a VR window; the painted field is not
+ * focused in place (it is parked off-screen). main.js opens the headset
+ * system keyboard through a viewport proxy. The window is wired through
+ * configureModals().
  */
 
 const ROOT_ID = 'gs-modal-root';

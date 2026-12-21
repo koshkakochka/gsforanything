@@ -10,7 +10,9 @@ import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, findingsBeyondRemoteLoad
 import { communityBudgetProviders, isCreditError, providerErrorText, recordProviderUse } from "./tokenBudget.js";
 import { formatRemoteReview, loadRemoteSources } from "./remoteSources.js";
 
-const uploadLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8 });
+// Kept in sync with site-source/communityUploadError.js (the dialog copy).
+export const COMMUNITY_UPLOAD_LIMIT = { windowMs: 10 * 60 * 1000, max: 8 };
+const uploadLimit = createRateLimiter(COMMUNITY_UPLOAD_LIMIT);
 const EXHAUSTED_TTL_MS = 5 * 60 * 1000;
 
 // One model per provider. OpenAI is first, matching the previous single

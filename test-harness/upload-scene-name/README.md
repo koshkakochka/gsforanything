@@ -15,7 +15,7 @@ trimmed, stripped of control characters, and capped at 80 characters.
   camera, empty → `My Scene`, tile title, prefill after upload), phone layout
   (44 px targets, 16 px font), the Allow others to export uploads checkbox (in this modal, not the Community tab; default on, uncheck sends allowExport:false), and a VR-window check (the card is handed to
   htmlInCanvas / vrWindows, the name field is not DOM-focused, the VR
-  keyboard's Send publishes, the card paints with the shared HTML via
+  Enter on the name field publishes, the card paints with the shared HTML via
   htmlInCanvas — walker by default, and the WICG `drawElementImage` path
   when Chrome is launched with `--enable-blink-features=CanvasDrawElement`).
   `/api/chat` is stubbed.

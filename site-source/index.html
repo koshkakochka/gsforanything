@@ -600,6 +600,33 @@
 		   same 3px amber ring on every window, >= 3:1 on any panel surface. */
 		.gs-ray-hover { outline: 3px solid #facc15 !important; outline-offset: 1px !important; }
 		.gs-vr-typing { outline: 3px solid #38bdf8 !important; outline-offset: 1px !important; }
+		/* Headset system keyboard: VR windows are parked off-screen, so typing
+		   goes through this in-viewport proxy. Meta's WebXR keyboard notes that
+		   focusing an off-screen field scrolls the page. */
+		#gs-xr-kb-proxy {
+			position: fixed;
+			left: 0;
+			top: 0;
+			width: 2px;
+			height: 2px;
+			opacity: 0.02;
+			overflow: hidden;
+			z-index: 2147483646;
+			pointer-events: none;
+		}
+		#gs-xr-kb-proxy input, #gs-xr-kb-proxy textarea {
+			position: absolute;
+			left: 0;
+			top: 0;
+			width: 2px;
+			height: 2px;
+			margin: 0;
+			padding: 0;
+			border: 0;
+			opacity: 0.02;
+			pointer-events: auto;
+		}
+		#gs-xr-kb-proxy [hidden] { display: none !important; }
 		#desktop-chat :focus-visible { outline: 2px solid #facc15; outline-offset: 1px; }
 
 		/* Why parked off-screen: immersive XR does not composite nodes outside

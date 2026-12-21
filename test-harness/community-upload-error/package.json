@@ -1,0 +1,8 @@
+{
+  "name": "gs-community-upload-error-test",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}

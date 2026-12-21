@@ -17,7 +17,7 @@ in an immersive session. Every page in this suite fails if a native dialog fires
 - **phone** (390x844, touch): 44px targets, tapping Cancel / OK.
 - **vr** (IWER Quest 3): the dialog opens ~1.2 m in front of the head where you
   look, controller ray + trigger answers it, the menu behind it can't be
-  clicked, a prompt opens the VR keyboard under the dialog and its Send key
+  clicked, a prompt opens the headset system keyboard and Enter
   answers OK, leaving VR moves an open dialog to the page modal.
 
 ```
