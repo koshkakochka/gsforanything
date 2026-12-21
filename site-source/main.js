@@ -4435,6 +4435,10 @@ function hideShareModal() {
 let renameHandle = null;
 function showRenameModal(cs, kind = 'scene') {
 	if (displayOnlyMode || !cs) return;
+	if (kind !== 'theme' && !ownerKeyFor(cs.id)) {
+		updateStatus('Only the scene\'s creator can rename it', 'error');
+		return;
+	}
 	pendingRename = cs;
 	pendingRenameKind = kind === 'theme' ? 'theme' : 'scene';
 	renameHandle = openGsModal({
@@ -5453,6 +5457,11 @@ async function renameCommunityScene() {
 		hideRenameModal();
 		return;
 	}
+	if (kind !== 'theme' && !ownerKeyFor(cs.id)) {
+		hideRenameModal();
+		updateStatus('Only the scene\'s creator can rename it', 'error');
+		return;
+	}
 	if (!name) {
 		updateStatus('Name cannot be empty', 'error');
 		return;
@@ -5473,7 +5482,7 @@ async function renameCommunityScene() {
 		}
 		const res = await fetch(`/api/community-scenes/${encodeURIComponent(cs.id)}`, {
 			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json' },
+			headers: ownerHeaders(cs.id, { 'Content-Type': 'application/json' }),
 			body: JSON.stringify({ name })
 		});
 		const data = await res.json();

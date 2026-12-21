@@ -83,7 +83,7 @@ for (const [H, base] of HOSTS) {
   ok(`${H} upload carries background:true`, posted[0]?.environmentHdri?.url === HDRI_URL && posted[0].environmentHdri.background === true, JSON.stringify(posted[0]?.environmentHdri));
   await a.browserContext().close();
   const NAME = `Sky colour ball ${H} ${Date.now()}`;
-  await fetch(`${base}/api/community-scenes/${up.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: NAME }) });
+  await fetch(`${base}/api/community-scenes/${up.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-gs-owner-key': up.ownerKey }, body: JSON.stringify({ name: NAME }) });
 
   // 2. Fresh browsers: editor link, view link, Community list
   const e = await newPage(base, `/e/${up.id}`);

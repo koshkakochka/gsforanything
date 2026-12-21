@@ -1,6 +1,6 @@
 import { environmentHdriForRecord, HDRI_FILE_MAX_BYTES, hdriContentType } from "../site-source/sceneHdri.js";
 import { normalizeSceneEnvironment } from "../site-source/sceneEnvironment.js";
-import { allowExportFromBody, authorizeSceneDelete, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
+import { allowExportFromBody, authorizeSceneDelete, authorizeSceneRename, exportAllowed, isSceneOwner, legacyEmbedRedirectPath, newOwnerKey, OWNER_KEY_HEADER, ownerKeyHash, publicSceneRecord } from "../site-source/sceneExportPolicy.js";
 import { parseThumbnailPayload, publicThumbnailField, thumbKey, thumbStub } from "../site-source/sceneThumbnail.js";
 import { nextEnvironmentHdri, previousThumbKey, previousVersionSnapshot, previousVersionsKey, pushPreviousVersion, splitCommunityUpdate, uploadVersionOf, versionedThumbFields, versionedThumbStub } from "../site-source/sceneRevision.js";
 import { descriptionForList, sanitizeDescription, descriptionPayloadTooLarge, createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
@@ -1616,8 +1616,12 @@ async function handleApi(request, env) {
     if (!record) return json({ error: "Scene not found" }, 404);
     if (body == null || (body.name == null && body.allowExport == null && body.description == null && body.genre == null && body.subGenre == null)) return json({ error: "Missing name" }, 400);
     const isOwner = await isSceneOwner(record, request.headers.get(OWNER_KEY_HEADER));
-    // Only the uploader (owner key) can change the export setting.
-    // Descriptions are editable by anyone, same as rename; sanitize + rate/size-guard them.
+    // Only the uploader (owner key) can rename or change the export setting.
+    // Descriptions and genres stay editable by anyone; sanitize + rate/size-guard them.
+    if (body.name != null) {
+      const renameAuth = await authorizeSceneRename(record, request.headers.get(OWNER_KEY_HEADER));
+      if (!renameAuth.ok) return json({ error: renameAuth.error }, renameAuth.status);
+    }
     if (body.allowExport != null && !isOwner) {
       return json({ error: "Only the scene's creator can change its export setting" }, 403);
     }

@@ -84,6 +84,22 @@ export async function authorizeSceneDelete(record, key) {
 	return { ok: true };
 }
 
+/**
+ * Who may rename a Community scene. Same creator check as delete: the owner
+ * key minted at upload. Missing key is 401. A wrong key, or a legacy record
+ * with no ownerKeyHash, is 403.
+ */
+export async function authorizeSceneRename(record, key) {
+	const presented = presentedOwnerKey(key);
+	if (!presented) {
+		return { ok: false, status: 401, error: 'Owner key required to rename this scene' };
+	}
+	if (!(await isSceneOwner(record, presented))) {
+		return { ok: false, status: 403, error: "Only the scene's creator can rename it" };
+	}
+	return { ok: true };
+}
+
 // Embedding was removed. Old <iframe src="/embed/:id"> snippets
 // and links get a 302 to the scene's view-only share link (/s/:id), so they
 // still show the scene instead of breaking. 302 (not 301) so browsers don't
