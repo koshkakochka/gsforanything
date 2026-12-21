@@ -775,6 +775,32 @@ test('two sessions stay independent and chatbot turns keep botId', async () => {
 		token: mainAgent.agentToken,
 	}));
 	assert.equal(mainEvents.body.events.some((ev) => ev.message?.channel === 'chatbot'), false);
+
+	const dedicated = (await handleAgentHttp(hub, req('POST', '/api/agent/sessions', { body: { chatbotOnly: true } }))).body;
+	const dedicatedAgent = (await handleAgentHttp(hub, req('POST', '/api/agent/pair', {
+		body: { pairingCode: dedicated.pairingCode, agentName: 'chatbottest' },
+	}))).body;
+	await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${dedicated.sessionId}/messages`, {
+		token: dedicated.browserToken,
+		body: { role: 'user', text: 'GS_CHATBOT_TURN elena', channel: 'chatbot', botId: 'bot_1', botName: 'Elena' },
+	}));
+	const sceneWait = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${dedicated.sessionId}/events?after=0&channel=scene&waitFor=user`, {
+		token: dedicatedAgent.agentToken,
+	}));
+	assert.equal(sceneWait.body.events.some((ev) => String(ev.message?.text || '').startsWith('GS_CHATBOT_TURN')), true);
+	const scenePending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${dedicated.sessionId}/chat-pending?channel=scene`, {
+		token: dedicatedAgent.agentToken,
+	}));
+	assert.equal(scenePending.body.messages.length, 1);
+	const mirrored = await handleAgentHttp(hub, req('POST', `/api/agent/sessions/${dedicated.sessionId}/messages`, {
+		token: dedicatedAgent.agentToken,
+		body: { role: 'assistant', text: 'Hey! What are we building?' },
+	}));
+	assert.equal(mirrored.body.message.channel, 'chatbot');
+	const cleared = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${dedicated.sessionId}/chat-pending?channel=scene`, {
+		token: dedicatedAgent.agentToken,
+	}));
+	assert.equal(cleared.body.messages.length, 0);
 	assert.equal(mainEvents.body.events.some((ev) => ev.message?.text === 'add a red box'), true);
 
 	const pending = await handleAgentHttp(hub, req('GET', `/api/agent/sessions/${bots.sessionId}/chat-pending?channel=chatbot`, {

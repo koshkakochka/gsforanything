@@ -210,13 +210,15 @@ export function createAgentLink(hooks) {
 			const deliver = chatbotCaptures.get(botId);
 			chatbotCaptures.delete(botId);
 			deliver(message.text || "");
-			return;
+			return true;
 		}
-		if (chatbotCaptures.size === 1) {
+		if (!botId && chatbotCaptures.size === 1) {
 			const [onlyId, deliver] = chatbotCaptures.entries().next().value;
 			chatbotCaptures.delete(onlyId);
 			deliver(message.text || "");
+			return true;
 		}
+		return false;
 	}
 
 	function claim(message) {
@@ -249,7 +251,11 @@ export function createAgentLink(hooks) {
 		if (message.source === "browser") return;
 		const channel = message.channel === "theme" ? "theme" : message.channel === "chatbot" ? "chatbot" : "scene";
 		if (channel === "chatbot") {
-			if (message.role === "assistant") deliverChatbotReply(message);
+			if (message.role === "assistant" && deliverChatbotReply(message)) return;
+			if (message.role === "user" || message.role === "assistant") hooks.onChatbotAgentMessage?.(message);
+			return;
+		}
+		if (channel === "scene" && message.role === "assistant" && !capture && chatbotCaptures.size && deliverChatbotReply(message)) {
 			return;
 		}
 		if (channel === "theme") {

@@ -12065,11 +12065,13 @@ agentLink = createAgentLink({
 	},
 	getSceneState: (opts) => collectAgentSceneState(opts || {}),
 	onPairingChange: () => agentRoster?.render?.(),
+	onChatbotAgentMessage: (message) => window.gsIngestChatbotAgentMessage?.('main', message),
 });
 agentRoster = createAgentRoster({
 	getMainLink: () => agentLink,
 	getSceneState: (opts) => collectAgentSceneState(opts || {}),
 	onStatus: (text) => updateStatus(text, ''),
+	onAgentChat: ({ agentId, message }) => window.gsIngestChatbotAgentMessage?.(agentId, message),
 });
 window.gsAgentRoster = agentRoster;
 initModelGenPanel({ onChange: () => { agentLink?.noteSceneChanged?.(); agentRoster?.noteSceneChanged?.(); } });
