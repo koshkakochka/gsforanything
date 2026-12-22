@@ -157,7 +157,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 		}
 		for (const row of rows) {
 			const item = document.createElement("div");
-			item.className = "gs-chatbot-msg " + (row.role === "user" ? "user" : "bot");
+			item.className = "gs-chatbot-msg " + (row.role === "user" ? "user" : "bot") + (row.streaming ? " streaming" : "");
 			const who = document.createElement("div");
 			who.className = "gs-chatbot-who";
 			who.style.color = row.role === "user" ? "#c7d2fe" : row.color;
@@ -378,7 +378,12 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			};
 			emit(bot, "token", detail);
 			emit(bot, "stream", detail);
-			render();
+			const liveText = log()?.querySelector(".gs-chatbot-msg.bot.streaming .gs-chatbot-text");
+			if (liveText) {
+				liveText.textContent = visible;
+				const box = log();
+				if (box) box.scrollTop = box.scrollHeight;
+			} else render();
 		};
 		try {
 			if (useAgent()) {

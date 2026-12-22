@@ -8045,7 +8045,14 @@ async function sendMessage(userMessage, queued) {
 				bubble.content = liveSceneDisplay(bubble.raw);
 				streamCodePreview = openVrExecPreview(bubble.raw);
 				sceneStreamLive = true;
-				renderDomChat();
+				// Theme chat writes each token into the existing bubble. Rebuilding
+				// the whole transcript on every token makes Scene replies look like
+				// they arrived in one lump, especially while a vr-exec fence is open.
+				const liveText = desktopChatMessages?.querySelector('.dchat-msg.assistant.streaming .dchat-msg-text');
+				if (liveText) {
+					fillChatBubbleText(liveText, bubble.content, bubble.executedBlocks, bubble.execBlockUi);
+					desktopChatMessages.scrollTop = desktopChatMessages.scrollHeight;
+				} else renderDomChat();
 				syncCodeEditorFromState({ force: false });
 			};
 			for await (const event of sceneEvents()) {

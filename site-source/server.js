@@ -23,6 +23,7 @@ import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { handleVoiceRequest } from '../worker/voiceApi.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
+import { completePreparedChatbot, prepareChatbotTurn } from '../worker/chatbots.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
@@ -915,6 +916,7 @@ function pipeSse(req, res, source, abort) {
 		try {
 			for await (const event of generator) {
 				if (!res.write(encodeSseEvent(event))) await new Promise((resolve) => res.once('drain', resolve));
+				if (typeof res.flush === 'function') res.flush();
 			}
 		} catch (err) {
 			if (err?.name !== 'AbortError' && !res.writableEnded) res.write(encodeSseEvent({ type: 'error', message: String(err.message || err).slice(0, 300) }));
@@ -940,6 +942,28 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 			return;
 		}
 		if (!res.headersSent) res.status(500).json({ error: err.message || 'The model stream failed.' });
+	}
+}
+
+function chatbotCallLLM(_env, prompt, messages, maxTokens, backend, tools) {
+	return callLLM(prompt, messages, maxTokens, backend, tools);
+}
+
+async function streamPreparedChatbot(req, res, prepared) {
+	const abort = new AbortController();
+	try {
+		const opened = await openChatStream(prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
+		if (opened.error) {
+			res.status(opened.status || 502).json({ error: String(opened.data?.error?.message || 'The chatbot model failed.').slice(0, 300) });
+			return;
+		}
+		pipeSse(req, res, opened, abort);
+	} catch (err) {
+		if (err?.name === 'AbortError') {
+			if (!res.headersSent) res.status(499).end();
+			return;
+		}
+		if (!res.headersSent) res.status(502).json({ error: err.message || 'The chatbot model failed.' });
 	}
 }
 
@@ -1259,6 +1283,22 @@ Always include ONE fenced JSON block tagged theme-json:
 - You may briefly explain the look in plain text outside the fence.
 - If the user asks to reset, return cssVars matching a clean dark indigo default.
 `;
+
+app.post('/api/chatbots', async (req, res) => {
+	try {
+		const prepared = prepareChatbotTurn(process.env, req.body, requestClientIp(req));
+		if (prepared.error) return res.status(prepared.error.status).json(prepared.error.body);
+		if (req.body?.stream) {
+			await streamPreparedChatbot(req, res, prepared);
+			return;
+		}
+		const result = await completePreparedChatbot(process.env, prepared, chatbotCallLLM);
+		res.status(result.status).json(result.body);
+	} catch (error) {
+		console.error('Chatbot error:', error);
+		if (!res.headersSent) res.status(500).json({ error: error.message || 'The chatbot model failed.' });
+	}
+});
 
 app.post('/api/theme-chat', async (req, res) => {
 	try {
