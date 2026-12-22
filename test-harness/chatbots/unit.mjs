@@ -1,8 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { groupTranscript, splitEmotion, uniqueBotName } from '../../site-source/chatbots.js';
-import { resolveAssignedAgentId, readAssignments } from '../../site-source/agentRoster.js';
 import { handleChatbotTurn } from '../../worker/chatbots.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('an emotion tag is stripped and anything else stays neutral', () => {
 	assert.deepEqual(splitEmotion('[happy] Hello there'), { emotion: 'happy', text: 'Hello there' });
@@ -74,10 +78,20 @@ test('external agent mode does not call a cloud chatbot model', async () => {
 	assert.match(result.body.error, /external agent/i);
 });
 
-test('chatbot assignment helpers keep a shared default and a per-bot override', () => {
-	const extras = [{ id: 'a_shared', agentName: 'Shared' }];
-	const assignments = readAssignments({ chatbotDefault: 'a_shared', bots: { mira: 'main' } });
-	assert.equal(resolveAssignedAgentId({ name: 'Pete' }, assignments, extras), 'a_shared');
-	assert.equal(resolveAssignedAgentId({ name: 'Mira' }, assignments, extras), 'main');
+test('the Chatbots window pairs one agent and has no multi-agent assignment controls', async () => {
+	const html = await readFile(path.join(root, 'site-source/index.html'), 'utf8');
+	const chatbots = await readFile(path.join(root, 'site-source/chatbots.js'), 'utf8');
+	const main = await readFile(path.join(root, 'site-source/main.js'), 'utf8');
+	assert.match(html, /id="gs-chatbots-pair">Pair agent</);
+	assert.equal(html.includes('Pair another agent'), false);
+	assert.equal(html.includes('gs-chatbots-bot-agent'), false);
+	assert.equal(html.includes('gs-chatbots-default-agent'), false);
+	assert.equal(html.includes('gs-chatbots-main-agent'), false);
+	assert.equal(html.includes('desktop-main-chat-agent'), false);
+	assert.equal(html.includes('gs-chatbots-agent-list'), false);
+	assert.equal(chatbots.includes('getRoster'), false);
+	assert.equal(chatbots.includes('setAgent'), false);
+	assert.equal(main.includes('agentRoster'), false);
+	assert.equal(main.includes('createAgentRoster'), false);
 });
 
