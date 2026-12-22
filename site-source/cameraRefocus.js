@@ -66,11 +66,23 @@ export function selectFocusEntries(entries) {
 	return compact.length ? compact : kept;
 }
 
+// Default desktop view direction: from the origin toward (0, 1.6, 4).
+export const DEFAULT_DIRECTION = Object.freeze([0, 0.3713906763541037, 0.9284766908852594]);
+
 function unit(dir) {
-	if (!dir || dir.length < 3) return [0, 0.387, 0.922];
+	if (!dir || dir.length < 3) return DEFAULT_DIRECTION.slice();
 	const len = Math.hypot(dir[0], dir[1], dir[2]);
-	if (len < 1e-4) return [0, 0.387, 0.922];
+	if (len < 1e-4) return DEFAULT_DIRECTION.slice();
 	return [dir[0] / len, dir[1] / len, dir[2] / len];
+}
+
+/** Keep a normal orbit view, including a level side view. Straight down or a
+ *  camera well under the subject uses the default three-quarter view so
+ *  Refocus shows the object's sides, not just its top. */
+export function usableRefocusDirection(dir) {
+	const u = unit(dir);
+	if (u[1] > 0.78 || u[1] < -0.2) return DEFAULT_DIRECTION.slice();
+	return u;
 }
 
 /** Camera position and look-at target that fit `box` in the view, with padding.
@@ -88,7 +100,7 @@ export function fitPose({ box, fovDeg = 50, aspect = 1, direction = null, paddin
 	const limit = Math.min(fov, hFov);
 	let dist = (radius / Math.sin(limit / 2)) * (padding > 0 ? padding : REFOCUS_PADDING);
 	if (!Number.isFinite(dist) || dist < 0.6) dist = Math.max(0.6, radius * 2.5);
-	const dir = unit(direction);
+	const dir = usableRefocusDirection(direction);
 	return {
 		position: [target[0] + dir[0] * dist, target[1] + dir[1] * dist, target[2] + dir[2] * dist],
 		target,

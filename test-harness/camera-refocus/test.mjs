@@ -46,6 +46,11 @@ async function open(viewport) {
 	return page;
 }
 
+async function show3d(page) {
+	await page.evaluate(() => document.querySelector('#dchat-dim-mode [data-dim="3d"]')?.click());
+	await page.waitForFunction(() => renderer.domElement.width > 2 && renderer.domElement.height > 2, { timeout: 8000 });
+}
+
 async function plantAndLose(page) {
 	return page.evaluate(() => {
 		const old = scene.getObjectByName('focus-box');
@@ -70,6 +75,13 @@ async function plantAndLose(page) {
 try {
 	const desk = await open({ width: 1280, height: 800 });
 	await desk.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	const deskLevel = await desk.evaluate(() => {
+		const q = camera.getWorldQuaternion(new THREE.Quaternion());
+		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+		return { roll: THREE.MathUtils.radToDeg(Math.atan2(right.y, up.y)), up: camera.up.toArray(), mode: gsControls.mode };
+	});
+	ok('desktop load keeps the camera level', Math.abs(deskLevel.roll) < 0.5 && deskLevel.up[1] > 0.99, JSON.stringify(deskLevel));
 	const before = await plantAndLose(desk);
 	ok('desktop camera starts far from the box', before.x > 10, JSON.stringify(before));
 	const layout = await desk.evaluate(() => {
@@ -172,6 +184,93 @@ try {
 		return camera.position.distanceTo(c) < 8;
 	}, { timeout: 4000 });
 	ok('phone Refocus frames the box', true);
+	await show3d(phone);
+
+	const phoneLevel = await phone.evaluate(() => {
+		const q = camera.getWorldQuaternion(new THREE.Quaternion());
+		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+		return { roll: THREE.MathUtils.radToDeg(Math.atan2(right.y, up.y)), up: camera.up.toArray() };
+	});
+	ok('phone camera stays level after Refocus', Math.abs(phoneLevel.roll) < 0.5 && phoneLevel.up[1] > 0.99, JSON.stringify(phoneLevel));
+
+	await phone.evaluate(() => {
+		camera.up.set(0.5, 0.85, 0);
+		camera.quaternion.setFromEuler(new THREE.Euler(0.2, 0.4, 0.5, 'YXZ'));
+		gsRequestFrames(1500);
+	});
+	await phone.waitForFunction(() => {
+		const q = camera.getWorldQuaternion(new THREE.Quaternion());
+		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+		return Math.abs(THREE.MathUtils.radToDeg(Math.atan2(right.y, up.y))) < 0.8 && camera.up.y > 0.99;
+	}, { timeout: 3000 });
+	ok('phone recovers from a rolled camera without Refocus', true);
+
+	await phone.setViewport({ width: 844, height: 390, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+	await phone.evaluate(() => {
+		camera.up.set(0.45, 0.89, 0);
+		window.dispatchEvent(new Event('orientationchange'));
+		window.dispatchEvent(new Event('resize'));
+		gsRequestFrames(1500);
+	});
+	await phone.waitForFunction(() => camera.up.y > 0.99 && Math.abs(camera.aspect - (844 / 390)) < 0.08, { timeout: 4000 });
+	const afterTurn = await phone.evaluate(() => {
+		const q = camera.getWorldQuaternion(new THREE.Quaternion());
+		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+		return { roll: THREE.MathUtils.radToDeg(Math.atan2(right.y, up.y)), aspect: camera.aspect, up: camera.up.toArray() };
+	});
+	ok('orientation change keeps the camera level', Math.abs(afterTurn.roll) < 0.8 && afterTurn.up[1] > 0.99, JSON.stringify(afterTurn));
+
+	await phone.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+	await phone.evaluate(() => {
+		window.dispatchEvent(new Event('resize'));
+		for (const name of ['focus-box', 'nested-root', 'fake-splat']) scene.getObjectByName(name)?.removeFromParent();
+		const root = new THREE.Group();
+		root.name = 'nested-root';
+		root.position.set(-5, 0, 3);
+		const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.2, 16), new THREE.MeshStandardMaterial({ color: 0x228833 }));
+		disc.position.y = 0.1;
+		root.add(disc);
+		scene.add(root);
+		const splat = new THREE.Object3D();
+		splat.name = 'fake-splat';
+		splat.position.set(-5, 1.1, 3);
+		splat.getBoundingBox = () => new THREE.Box3(new THREE.Vector3(-0.3, -0.3, -0.3), new THREE.Vector3(0.3, 0.3, 0.3));
+		scene.add(splat);
+		camera.position.set(0, 1.6, 4);
+		camera.up.set(0.4, 0.9, 0);
+		camera.lookAt(0, 0, 0);
+		if (gsControls.controls?.target) {
+			gsControls.controls.target.set(0, 0, 0);
+			gsControls.controls.update();
+		}
+		gsRequestFrames(3000);
+	});
+	await phone.evaluate(() => window.GS.camera.refocus());
+	await phone.waitForFunction(() => {
+		const root = scene.getObjectByName('nested-root');
+		const c = root.getWorldPosition(new THREE.Vector3());
+		const ndc = c.clone().project(camera);
+		return camera.position.distanceTo(c) < 10 && Math.abs(ndc.x) < 0.35 && Math.abs(ndc.y) < 0.45 && camera.position.z > c.z + 0.4;
+	}, { timeout: 4000 });
+	const nested = await phone.evaluate(() => {
+		const root = scene.getObjectByName('nested-root');
+		const c = root.getWorldPosition(new THREE.Vector3());
+		const ndc = c.clone().project(camera);
+		const q = camera.getWorldQuaternion(new THREE.Quaternion());
+		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+		return {
+			ndc: [ndc.x, ndc.y, ndc.z],
+			target: gsControls.controls?.target?.toArray(),
+			roll: THREE.MathUtils.radToDeg(Math.atan2(right.y, up.y)),
+			pos: camera.position.toArray(),
+		};
+	});
+	ok('portrait Refocus frames a nested off-center group and a splat, and levels a rolled camera', Math.abs(nested.ndc[0]) < 0.35 && nested.target && Math.hypot(nested.target[0] + 5, nested.target[2] - 3) < 1.2 && Math.abs(nested.roll) < 0.8, JSON.stringify(nested));
+
 	const phoneErrors = phone._errors.filter((e) => !/WebGL|swiftshader/i.test(e));
 	ok('phone has no page errors', phoneErrors.length === 0, phoneErrors.slice(0, 3).join(' | '));
 	await phone.close();

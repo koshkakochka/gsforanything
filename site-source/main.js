@@ -8890,10 +8890,45 @@ function backSideSky(obj) {
 	return mats.some((m) => m && m.side === THREE.BackSide);
 }
 
-function describeFocusObject(obj) {
-	if (!obj || !obj.visible) return null;
+function focusAncestorsVisible(obj) {
+	for (let o = obj; o; o = o.parent) {
+		if (o.visible === false) return false;
+	}
+	return true;
+}
+
+function isSplatFocusObject(obj) {
+	return !!(obj && typeof obj.getBoundingBox === 'function' && !obj.isMesh && !obj.geometry);
+}
+
+function isGizmoFocusObject(obj) {
+	for (let o = obj; o; o = o.parent) {
+		const name = String(o.name || '');
+		const type = String(o.type || '');
+		if (name === 'TransformControlsPlane' || /TransformControls/.test(type) || /TransformHelper$/.test(name) || name === 'gsModelTransformHelper') return true;
+	}
+	return false;
+}
+
+function setFocusBoxFromObject(obj) {
+	obj.updateWorldMatrix(true, false);
+	if (isSplatFocusObject(obj)) {
+		try {
+			const local = obj.getBoundingBox(false);
+			if (!local || local.isEmpty()) return false;
+			_refocusBox.copy(local).applyMatrix4(obj.matrixWorld);
+			return !_refocusBox.isEmpty();
+		} catch {
+			return false;
+		}
+	}
 	_refocusBox.setFromObject(obj);
-	if (_refocusBox.isEmpty()) return null;
+	return !_refocusBox.isEmpty();
+}
+
+function describeFocusObject(obj) {
+	if (!obj || !focusAncestorsVisible(obj) || isGizmoFocusObject(obj)) return null;
+	if (!setFocusBoxFromObject(obj)) return null;
 	_refocusBox.getSize(_refocusSize);
 	if (!Number.isFinite(_refocusSize.x)) return null;
 	const radius = 0.5 * _refocusSize.length();
@@ -8919,11 +8954,12 @@ function describeFocusObject(obj) {
 function collectFocusEntries() {
 	const entries = [];
 	const seen = new Set();
+	scene.updateMatrixWorld(true);
 	const visit = (root) => {
 		if (!root) return;
 		root.traverse((obj) => {
 			if (seen.has(obj.uuid)) return;
-			if (!(obj.isMesh || obj.isSprite || obj.isPoints || obj.isLine || obj.isLineSegments)) return;
+			if (!(obj.isMesh || obj.isSprite || obj.isPoints || obj.isLine || obj.isLineSegments || isSplatFocusObject(obj))) return;
 			seen.add(obj.uuid);
 			const entry = describeFocusObject(obj);
 			if (entry) entries.push(entry);
@@ -8937,6 +8973,7 @@ function collectFocusEntries() {
 }
 
 function computeRefocusPose() {
+	scene.updateMatrixWorld(true);
 	const chosen = selectFocusEntries(collectFocusEntries());
 	const box = unionBoxes(chosen.map((e) => e.box));
 	const targetNow = orbitPivotWorld();
@@ -9025,6 +9062,7 @@ function refocusCamera() {
 		return { ok: true, mode: '2.5d' };
 	}
 	try { cameraControls.unlock(); } catch { /* not first person */ }
+	try { cameraControls.level(); } catch { /* fly / custom keep their pose until the fit */ }
 	const pose = computeRefocusPose();
 	resetPlayerRig();
 	camera.getWorldPosition(_refocusStart);
@@ -14085,6 +14123,11 @@ function visibleViewportSize() {
 	};
 }
 
+function levelWindowCamera() {
+	if (renderer.xr.isPresenting || mobileXRMode || sceneEnv.dim === '2.5d') return;
+	try { cameraControls.level(); } catch { /* controls not ready during startup */ }
+}
+
 function applyRendererSize() {
 	_rendererResizeRaf = 0;
 	if (renderer.xr.isPresenting || _webglParked) return;
@@ -14101,16 +14144,24 @@ function applyRendererSize() {
 	// While the phone keyboard is up (Android shrinks the window), keep the
 	// canvas at its full size: it sits behind the panel, and resizing it on
 	// every keyboard animation frame just thrashes WebGL.
-	if (isKeyboardLayoutActive() && w === _rendererSize.w) return;
+	if (isKeyboardLayoutActive() && w === _rendererSize.w) {
+		levelWindowCamera();
+		return;
+	}
 	const px = rendererPixelRatio();
 	if (w === _rendererSize.w && h === _rendererSize.h && canvas.width) {
-		if (Math.round(w * px) === canvas.width && Math.round(h * px) === canvas.height) return;
+		if (Math.round(w * px) === canvas.width && Math.round(h * px) === canvas.height) {
+			levelWindowCamera();
+			return;
+		}
 	}
 	_rendererSize = { w, h };
 	camera.aspect = w / h;
 	camera.updateProjectionMatrix();
 	if (renderer.getPixelRatio() !== px) renderer.setPixelRatio(px);
 	renderer.setSize(w, h, false);
+	// Phone rotation and Safari chrome changes must not leave a rolled view.
+	levelWindowCamera();
 }
 
 function scheduleRendererResize() {
@@ -15504,6 +15555,7 @@ function onRenderFrame(time) {
 			leave25dCamera();
 			if (refocusAnim) tickRefocusAnimation(dt);
 			else if (cameraControls.update(dt)) _wakeUntil = Math.max(_wakeUntil, performance.now() + 250);
+			else cameraControls.level();
 		}
 	}
 
