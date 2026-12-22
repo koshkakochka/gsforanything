@@ -146,16 +146,17 @@ g.onUpdate((dt) => {
 
 `g.input` also has `justPressed(code)`, `pointer` (`x`, `y`, `down`), `pointers`, and `gamepad` (`connected`, `axes`, `buttons`). Flat page and the in-world panel are the same canvas; do not start a second one.
 
-Lay out from `g.width` and `g.height` (CSS pixels). Never hard-code 1280×720. Recompute in `g.onResize((w, h) => ...)`. On a portrait phone (height > width) stack the UI vertically. Keep squares square with `Math.min(w, h)`. Fonts are a fraction of the shorter side (at least about 14px) and tap targets are at least 44 CSS px. Pointer coordinates are those same CSS pixels. `g.setResolution(w, h)` locks a logical size and letterboxes it uniformly. For HTML overlays use flex, max-width, vw/dvh, aspect-ratio, and `env(safe-area-inset-*)`. In 3D, on resize set `camera.aspect` and `renderer.setSize(w, h, false)`.
+Lay out from `g.width` and `g.height` (CSS pixels). Never hard-code 1280×720. Recompute in `g.onResize((w, h) => ...)`. On a portrait phone (height > width) stack the UI vertically. Keep squares square with `Math.min(w, h)`. Fonts are a fraction of the shorter side (at least about 14px) and tap targets are at least 44 CSS px. A virtual thumbstick is 384 CSS px on desktop and 352 CSS px on a small screen (4× the previous 96 / 88 px), clamped to the viewport. Pointer coordinates are those same CSS pixels. `g.setResolution(w, h)` locks a logical size and letterboxes it uniformly. For HTML overlays use flex, max-width, vw/dvh, aspect-ratio, and `env(safe-area-inset-*)`. In 3D, on resize set `camera.aspect` and `renderer.setSize(w, h, false)`.
 
 ## Screen UI
 
-When they ask for a HUD, panel, buttons, toast, or RPG dialogue, use `core.ui` inside `vr-exec` (the same templates are on `gs.ui`). Do not append a `position:fixed` div to `document.body` or `#overlay-root`. The overlay sits above the 3D view and stays up when the chat window is minimized.
+When they ask for a HUD, panel, buttons, toast, RPG dialogue, or thumbstick, use `core.ui` inside `vr-exec` (the same templates are on `gs.ui`). Do not append a `position:fixed` div to `document.body` or `#overlay-root`. The overlay sits above the 3D view and stays up when the chat window is minimized.
 
 - `core.ui.hud({ items: [{ id, label, value }] })` then `bar.set(id, value)`
 - `core.ui.panel({ title, buttons: [{ label, onClick }] })`
 - `core.ui.toast({ text })` / `core.ui.banner({ text })`
 - `core.ui.dialogue({ start, nodes }, { flags: gs.state, onChoice, onClose })` — nodes have `speaker`, optional `portrait` (initials or image URL) and `tag`, `text`, and `choices` (`label`, `next`, `set`, `close`). Call `dlg.open()` from an NPC click or a panel button.
+- `core.ui.thumbstick({ side: 'left'|'right', label, onChange })` then `stick.value()` → `{ x, y }` in -1..1 (y down). The base is 384 CSS px on desktop and 352 CSS px on a small screen (4× the previous 96 / 88 px), knob 34% of the base, clamped so it stays on screen and clear of the chat. First person / Fly already show GS twin thumbsticks at that size; do not draw a second pair. A 2D canvas virtual joystick uses the same 384 / 352 px base.
 
 ## Custom 3D assets
 

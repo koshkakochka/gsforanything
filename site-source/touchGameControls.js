@@ -4,7 +4,15 @@
 // joystick), DPad-* (a second set of directions), or Btn (an action button).
 // This draws those controls and reports 0..1 for them. They show only on a
 // coarse pointer, never in VR, and they are placed so they do not cover the
-// chat window or the Refocus button.
+// chat window or the Refocus button. The thumbstick is 4× the previous
+// 96 px base (384 px), then clamped so it stays on screen.
+
+import {
+	chatBlockerRect,
+	fitThumbsticks,
+	thumbstickMargin,
+	viewSize as layoutViewSize,
+} from './thumbstickLayout.js';
 
 const STYLE = `
 #gs-touch-game {
@@ -15,11 +23,14 @@ const STYLE = `
 #gs-touch-game[hidden] { display: none; }
 .gs-touch-stick, .gs-touch-dpad, .gs-touch-actions { position: absolute; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
 .gs-touch-stick {
-	width: 96px; height: 96px; border-radius: 50%; box-sizing: border-box;
-	border: 1.5px solid rgba(255,255,255,0.7); background: rgba(0,0,0,0.28);
+	width: var(--gs-touch-stick-size, 384px); height: var(--gs-touch-stick-size, 384px); border-radius: 50%; box-sizing: border-box;
+	border: max(1.5px, calc(var(--gs-touch-stick-size, 384px) / 64)) solid rgba(255,255,255,0.7); background: rgba(0,0,0,0.28);
 }
 .gs-touch-knob {
-	position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px 0 0 -18px;
+	position: absolute; left: 50%; top: 50%;
+	width: calc(var(--gs-touch-stick-size, 384px) * 0.375);
+	height: calc(var(--gs-touch-stick-size, 384px) * 0.375);
+	margin: calc(var(--gs-touch-stick-size, 384px) * -0.1875) 0 0 calc(var(--gs-touch-stick-size, 384px) * -0.1875);
 	border-radius: 50%; background: rgba(255,255,255,0.85); pointer-events: none;
 }
 .gs-touch-dpad { width: 148px; height: 148px; }
@@ -126,7 +137,7 @@ export function createTouchGameControls() {
 		const move = (e) => {
 			const b = el.getBoundingClientRect();
 			const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
-			const r = Math.max(1, b.width / 2 - 18);
+			const r = Math.max(1, b.width / 2 - b.width * 0.1875);
 			let dx = (e.clientX - cx) / r, dy = (e.clientY - cy) / r;
 			const m = Math.hypot(dx, dy);
 			if (m > 1) { dx /= m; dy /= m; }
@@ -142,16 +153,18 @@ export function createTouchGameControls() {
 			knob.style.transform = '';
 			el.classList.remove('active');
 		};
+		const wake = () => { try { window.gsRequestFrames?.(1500); } catch { /* loop not ready */ } };
 		el.addEventListener('pointerdown', (e) => {
 			if (el._pid !== null) return;
 			e.preventDefault();
 			e.stopPropagation();
+			wake();
 			el._pid = e.pointerId;
 			try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
 			el.classList.add('active');
 			move(e);
 		});
-		el.addEventListener('pointermove', (e) => { if (e.pointerId === el._pid) { e.preventDefault(); move(e); } });
+		el.addEventListener('pointermove', (e) => { if (e.pointerId === el._pid) { e.preventDefault(); wake(); move(e); } });
 		el.addEventListener('pointerup', end);
 		el.addEventListener('pointercancel', end);
 		el.addEventListener('lostpointercapture', end);
@@ -221,11 +234,18 @@ export function createTouchGameControls() {
 	}
 
 	function viewSize() {
-		const vv = window.visualViewport;
-		return {
-			w: vv && vv.width > 0 ? vv.width : window.innerWidth,
-			h: vv && vv.height > 0 ? vv.height : window.innerHeight,
-		};
+		return layoutViewSize();
+	}
+	function stickSize() {
+		const { w: vw, h: vh } = viewSize();
+		const margin = thumbstickMargin(vw, vh);
+		const chat = chatBlockerRect();
+		return fitThumbsticks({
+			sides: ['left'],
+			vw, vh, margin,
+			bottom: margin,
+			blockers: chat ? [chat] : [],
+		}).size;
 	}
 	function placeBox(el, w, h, candidates, blocks) {
 		const { w: vw, h: vh } = viewSize();
@@ -248,16 +268,21 @@ export function createTouchGameControls() {
 		const blocks = blockerRects();
 		const { w: vw, h: vh } = viewSize();
 		if (stick) {
-			const placed = placeBox(stick, 96, 96, [
-				{ x: MARGIN, y: vh - 96 - MARGIN },
+			const size = stickSize();
+			root.style.setProperty('--gs-touch-stick-size', `${size}px`);
+			stick.style.width = `${size}px`;
+			stick.style.height = `${size}px`;
+			const placed = placeBox(stick, size, size, [
+				{ x: MARGIN, y: vh - size - MARGIN },
 				{ x: MARGIN, y: MARGIN },
-				{ x: vw - 96 - MARGIN, y: vh - 96 - MARGIN }
+				{ x: vw - size - MARGIN, y: vh - size - MARGIN }
 			], blocks);
 			if (placed) blocks.push(placed);
 		}
 		if (dpad) {
+			const stickH = stick ? stickSize() : 96;
 			const placed = placeBox(dpad, 148, 148, [
-				{ x: MARGIN, y: vh - 148 - 96 - MARGIN * 2 },
+				{ x: MARGIN, y: vh - 148 - stickH - MARGIN * 2 },
 				{ x: MARGIN, y: MARGIN },
 				{ x: vw - 148 - MARGIN, y: MARGIN }
 			], blocks);
@@ -307,6 +332,7 @@ export function createTouchGameControls() {
 			applyVisibility();
 		},
 		place,
+		get active() { return stick?._pid != null || dpadHeld.size > 0 || heldBtns.size > 0; },
 		/** 0..1 for one key param's touch binding. 0 when the overlay is hidden. */
 		value(binding, schemeId, name) {
 			if (root.hidden || !binding) return 0;

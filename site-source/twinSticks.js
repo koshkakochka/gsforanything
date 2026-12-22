@@ -1,15 +1,25 @@
 // On-screen twin joysticks for the First person and Fly camera modes (desktop and phone).
 //
-// Two small, semi-transparent sticks: a thin ring with a small knob in the
-// bottom-left (move) and bottom-right (look) corners, above the bottom dock.
-// They only take pointer events inside their own ring, so taps anywhere else
-// still reach the scene and the panels. Each stick follows one pointer
-// (touch, mouse or pen), so both can be used at once with two fingers.
+// Two semi-transparent sticks: a ring with a knob in the bottom-left (move)
+// and bottom-right (look) corners, above the bottom dock. Size is 4× the
+// previous 96 / 88 px bases (384 / 352), then clamped so both sticks stay
+// on screen and clear of the chat. They only take pointer events inside
+// their own ring, so taps anywhere else still reach the scene and the
+// panels. Each stick follows one pointer (touch, mouse or pen), so both
+// can be used at once with two fingers.
 // main.js reads the axes every frame, applies the gamepad deadzone and feeds
 // them to the active stock three.js control (cameraControls.js stick()).
 //
 // Axes use gamepad conventions, -1..1: x = right, y = down
 // (so pushing the left stick up gives y < 0 = forward).
+
+import {
+	chatBlockerRect,
+	fitThumbsticks,
+	thumbstickLabelRoom,
+	thumbstickMargin,
+	viewSize,
+} from './thumbstickLayout.js';
 
 const STYLE = `
 #gs-twin-sticks {
@@ -19,9 +29,9 @@ const STYLE = `
 }
 #gs-twin-sticks[hidden] { display: none; }
 .gs-stick {
-	position: absolute; width: var(--gs-stick-size, 96px); height: var(--gs-stick-size, 96px);
+	position: absolute; width: var(--gs-stick-size, 384px); height: var(--gs-stick-size, 384px);
 	border-radius: 50%; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none;
-	border: 1.5px solid rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.04);
+	border: max(1.5px, calc(var(--gs-stick-size, 384px) / 64)) solid rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.04);
 	box-sizing: border-box; opacity: 0.45; transition: opacity 0.6s ease; cursor: grab;
 	-webkit-tap-highlight-color: transparent;
 }
@@ -34,7 +44,7 @@ const STYLE = `
 }
 .gs-stick-label {
 	position: absolute; left: 0; right: 0; top: 100%; margin-top: 3px; text-align: center;
-	font: 600 10px/1 system-ui, sans-serif; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.55);
+	font: 600 var(--gs-stick-label, 40px)/1 system-ui, sans-serif; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.55);
 	pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 `;
@@ -95,10 +105,12 @@ export function createTwinSticks({ layout } = {}) {
 			el.classList.remove('active');
 			scheduleIdle();
 		};
+		const wake = () => { try { window.gsRequestFrames?.(1500); } catch { /* loop not ready */ } };
 		el.addEventListener('pointerdown', (e) => {
 			if (s.pointerId !== null) return;
 			e.preventDefault();
 			e.stopPropagation();
+			wake();
 			s.pointerId = e.pointerId;
 			try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
 			const b = el.getBoundingClientRect();
@@ -111,6 +123,7 @@ export function createTwinSticks({ layout } = {}) {
 		el.addEventListener('pointermove', (e) => {
 			if (e.pointerId !== s.pointerId) return;
 			e.preventDefault();
+			wake();
 			update(e);
 		});
 		el.addEventListener('pointerup', release);
@@ -137,18 +150,40 @@ export function createTwinSticks({ layout } = {}) {
 	makeStick('right', 'Look joystick: drag to look around');
 
 	function place() {
-		const small = Math.min(window.innerWidth, window.innerHeight) < 520;
-		const size = small ? 88 : 96;
-		const margin = small ? 14 : 24;
-		const bottom = Math.max(margin, (layout?.().bottom ?? 0)) + 14; // room for the label
+		if (typeof window.gsSyncVisualViewportPin === 'function') window.gsSyncVisualViewportPin();
+		const { w: vw, h: vh } = viewSize();
+		const margin = thumbstickMargin(vw, vh);
+		const targetGuess = Math.min(vw, vh) < 520 ? 352 : 384;
+		const labelRoom = thumbstickLabelRoom(targetGuess);
+		const bottom = Math.max(margin, (layout?.().bottom ?? 0)) + labelRoom;
+		const chat = chatBlockerRect();
+		const fitted = fitThumbsticks({
+			sides: ['left', 'right'],
+			vw, vh, margin, bottom,
+			blockers: chat ? [chat] : [],
+		});
+		const size = fitted.size;
 		root.style.setProperty('--gs-stick-size', `${size}px`);
+		root.style.setProperty('--gs-stick-label', `${Math.max(10, Math.round(size * 10 / 96))}px`);
 		for (const [side, s] of Object.entries(sticks)) {
-			s.el.style.bottom = `${bottom}px`;
-			s.el.style.left = side === 'left' ? `${margin}px` : '';
-			s.el.style.right = side === 'right' ? `${margin}px` : '';
+			const box = fitted.boxes[side];
+			s.el.style.bottom = `${Math.round(vh - box.bottom)}px`;
+			s.el.style.left = `${Math.round(box.left)}px`;
+			s.el.style.right = '';
+			s.el.style.width = `${size}px`;
+			s.el.style.height = `${size}px`;
 		}
 	}
 	window.addEventListener('resize', place);
+	if (window.visualViewport) {
+		window.visualViewport.addEventListener('resize', place);
+		window.visualViewport.addEventListener('scroll', place);
+	}
+	const chat = document.getElementById('desktop-chat');
+	if (chat) {
+		new ResizeObserver(() => place()).observe(chat);
+		new MutationObserver(() => place()).observe(chat, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+	}
 
 	return {
 		root,

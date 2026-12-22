@@ -15350,6 +15350,8 @@ function renderLoopBusy() {
 		return true;
 	}
 	if (performance.now() < _wakeUntil) return true;
+	if (window.gsTwinSticks?.active) return true;
+	if (typeof touchGame !== 'undefined' && touchGame?.active) return true;
 	return false;
 }
 
