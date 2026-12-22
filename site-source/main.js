@@ -4057,6 +4057,7 @@ function buildSceneData(name) {
 		codeBlocks,
 		...originRotationForScene(), // { originRotation } only when rotated
 		...renderDistanceForScene(), // { renderDistance } when not the default 100 m
+		showOnScreenJoysticks: twinSticksEnabled,
 		...customControls.forScene(), // { customControls: { schemeId: changed values } } when set
 		...GSMerge.sceneCredits(activeScene) // mergedFrom / credits of a merged scene
 	};
@@ -4314,6 +4315,7 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	const hdriApplied = applySceneEnvironment(data);
 	applySceneOriginRotation(data);
 	applySceneRenderDistance(data);
+	applySceneTwinSticks(data);
 	customControls.setPendingSceneValues(data); // its code re-defines the schemes with these values
 	// A scene saved with view settings wins over the 3D auto-open. Older
 	// scenes have no sceneModeChosen and keep that auto-switch. Neither path
@@ -4784,6 +4786,7 @@ function existingShareForCurrentScene() {
 	if (sc && sc.communityId && executedCodeBlocks.length === 0
 		&& JSON.stringify(sc.codeBlocks) === sc.communitySig
 		&& JSON.stringify(originRotationActive() ? originRotation.rotation : null) === (sc.communityOrigin ?? 'null')
+		&& twinSticksEnabled === sc.communityTwinSticks
 		&& sceneViewMatchesShare(sc.communityView)) {
 		share = sharePayloadFromMeta({ id: sc.communityId, name: sc.name, allowExport: sc.communityAllowExport }, sc);
 	} else if (lastUploadedShare && lastUploadedShare.sig === sig) {
@@ -5484,6 +5487,7 @@ function communitySceneFields(data, key) {
 		communityEnv: sceneEnvironmentSignature(data.environment),
 		communitySig: JSON.stringify(data.codeBlocks),
 		communityOrigin: JSON.stringify(isIdentityOriginRotation(data.originRotation) ? null : normalizeOriginRotation(data.originRotation)),
+		communityTwinSticks: typeof data.showOnScreenJoysticks === 'boolean' ? data.showOnScreenJoysticks : twinSticksEnabled,
 		communityView: sceneViewSignature(rememberedSceneView(data)),
 		...(data.editorUrl ? { editorUrl: data.editorUrl } : {}),
 		...(data.viewUrl ? { viewUrl: data.viewUrl } : {})
@@ -9811,7 +9815,7 @@ function sceneViewMatchesShare(storedSig) {
 
 /** Signature for "has this scene changed since it was shared?" */
 function shareSignature(codeBlocks) {
-	return JSON.stringify([codeBlocks, originRotationActive() ? originRotation.rotation : null, renderFarBase !== RENDER_FAR ? renderFarBase : null, currentSceneViewSignature()]);
+	return JSON.stringify([codeBlocks, originRotationActive() ? originRotation.rotation : null, renderFarBase !== RENDER_FAR ? renderFarBase : null, currentSceneViewSignature(), twinSticksEnabled]);
 }
 
 window.gsOrigin = {
@@ -11748,13 +11752,19 @@ const twinSticks = createTwinSticks({
 	layout: () => ({ bottom: 0 })
 });
 const dchatTwinSticksToggle = document.getElementById('dchat-twin-sticks');
+function setTwinSticksEnabled(enabled) {
+	twinSticksEnabled = enabled;
+	if (dchatTwinSticksToggle) dchatTwinSticksToggle.textContent = `${enabled ? 'Hide' : 'Show'} on-screen joysticks`;
+	try { localStorage.setItem(TWIN_STICKS_STORAGE_KEY, enabled ? 'on' : 'off'); } catch { /* storage blocked */ }
+	refreshTwinSticks();
+}
+// Older scene files retain the browser preference.
+function applySceneTwinSticks(data) {
+	if (typeof data?.showOnScreenJoysticks === 'boolean') setTwinSticksEnabled(data.showOnScreenJoysticks);
+}
 if (dchatTwinSticksToggle) {
-	dchatTwinSticksToggle.checked = twinSticksEnabled;
-	dchatTwinSticksToggle.addEventListener('change', () => {
-		twinSticksEnabled = dchatTwinSticksToggle.checked;
-		try { localStorage.setItem(TWIN_STICKS_STORAGE_KEY, twinSticksEnabled ? 'on' : 'off'); } catch { /* storage blocked */ }
-		refreshTwinSticks();
-	});
+	dchatTwinSticksToggle.textContent = `${twinSticksEnabled ? 'Hide' : 'Show'} on-screen joysticks`;
+	dchatTwinSticksToggle.addEventListener('click', () => setTwinSticksEnabled(!twinSticksEnabled));
 }
 function refreshTwinSticks() {
 	const want = twinSticksEnabled && (STICK_MODES.has(cameraControls.mode) || !!customCameraModes?.wantsSticks(cameraControls.mode)) && !cameraControlsSuspended()

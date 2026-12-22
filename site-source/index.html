@@ -1539,8 +1539,7 @@
 		#dchat-camera-mode .gs-custom-camera-mode.active { border-style: solid; }
 		#dchat-camera-custom-help .gs-custom-camera-settings { display: block; width: auto; margin-top: 8px; padding: 6px 10px; font-size: 12px; }
 		html.gs-phone #dchat-camera-custom-help .gs-custom-camera-settings { min-height: 44px; }
-		#dchat-twin-sticks-opt { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: rgba(255, 255, 255, 0.8); cursor: pointer; }
-		#dchat-twin-sticks-opt input { width: 16px; height: 16px; margin: 0; accent-color: #7c3aed; }
+		#dchat-twin-sticks { margin-top: 8px; }
 		#dchat-window-anchor {
 			display: grid;
 			grid-template-columns: repeat(2, 1fr);
@@ -5038,6 +5037,8 @@
 						<button type="button" class="dchat-btn secondary" data-camera-mode="off" role="radio">Off</button>
 						<!-- Modes registered by scene code (gsControls.registerCameraMode) are added here by main.js -->
 					</div>
+					<button type="button" class="dchat-btn secondary" id="dchat-twin-sticks">Hide on-screen joysticks</button>
+					<div class="dchat-controls-help">Joysticks appear in Fly, First person and custom camera modes that use them.</div>
 				</div>
 				<div class="dchat-controls-help" id="dchat-camera-custom-help" role="status" hidden></div>
 				<!-- Stock key lists of the three.js controls (r180) -->
@@ -5066,10 +5067,6 @@
 				</div>
 				<div class="dchat-controls-help" data-camera-help="fly firstperson" hidden>
 					On-screen joysticks: left stick moves (up/down forward and back, sideways strafes), right stick looks around.
-					<label id="dchat-twin-sticks-opt">
-						<input type="checkbox" id="dchat-twin-sticks" checked />
-						Show on-screen joysticks
-					</label>
 				</div>
 				<div class="dchat-controls-help" data-camera-help="off" hidden>
 					Camera input is off. The camera stays where it is until you pick another mode.

@@ -177,11 +177,11 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   ok(`${T} WASD still moves in First person`, Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]) > 0.5);
   // option to hide, saved
   await tab('controls');
-  ok(`${T} Controls tab has the joystick option (checked)`, await p.evaluate(() => document.getElementById('dchat-twin-sticks')?.checked === true));
+  ok(`${T} Controls tab has the hide joystick button`, await p.evaluate(() => document.getElementById('dchat-twin-sticks')?.textContent === 'Hide on-screen joysticks'));
   await p.click('#dchat-twin-sticks'); await sleep(300);
   ok(`${T} unchecking hides the sticks`, !(await sticks()).visible);
   await p.reload({ waitUntil: 'networkidle2' }); await sleep(2500);
-  ok(`${T} hidden choice saved across reload (still First person)`, await p.evaluate(() => !gsTwinSticks.visible && document.getElementById('dchat-twin-sticks').checked === false && document.querySelector('#dchat-camera-mode .active')?.dataset.cameraMode === 'firstperson'));
+  ok(`${T} hidden choice saved across reload (still First person)`, await p.evaluate(() => !gsTwinSticks.visible && document.getElementById('dchat-twin-sticks').textContent === 'Show on-screen joysticks' && document.querySelector('#dchat-camera-mode .active')?.dataset.cameraMode === 'firstperson'));
   await tab('controls'); await p.click('#dchat-twin-sticks'); await sleep(300); await tab('chat');
   ok(`${T} re-checking shows them again`, (await sticks()).visible);
   await mode('off');
