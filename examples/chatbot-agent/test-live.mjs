@@ -81,14 +81,15 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 900 });
 await page.goto(BASE + '/?v=' + Date.now(), { waitUntil: 'networkidle2', timeout: 60000 });
-await page.waitForFunction(() => window.GS?.chatbots && window.gsAgentRoster);
+await page.waitForFunction(() => window.GS?.chatbots);
 
 const ui = await page.evaluate(() => ({
 	pair: document.getElementById('gs-chatbots-pair')?.textContent || '',
 	help: document.querySelector('.gs-chatbots-agent-help')?.textContent || '',
-	botLabel: document.getElementById('gs-chatbots-bot-agent-label')?.childNodes?.[0]?.textContent || '',
+	botAgent: !!document.getElementById('gs-chatbots-bot-agent'),
+	roster: !!window.gsAgentRoster,
 }));
-check('Chatbots pairing is a full extra agent, not a chatbot-only session', ui.pair === 'Pair another agent' && /full session/i.test(ui.help), JSON.stringify(ui));
+check('Chatbots pairing uses the one shared agent', ui.pair === 'Pair agent' && /same pairing/i.test(ui.help) && !ui.botAgent && !ui.roster, JSON.stringify(ui));
 
 await page.evaluate(() => {
 	document.getElementById('desktop-agent-toggle')?.click();
@@ -96,39 +97,29 @@ await page.evaluate(() => {
 });
 await page.waitForFunction(() => (document.getElementById('desktop-agent-code-value')?.textContent || '').length >= 8, { timeout: 15000 });
 const mainCode = await page.$eval('#desktop-agent-code-value', (el) => el.textContent.trim());
-const mainPaired = await pairCode(mainCode, 'sceneagent');
-await page.waitForFunction(() => window.gsAgentRoster.listAgents().some((row) => row.id === 'main' && row.paired), { timeout: 25000 });
-check('Chat tab pairing is connected', !!mainPaired.sessionId && !!mainPaired.agentToken);
+const session = await pairCode(mainCode, 'sceneagent');
+await page.waitForFunction(() => (document.getElementById('desktop-agent-summary')?.textContent || '').includes('Connected'), { timeout: 25000 });
+check('Chat tab pairing is connected', !!session.sessionId && !!session.agentToken);
 
 const created = await page.evaluate(async () => {
 	document.querySelector('[data-tab="chatbots"]')?.click();
 	const bot = await window.GS.chatbots.create({ name: 'Elena', systemPrompt: 'You are Elena.', speak: false });
 	window.__elenaReplies = [];
 	bot.on('reply', (detail) => window.__elenaReplies.push(detail.text));
-	const agent = await window.gsAgentRoster.pairNew();
-	return { botId: bot.id, agentId: agent.id, code: agent.pairingCode };
-});
-check('Elena and an extra pairing code are ready', !!created.botId && !!created.code, JSON.stringify(created));
-
-const extraPaired = await pairCode(created.code, 'chatbottest');
-await page.evaluate((agentId, botId) => {
-	window.gsAgentRoster.assignMain(agentId);
-	window.gsAgentRoster.assignBot({ id: botId, name: 'Elena' }, agentId);
-	window.GS.chatbots.get('Elena')?.setAgent(agentId);
 	const model = document.getElementById('desktop-model-select');
 	if (model) {
 		model.value = 'agent';
 		model.dispatchEvent(new Event('change', { bubbles: true }));
 	}
-}, created.agentId, created.botId);
-await sleep(800);
-const assigned = await page.evaluate(() => ({
-	elena: window.GS.chatbots.get('Elena')?.agent,
-	main: window.gsAgentRoster.mainAgentId(),
-}));
-check('Elena and main chat share the extra full session', assigned.elena === created.agentId && assigned.main === created.agentId, JSON.stringify(assigned));
+	const botModel = document.getElementById('gs-chatbots-model');
+	if (botModel) {
+		botModel.value = 'agent';
+		botModel.dispatchEvent(new Event('change', { bubbles: true }));
+	}
+	return { botId: bot.id };
+});
+check('Elena is ready on the Chatbots tab', !!created.botId, JSON.stringify(created));
 
-const session = extraPaired;
 const beforeParallel = await api(`/api/agent/sessions/${session.sessionId}/events?after=0`, { token: session.agentToken });
 const sceneWait = api(`/api/agent/sessions/${session.sessionId}/events?after=${beforeParallel.cursor}&waitMs=20000&waitFor=user&channel=scene`, { token: session.agentToken });
 const botWait = api(`/api/agent/sessions/${session.sessionId}/events?after=${beforeParallel.cursor}&waitMs=20000&waitFor=user&channel=chatbot`, { token: session.agentToken });
@@ -210,55 +201,11 @@ await page.waitForFunction(() => [...document.querySelectorAll('#gs-chatbots-log
 const groupTexts = await page.evaluate(() => [...document.querySelectorAll('#gs-chatbots-log .gs-chatbot-text')].map((el) => el.textContent));
 check('Group chat shows the agent reply', groupTexts.includes('Hello from the group.'), groupTexts.join(' | '));
 
-await page.evaluate(() => {
-	window.gsAgentRoster.assignMain('main');
-	window.gsAgentRoster.assignBot({ name: 'Elena' }, 'main');
-	window.GS.chatbots.get('Elena')?.setAgent('main');
-});
-await sleep(500);
-const beforeSplit = await api(`/api/agent/sessions/${mainPaired.sessionId}/events?after=0`, { token: mainPaired.agentToken });
-const splitScene = api(`/api/agent/sessions/${mainPaired.sessionId}/events?after=${beforeSplit.cursor}&waitMs=15000&waitFor=user&channel=scene`, { token: mainPaired.agentToken });
-await page.evaluate(() => window.gsSelectTab?.('chat') || document.querySelector('[data-tab="chat"]')?.click());
-await page.waitForSelector('#desktop-chat-input', { visible: true });
-await page.waitForFunction(() => !document.getElementById('desktop-send-button')?.disabled, { timeout: 10000 }).catch(() => {});
-await page.click('#desktop-chat-input', { clickCount: 3 });
-await page.type('#desktop-chat-input', 'Split main ping');
-await page.click('#desktop-send-button');
-const splitSceneTurn = await splitScene;
-check('main chat can use the Chat tab pairing while another agent exists', (splitSceneTurn.events || []).some((ev) => String(ev.message?.text || '').includes('Split main ping')), JSON.stringify((splitSceneTurn.events || []).map((ev) => ({ channel: ev.message?.channel, text: ev.message?.text }))));
-await api(`/api/agent/sessions/${mainPaired.sessionId}/messages`, {
-	method: 'POST',
-	token: mainPaired.agentToken,
-	body: { role: 'assistant', text: 'Split main pong.' },
-});
-await page.waitForFunction(() => (document.getElementById('desktop-chat-messages')?.innerText || '').includes('Split main pong.'), { timeout: 10000 }).catch(() => {});
-const splitSceneText = await page.evaluate(() => document.getElementById('desktop-chat-messages')?.innerText || '');
-check('Chat tab pairing reply returns to main chat', splitSceneText.includes('Split main pong.'), splitSceneText.slice(-200));
-
-const beforeElenaMain = await api(`/api/agent/sessions/${mainPaired.sessionId}/events?after=0`, { token: mainPaired.agentToken });
-const elenaMainWait = api(`/api/agent/sessions/${mainPaired.sessionId}/events?after=${beforeElenaMain.cursor}&waitMs=15000&waitFor=user&channel=chatbot`, { token: mainPaired.agentToken });
-await page.evaluate(() => {
-	document.querySelector('[data-tab="chatbots"]')?.click();
-	[...document.querySelectorAll('#gs-chatbots-subtabs button')].find((btn) => btn.textContent === 'Elena')?.click();
-});
-await page.type('#gs-chatbots-input', 'Elena on main pairing');
-await page.click('#gs-chatbots-send');
-const elenaMainTurn = await elenaMainWait;
-check('same Chat tab pairing also receives chatbot turns', (elenaMainTurn.events || []).some((ev) => String(ev.message?.text || '').includes('GS_CHATBOT_TURN')));
-await api(`/api/agent/sessions/${mainPaired.sessionId}/messages`, {
-	method: 'POST',
-	token: mainPaired.agentToken,
-	body: { role: 'assistant', text: 'Elena answered on the main pairing.', channel: 'chatbot', botId: created.botId },
-});
-await page.waitForFunction(() => [...document.querySelectorAll('#gs-chatbots-log .gs-chatbot-text')].some((el) => el.textContent === 'Elena answered on the main pairing.'), { timeout: 10000 }).catch(() => {});
-const elenaMainTexts = await page.evaluate(() => [...document.querySelectorAll('#gs-chatbots-log .gs-chatbot-text')].map((el) => el.textContent));
-check('chatbot reply on the Chat tab pairing returns to Elena', elenaMainTexts.includes('Elena answered on the main pairing.'), elenaMainTexts.join(' | '));
-
 try {
 	const inbox = await publicInbox();
-	await api(`/api/agent/sessions/${mainPaired.sessionId}/chat-webhook`, {
+	await api(`/api/agent/sessions/${session.sessionId}/chat-webhook`, {
 		method: 'POST',
-		token: mainPaired.agentToken,
+		token: session.agentToken,
 		body: { url: inbox.url },
 	});
 	await page.evaluate(() => {
@@ -275,9 +222,9 @@ try {
 	}
 	check('chat webhook receives the chatbot turn', bodies.some((text) => text.includes('GS_CHATBOT_TURN')), bodies[0]?.slice(0, 180) || 'no webhook delivery');
 	await sleep(2500);
-	await api(`/api/agent/sessions/${mainPaired.sessionId}/messages`, {
+	await api(`/api/agent/sessions/${session.sessionId}/messages`, {
 		method: 'POST',
-		token: mainPaired.agentToken,
+		token: session.agentToken,
 		body: { role: 'assistant', text: 'I woke up and answered.', channel: 'chatbot', botId: created.botId },
 	});
 	await page.waitForFunction(() => [...document.querySelectorAll('#gs-chatbots-log .gs-chatbot-text')].some((el) => el.textContent === 'I woke up and answered.'), { timeout: 10000 }).catch(() => {});

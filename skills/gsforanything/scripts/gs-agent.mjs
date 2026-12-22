@@ -566,7 +566,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_scene",
-		"description": "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list). environment is the live background colour, HDRI, fog, and default light levels from GS.environment. chatbots lists each Chatbots-tab bot with id, name, agent, externalAgent, and selected.",
+		"description": "Read the code running now (the Code tab), including a community or file scene just loaded into this session. codeBlocks are the source of truth. Build on them; do not treat the project as blank because the chat history is from another session. sceneMode is 2d or 3d (missing means 3D). In 2D, write gs['2d'] (canvas, ctx, onUpdate, input) instead of THREE. Also returns object names, positions, a short chat tail, the Theme tab, and modelGen (editor toggle, selected provider and model, and the published model list). environment is the live background colour, HDRI, fog, and default light levels from GS.environment. chatbots lists each Chatbots-tab bot with id, name, externalAgent, and selected.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {}
@@ -663,7 +663,7 @@ const TOOLS = [
 	},
 	{
 		"name": "gs_chatbot",
-		"description": "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol. agent is optional: main for the Chat tab pairing, or another paired agent id. The same agent can also answer main chat.",
+		"description": "Create a named in-scene chatbot on the paired GS window. It appears on the Chatbots tab and answers through GS, not through this agent. name is optional. systemPrompt is how the bot should behave. model is an optional dropdown backend key such as openai-sol. The paired agent can also answer main chat.",
 		"inputSchema": {
 			"type": "object",
 			"properties": {
@@ -674,9 +674,6 @@ const TOOLS = [
 					"type": "string"
 				},
 				"model": {
-					"type": "string"
-				},
-				"agent": {
 					"type": "string"
 				}
 			}
@@ -817,7 +814,6 @@ async function callTool(name, args = {}) {
 		};
 		if (args.name) opts.name = String(args.name).slice(0, 40);
 		if (args.model) opts.model = String(args.model).slice(0, 64);
-		if (args.agent) opts.agent = String(args.agent).slice(0, 80);
 		const code = `await GS.chatbots.create(${JSON.stringify(opts)});`;
 		return cmdSend({ text: "```vr-exec\n" + code + "\n```", _: ["reply"] }, "assistant");
 	}

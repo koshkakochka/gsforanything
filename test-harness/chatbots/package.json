@@ -1,8 +1,8 @@
 {
-  "name": "gs-agent-roster-test",
+  "name": "gs-chatbots-test",
   "private": true,
   "type": "module",
-  "description": "Chatbot external-agent pairing UI.",
+  "description": "Chatbots tab pairing and transcript helpers.",
   "dependencies": {
     "puppeteer-core": "24.43.1"
   }

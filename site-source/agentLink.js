@@ -184,6 +184,22 @@ export function createAgentLink(hooks) {
 			help.textContent = view.help;
 			help.classList.toggle("gs-agent-error", !!rowError);
 		}
+		const pairStatus = document.getElementById("gs-chatbots-pair-status");
+		const pairCode = document.getElementById("gs-chatbots-pair-code");
+		const pairBtn = document.getElementById("gs-chatbots-pair");
+		const botsSummary = document.getElementById("gs-chatbots-agent-summary");
+		if (botsSummary) botsSummary.textContent = agentSummary();
+		if (pairStatus) pairStatus.textContent = view.status;
+		if (pairCode) {
+			pairCode.textContent = view.showCode ? (view.code || "") : "";
+			pairCode.hidden = !view.showCode;
+		}
+		if (pairBtn) {
+			pairBtn.textContent = paired ? "Paired" : (view.showNew ? "New code" : "Pair agent");
+			pairBtn.disabled = !!paired;
+		}
+		const botsMcp = document.getElementById("gs-chatbots-mcp-get");
+		if (botsMcp) botsMcp.hidden = !session;
 		hooks.onPairingChange?.();
 		const hookRow = document.getElementById("desktop-agent-webhook-row");
 		const hook = document.getElementById("desktop-agent-webhook");
@@ -566,7 +582,6 @@ export function createAgentLink(hooks) {
 			: button.classList.contains("gs-agent-mcp-mcpb") ? "mcpb"
 			: button.classList.contains("gs-agent-mcp-remote") ? "remote"
 			: "download";
-		if (button.closest("#gs-chatbots-agent-row")) return;
 		button.disabled = true;
 		runMcpAction(kind).catch((err) => showRowError(err)).finally(() => { button.disabled = false; });
 	});

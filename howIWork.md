@@ -41,7 +41,7 @@ Claude Code, Grok Build, GrokBot, or any other tool can join the live chat. The 
 3. The person talks in the chat. In External agent mode that line is queued for the tool instead of `/api/chat`. The window long-polls `GET /api/agent/sessions/:id/events`.
 4. The tool posts an assistant message. GS shows it and runs `vr-exec` blocks the same way it runs a cloud reply. Code errors are posted back as system messages for the tool to fix.
 5. The window publishes a scene snapshot (`PUT .../scene`: object names, positions, recent code). The tool reads it with `GET .../scene`.
-6. The Chatbots tab can use the same session or pair extra sessions. Each extra session is another `POST /api/agent/sessions`. Chatbot turns carry `botId` so a shared agent can reply to the right bot.
+6. The Chatbots tab uses the same pairing. Chatbot turns carry `botId` so the agent can reply to the right bot.
 
 The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-agent.mjs`). It covers Claude Code, Grok Build, and GrokBot. On the local server the session lives in that process. On Cloudflare it lives in the `AgentHub` Durable Object. See `worker/README.md`.
 
@@ -59,8 +59,7 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 | `site-source/chatPrompt.js` | Chat → Prompt: the editable Scene chat prompt. Loads the default from `/api/prompts`, keeps a saved edit in `localStorage` (`gs.customChatPrompt.v1`) and adds it to `/api/chat` requests as `systemPrompt` (Scene chat and community merges; Ollama gets it directly). Shows the required technical section and the read-only fix-code / theme prompts. |
 | `site-source/agentHub.js` | In-memory session hub for the external-agent API (pairing code, transcript, scene snapshot, long-poll). |
 | `site-source/agentApi.js` | HTTP routes under `/api/agent`, shared by `server.js` and the Worker. |
-| `site-source/agentLink.js` | Browser client: pairing row, long-poll, hands agent replies to the chat. |
-| `site-source/agentRoster.js` | Extra full agent sessions, pairing UI, and assignment for main chat and chatbots. Defaults to the Chat tab pairing. |
+| `site-source/agentLink.js` | Browser client: pairing row, long-poll, hands agent replies to the chat. Chatbots use the same pairing. |
 | `skills/gsforanything/` | Skill for Claude Code, Grok Build, and GrokBot (`SKILL.md`, `scripts/gs-agent.mjs`). |
 | `worker/agentHubObject.js` | Durable Object that persists the same hub on Cloudflare. |
 | `site-source/vrWindows.js` | The one VR window path: DOM element → `htmlInCanvas.js` paint → textured plane, plus ray hover/click/drag/scroll and text-field focus for the menu, keyboard and HUD windows. |
