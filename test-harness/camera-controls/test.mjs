@@ -21,8 +21,9 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   if (touch) await p.setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36');
   await p.evaluateOnNewDocument(IWER + '\n;window.__xrDevice = new IWER.XRDevice(IWER.metaQuest3); window.__xrDevice.installRuntime({ forceInstall: true });');
   await p.goto(BASE + '/', { waitUntil: 'networkidle2' });
-  await p.evaluate(() => { localStorage.removeItem('gs.twinSticks'); localStorage.removeItem('gs.cameraControlMode'); });
+  await p.evaluate(() => { localStorage.removeItem('gs.twinSticks'); localStorage.removeItem('gs.cameraControlMode'); localStorage.setItem('gs.sceneEnvironment', JSON.stringify({ dim: '3d', lib2d: 'p5', lib3d: 'three' })); });
   await p.reload({ waitUntil: 'networkidle2' }); await sleep(2500);
+  await p.evaluate(() => document.querySelector('#dchat-dim-mode [data-dim="3d"]')?.click()); await sleep(400);
   const cdp = await p.createCDPSession();
   const tab = async (t) => { await p.evaluate((t) => window.gsSelectTab(t), t); await sleep(200); };
   // Real clicks on the Controls-tab buttons (focus stays on the button afterwards).

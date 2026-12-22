@@ -24,8 +24,9 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   await p.evaluateOnNewDocument(IWER + '\n;window.__xrDevice = new IWER.XRDevice(IWER.metaQuest3); window.__xrDevice.installRuntime({ forceInstall: true });');
   await p.goto(BASE + '/', { waitUntil: 'networkidle2' });
   // Map is the default since 1.02; this suite checks Orbit's pivot, so pick Orbit explicitly (a saved choice is kept).
-  await p.evaluate(() => { localStorage.removeItem('gs.twinSticks'); localStorage.setItem('gs.cameraControlMode', 'orbit'); });
+  await p.evaluate(() => { localStorage.removeItem('gs.twinSticks'); localStorage.setItem('gs.cameraControlMode', 'orbit'); localStorage.setItem('gs.sceneEnvironment', JSON.stringify({ dim: '3d', lib2d: 'p5', lib3d: 'three' })); });
   await p.reload({ waitUntil: 'networkidle2' }); await sleep(3000);
+  await p.evaluate(() => document.querySelector('#dchat-dim-mode [data-dim="3d"]')?.click()); await sleep(400);
   const cdp = await p.createCDPSession();
   const tab = async (t) => { await p.evaluate((t) => window.gsSelectTab(t), t); await sleep(250); };
   const mode = async (m) => { await tab('controls'); await p.click(`#dchat-camera-mode [data-camera-mode="${m}"]`); await sleep(400); await tab('chat'); };
@@ -90,8 +91,10 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   st = await sticks();
   ok(`${T} sticks shown in First person (default on)`, st.visible && st.root && st.left && st.left.r - st.left.l > 60, JSON.stringify(st.left));
   const ov = (a, c) => a && c && a.l < c.r && a.r > c.l && a.t < c.b && a.b > c.t;
-  ok(`${T} sticks inside the viewport, in the bottom corners, clear of the dock and the chat panel`, [st.left, st.right].every(s => s.l >= 0 && s.r <= vp.width && s.b <= vp.height && s.t > vp.height / 2 && !ov(s, st.dock) && !ov(s, st.chat)) && st.left.r < vp.width / 2 && st.right.l > vp.width / 2, JSON.stringify(st));
-  ok(`${T} sticks are minimal (low opacity, ≤ 100 px)`, [st.left, st.right].every(s => s.op <= 0.5 && s.r - s.l <= 100), `${st.left.op} ${st.right.op}`);
+  const stickW = st.left ? st.left.r - st.left.l : 0;
+  const target = Math.min(vp.width, vp.height) < 520 ? 352 : 384;
+  ok(`${T} sticks inside the viewport, in the lower half, clear of the dock and the chat panel`, [st.left, st.right].every(s => s.l >= 0 && s.r <= vp.width && s.b <= vp.height && (s.t + s.b) / 2 > vp.height / 2 && !ov(s, st.dock) && !ov(s, st.chat)) && st.left.r <= st.right.l, JSON.stringify(st));
+  ok(`${T} sticks are 4× the previous base (clamped to fit)`, [st.left, st.right].every(s => s.op <= 0.5 && s.r - s.l >= 160 && s.r - s.l <= target + 1) && stickW >= Math.min(target, Math.floor((vp.width - 40) / 2)) - 8, `${stickW} target=${target} ${st.left.op} ${st.right.op}`);
   await sleep(2900);
   const idleOp = (await sticks()).left.op;
   ok(`${T} sticks fade when idle`, idleOp <= 0.25, String(idleOp));
@@ -150,7 +153,12 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   // taps / clicks outside the sticks still reach the scene and the UI
   const spot = await canvasSpot();
   const hit = await p.evaluate(([x, y]) => document.elementFromPoint(x, y) === renderer.domElement, spot);
-  const besideStick = await p.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName, [st.right.l - 12, (st.right.t + st.right.b) / 2]);
+  const besideStick = await p.evaluate((s) => {
+    const gapX = (s.left.r + s.right.l) / 2;
+    const y = Math.min(s.left.t, s.right.t) - 16;
+    const hit = document.elementFromPoint(gapX, Math.max(8, y)) || document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    return hit?.tagName;
+  }, st);
   await p.evaluate(() => { window.__canvasDowns = 0; renderer.domElement.addEventListener('pointerdown', () => window.__canvasDowns++); });
   if (touch) { await p.touchscreen.tap(spot[0], spot[1]); } else { await p.mouse.click(spot[0], spot[1]); }
   await sleep(200);
@@ -184,7 +192,7 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 800 }, { name: 'phone'
   for (let i = 0; i < 40 && !(await p.evaluate(() => renderer.xr.isPresenting)); i++) await sleep(250);
   await sleep(800);
   ok(`${T} sticks hidden in VR`, await p.evaluate(() => renderer.xr.isPresenting) && !(await sticks()).visible);
-  await p.evaluate(() => renderer.xr.getSession().end());
+  await p.evaluate(() => renderer.xr.getSession()?.end()).catch(() => {});
   for (let i = 0; i < 40 && (await p.evaluate(() => renderer.xr.isPresenting)); i++) await sleep(250);
   await sleep(800);
   ok(`${T} sticks back after leaving VR`, (await sticks()).visible);

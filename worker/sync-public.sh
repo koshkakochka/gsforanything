@@ -5,11 +5,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SRC=../site-source
 rm -rf public && mkdir -p public
-for f in index.html main.js version.js versions.json syntaxHighlight.js htmlInCanvas.js menuSystem.js vrWindows.js vrDorsalStroke.js exporter.js expoExport.js creationContext.js p5Import.js modelImport.js communityMerge.js communityBrowse.js communityComments.js communityUploadError.js twinSticks.js cameraControls.js cameraRefocus.js controlBindings.js customControls.js customCameraModes.js touchGameControls.js inputBindings.js controllerBindings.js chatPrompt.js originGizmo.js sceneFit.js gsDialog.js gsModal.js xrSelect.js webglGuard.js sceneExportPolicy.js photoCapture.js sbsRender.js passthroughTexture.js technicalMode.js sceneThumbnail.js sceneDescription.js sceneName.js sceneGenre.js sceneRevision.js sceneMode.js scene2d.js scene25d.js sceneSecurity.js agentLink.js chatCodeBlocks.js sceneSource.js desktopUi.js modelGen.js tts.js stt.js tripoScene.js chatbots.js mcpChat.js llmStream.js gsSettings.js settingsRegistry.js userAccountUi.js tokenBudgetUi.js; do
+for f in index.html main.js version.js versions.json syntaxHighlight.js htmlInCanvas.js menuSystem.js vrWindows.js vrDorsalStroke.js exporter.js expoExport.js creationContext.js p5Import.js modelImport.js communityMerge.js communityBrowse.js communityComments.js communityUploadError.js twinSticks.js thumbstickLayout.js cameraControls.js cameraRefocus.js controlBindings.js customControls.js customCameraModes.js touchGameControls.js inputBindings.js controllerBindings.js chatPrompt.js originGizmo.js sceneFit.js gsDialog.js gsModal.js xrSelect.js webglGuard.js sceneExportPolicy.js photoCapture.js sbsRender.js passthroughTexture.js technicalMode.js sceneThumbnail.js sceneDescription.js sceneName.js sceneGenre.js sceneRevision.js sceneMode.js scene2d.js scene25d.js sceneSecurity.js agentLink.js chatCodeBlocks.js sceneSource.js desktopUi.js modelGen.js tts.js stt.js tripoScene.js chatbots.js mcpChat.js llmStream.js gsSettings.js settingsRegistry.js userAccountUi.js tokenBudgetUi.js; do
   cp "$SRC/$f" public/
 done
 cp "$SRC/sceneHdri.js" public/ # environment HDRI saved with scenes
 cp "$SRC/sceneEnvironment.js" public/ # GS.environment colour / HDRI presets saved with scenes
+cp "$SRC/sceneAutosave.js" public/ # browser autosave + restore prompt
 cp "$SRC/security-review-fixture.js" public/ # fetched by the remote-code review test, not imported by the app
 cp "$SRC/mcpBundle.js" public/ # downloadable MCP server personalization
 mkdir -p public/mcp-download
