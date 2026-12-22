@@ -310,12 +310,20 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 	check('import .vrscene.json places the fixture object', await hasObj(p, 'rtCube'));
 	const card = await p.evaluate(() => document.getElementById('dchat-current-scene')?.innerText || '');
 	check('import shows the fixture scene name', /Roundtrip Cubes/.test(card), card);
+	await selectTab(p, 'controls');
+	check('Controls has a joystick toggle button', await p.evaluate(() => document.querySelector('button#dchat-twin-sticks')?.textContent === 'Hide on-screen joysticks'));
+	await p.click('#dchat-camera-mode [data-camera-mode="fly"]');
+	await sleep(300);
+	check('Fly displays joysticks when enabled', await p.evaluate(() => window.gsTwinSticks.visible));
+	await p.click('#dchat-twin-sticks');
+	check('button hides joysticks', await p.evaluate(() => !window.gsTwinSticks.enabled && !window.gsTwinSticks.visible));
 
 	const captured = await p.evaluate(() => window.gsSceneMode.capture());
 	check('saved scene keeps view-mode fields from the live scene',
 		captured.sceneMode === '3d' || captured.sceneMode === '2d' || captured.sceneMode === '2.5d', captured);
 
 	const dl = await captureDownload(p, () => document.querySelector('#dchat-scenes-buttons [data-action="scenes:downloadVrscene"]').click());
+	check('download records the hidden joystick setting', dl.json?.showOnScreenJoysticks === false);
 	check('Save .vrscene.json filename ends with .vrscene.json', /\.vrscene\.json$/.test(dl.filename || '') && /Roundtrip_Cubes|Roundtrip Cubes/.test(dl.filename || ''), dl.filename);
 	check('download is the same JSON format Import accepts',
 		!!dl.json && dl.json.version === 1 && Array.isArray(dl.json.codeBlocks) && dl.json.codeBlocks.length >= 1
@@ -354,6 +362,9 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 		&& dl.json?.sceneModeChosen === p._upload?.sceneModeChosen,
 		{ local: dl.json?.sceneMode, upload: p._upload?.sceneMode });
 
+	await p.evaluate(() => document.getElementById('dchat-twin-sticks').click());
+	check('button shows joysticks again', await p.evaluate(() => window.gsTwinSticks.enabled && document.getElementById('dchat-twin-sticks').textContent === 'Hide on-screen joysticks'));
+	check('download records the shown joystick setting', (await captureDownload(p, () => document.querySelector('#dchat-scenes-buttons [data-action="scenes:downloadVrscene"]').click())).json?.showOnScreenJoysticks === true);
 	await selectTab(p, 'env');
 	await p.evaluate(() => document.querySelector('#dchat-clear-scene-btn').click());
 	await sleep(300);
@@ -363,6 +374,12 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 
 	const restoredName = dl.filename || 'restored.vrscene.json';
 	await importFixture(p, dl.json, restoredName);
+	check('re-import restores hidden joysticks', await p.evaluate(() => !window.gsTwinSticks.enabled && document.getElementById('dchat-twin-sticks').textContent === 'Show on-screen joysticks'));
+	await importFixture(p, { ...dl.json, showOnScreenJoysticks: true }, 'joysticks-on.vrscene.json');
+	check('import restores shown joysticks', await p.evaluate(() => window.gsTwinSticks.enabled));
+	await p.evaluate(() => document.getElementById('dchat-twin-sticks').click());
+	await importFixture(p, FIXTURE, 'legacy-joysticks.vrscene.json');
+	check('legacy scenes retain browser joystick preference', await p.evaluate(() => !window.gsTwinSticks.enabled));
 	check('re-import of the saved file restores the object', await hasObj(p, 'rtCube'));
 	const card2 = await p.evaluate(() => document.getElementById('dchat-current-scene')?.innerText || '');
 	check('re-import restores the scene name', /Roundtrip Cubes/.test(card2), card2);
