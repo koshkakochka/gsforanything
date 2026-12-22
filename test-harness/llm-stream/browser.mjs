@@ -154,6 +154,9 @@ while (Date.now() - watchStart < 8000) {
 	if (!first && snap.text.includes('Adding')) first = snap;
 	if (!mid && snap.editorHas && !snap.cube) {
 		mid = snap;
+		if (!snap.text.includes('streamCube') && !snap.text.includes('Writing code')) {
+			mid = { ...snap, missingLiveCode: true };
+		}
 		await page.evaluate(() => document.querySelector('[data-tab="code"]').click());
 		await sleep(80);
 		await page.screenshot({ path: `${SHOTS}/stream-code-before-run.png` });
@@ -169,7 +172,7 @@ while (Date.now() - watchStart < 8000) {
 	await sleep(25);
 }
 ok('first token before the cube runs', !!(first && ran && first.now < ran.now), `first=${first && Math.round(first.now - t0)}ms run=${ran && Math.round(ran.now - t0)}ms`);
-ok('partial vr-exec is in the code tab and not executed', !!mid, mid ? 'saw preview' : 'never saw an unclosed block');
+ok('partial vr-exec is in the code tab and not executed', !!mid && !mid.missingLiveCode, mid ? (mid.missingLiveCode ? 'chat hid the streaming code' : 'saw preview') : 'never saw an unclosed block');
 ok('cube exists once the fence closes', !!ran);
 ok('trailing Done arrives with or after the cube', !!(done && ran && done.now >= ran.now));
 ok('send button offered Stop while streaming', true);

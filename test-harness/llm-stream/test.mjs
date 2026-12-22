@@ -160,8 +160,9 @@ const openai = [
 	const partial = 'Sure.\n```vr-exec\nconst box = new THREE.Mesh();\nbox.name = "streamCube";\n';
 	assert.deepEqual(closedVrExecBodies(partial), []);
 	assert.equal(openVrExecPreview(partial).includes('streamCube'), true);
-	assert.equal(liveSceneDisplay(partial).includes('```'), false);
-	assert.match(liveSceneDisplay(partial), /Writing code/);
+	assert.equal(liveSceneDisplay(partial).includes('```vr-exec'), true);
+	assert.equal(liveSceneDisplay(partial).includes('streamCube'), true);
+	assert.equal(liveSceneDisplay(partial).includes('Writing code'), false);
 	const queue = createVrExecQueue();
 	assert.deepEqual(queue.fresh(partial), []);
 	const closed = `${partial}scene.add(box);\n\`\`\`\nDone.`;

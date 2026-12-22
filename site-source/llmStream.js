@@ -568,14 +568,10 @@ export function openVrExecPreview(text) {
 
 export function liveSceneDisplay(text) {
 	const raw = String(text ?? '');
-	const { open } = scanFences(raw, (tag) => tag === 'vr-exec');
-	let body = raw;
-	if (open && !open.header && open.tag === 'vr-exec') {
-		const at = raw.lastIndexOf('```vr-exec');
-		if (at >= 0) body = `${raw.slice(0, at)}[Writing code…]`;
-	}
+	// Closed vr-exec blocks become markers. An unfinished fence stays in the
+	// bubble so the reply can grow word by word, the same way Theme chat does.
 	let n = 0;
-	body = body.replace(/```vr-exec\n([\s\S]*?)```/g, () => `[Executed code block ${++n}]`);
+	const body = raw.replace(/```vr-exec\n([\s\S]*?)```/g, () => `[Executed code block ${++n}]`);
 	return body.trim();
 }
 

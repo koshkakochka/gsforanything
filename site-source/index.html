@@ -3653,6 +3653,11 @@
 		.gs-chatbot-msg.bot { align-self: flex-start; }
 		.gs-chatbot-who { font-size: 11px; font-weight: 700; margin-bottom: 3px; }
 		.gs-chatbot-text { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+		.gs-chatbot-msg.streaming .gs-chatbot-text::after {
+			content: '▍';
+			opacity: 0.7;
+			margin-left: 1px;
+		}
 		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex: 0 0 auto; align-items: flex-end; }
 		#gs-chatbots-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0; }
 		#gs-chatbots-pair, #gs-chatbots-use-agent-label { min-height: 44px; }
