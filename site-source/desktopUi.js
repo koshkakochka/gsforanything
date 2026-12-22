@@ -11,6 +11,14 @@
 // Page code: window.core.ui. vr-exec blocks also get gs.ui (the same API,
 // bound to that block).
 
+import {
+	chatBlockerRect,
+	fitThumbsticks,
+	thumbstickLabelRoom,
+	thumbstickMargin,
+	viewSize,
+} from './thumbstickLayout.js';
+
 const ROOT_ID = 'gs-desktop-ui';
 const STYLE_ID = 'gs-desktop-ui-style';
 // Below #desktop-chat (1000) and the on-screen sticks (990), above the canvas.
@@ -175,6 +183,34 @@ const STYLE = `
 }
 #${ROOT_ID} .gs-ui-choice:hover, #${ROOT_ID} .gs-ui-continue:hover { background: rgba(230, 201, 138, 0.16); }
 #${ROOT_ID} .gs-ui-continue { margin-top: 10px; text-align: center; }
+#${ROOT_ID} .gs-ui-thumbstick {
+	position: absolute;
+	width: var(--gs-ui-stick-size, 384px);
+	height: var(--gs-ui-stick-size, 384px);
+	border-radius: 50%;
+	box-sizing: border-box;
+	border: max(1.5px, calc(var(--gs-ui-stick-size, 384px) / 64)) solid rgba(255, 255, 255, 0.7);
+	background: rgba(0, 0, 0, 0.28);
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-tap-highlight-color: transparent;
+	cursor: grab;
+}
+#${ROOT_ID} .gs-ui-thumbstick.active { background: rgba(79, 70, 229, 0.55); cursor: grabbing; }
+#${ROOT_ID} .gs-ui-thumbstick-knob {
+	position: absolute; left: 50%; top: 50%;
+	width: 34%; height: 34%; margin: -17% 0 0 -17%;
+	border-radius: 50%; background: rgba(255, 255, 255, 0.88);
+	pointer-events: none;
+	box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+#${ROOT_ID} .gs-ui-thumbstick-label {
+	position: absolute; left: 0; right: 0; top: 100%; margin-top: 4px; text-align: center;
+	font: 600 var(--gs-ui-stick-label, 40px)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.7);
+	pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
 `;
 
 function isAppChrome(el) {
@@ -386,6 +422,113 @@ export function createDesktopUi(doc = document) {
 			return widget;
 		};
 		widget.button = (id) => buttons.get(id) || null;
+		return widget;
+	}
+
+	const stickWidgets = new Set();
+
+	function placeThumbsticks() {
+		if (!stickWidgets.size) return;
+		const { w: vw, h: vh } = viewSize(doc.defaultView || window);
+		const margin = thumbstickMargin(vw, vh);
+		const chat = chatBlockerRect(doc);
+		const sides = [...stickWidgets].map((w) => w.side);
+		const fitted = fitThumbsticks({
+			sides: sides.length ? sides : ['left'],
+			vw, vh, margin,
+			bottom: margin + thumbstickLabelRoom(Math.min(vw, vh) < 520 ? 352 : 384),
+			blockers: chat ? [chat] : [],
+		});
+		const size = fitted.size;
+		for (const widget of stickWidgets) {
+			const box = fitted.boxes[widget.side] || fitted.boxes.left || fitted.boxes.right;
+			if (!box) continue;
+			widget.el.style.setProperty('--gs-ui-stick-size', `${size}px`);
+			widget.el.style.setProperty('--gs-ui-stick-label', `${Math.max(10, Math.round(size * 10 / 96))}px`);
+			widget.el.style.width = `${size}px`;
+			widget.el.style.height = `${size}px`;
+			widget.el.style.left = `${Math.round(box.left)}px`;
+			widget.el.style.top = `${Math.round(box.top)}px`;
+			widget.el.style.right = '';
+			widget.el.style.bottom = '';
+		}
+	}
+
+	function thumbstick(opts = {}) {
+		const side = opts.side === 'right' || opts.position === 'bottom-right' ? 'right' : 'left';
+		const el = doc.createElement('div');
+		el.className = 'gs-ui-thumbstick';
+		el.dataset.side = side;
+		el.setAttribute('role', 'application');
+		el.setAttribute('aria-label', opts.label || (side === 'right' ? 'Look thumbstick' : 'Move thumbstick'));
+		const knob = doc.createElement('div');
+		knob.className = 'gs-ui-thumbstick-knob';
+		el.appendChild(knob);
+		if (opts.label) {
+			const lab = doc.createElement('div');
+			lab.className = 'gs-ui-thumbstick-label';
+			lab.textContent = String(opts.label);
+			el.appendChild(lab);
+		}
+		keepClicks(el);
+		const widget = mount(el, { id: opts.id });
+		widget.side = side;
+		widget._axes = { x: 0, y: 0 };
+		let pointerId = null;
+		const setKnob = () => {
+			const r = Math.max(1, el.getBoundingClientRect().width / 2 * 0.66);
+			knob.style.transform = `translate(${widget._axes.x * r}px, ${widget._axes.y * r}px)`;
+		};
+		const emit = () => {
+			if (typeof opts.onChange === 'function') opts.onChange({ ...widget._axes });
+		};
+		const update = (e) => {
+			const b = el.getBoundingClientRect();
+			const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+			const r = Math.max(1, b.width / 2 - b.width * 0.17);
+			let dx = (e.clientX - cx) / r, dy = (e.clientY - cy) / r;
+			const m = Math.hypot(dx, dy);
+			if (m > 1) { dx /= m; dy /= m; }
+			widget._axes.x = dx;
+			widget._axes.y = dy;
+			setKnob();
+			emit();
+		};
+		const release = (e) => {
+			if (pointerId === null || (e && e.pointerId !== pointerId)) return;
+			try { el.releasePointerCapture(pointerId); } catch { /* ignore */ }
+			pointerId = null;
+			widget._axes.x = 0;
+			widget._axes.y = 0;
+			setKnob();
+			el.classList.remove('active');
+			emit();
+		};
+		const wake = () => { try { doc.defaultView?.gsRequestFrames?.(1500); } catch { /* loop not ready */ } };
+		el.addEventListener('pointerdown', (e) => {
+			if (pointerId !== null) return;
+			e.preventDefault();
+			e.stopPropagation();
+			wake();
+			pointerId = e.pointerId;
+			try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+			el.classList.add('active');
+			update(e);
+		});
+		el.addEventListener('pointermove', (e) => { if (e.pointerId === pointerId) { e.preventDefault(); wake(); update(e); } });
+		el.addEventListener('pointerup', release);
+		el.addEventListener('pointercancel', release);
+		el.addEventListener('lostpointercapture', release);
+		widget.value = () => ({ ...widget._axes });
+		const prevRemove = widget.remove.bind(widget);
+		widget.remove = () => {
+			stickWidgets.delete(widget);
+			prevRemove();
+			placeThumbsticks();
+		};
+		widget._cancel = () => { stickWidgets.delete(widget); };
+		stickWidgets.add(widget);
+		placeThumbsticks();
 		return widget;
 	}
 
@@ -700,6 +843,21 @@ export function createDesktopUi(doc = document) {
 		captureStack.length = 0;
 		for (const w of [...widgets]) kill(w);
 		for (const child of [...root.children]) child.remove();
+		stickWidgets.clear();
+	}
+
+	const view = doc.defaultView;
+	if (view) {
+		view.addEventListener('resize', placeThumbsticks);
+		if (view.visualViewport) {
+			view.visualViewport.addEventListener('resize', placeThumbsticks);
+			view.visualViewport.addEventListener('scroll', placeThumbsticks);
+		}
+		const chat = doc.getElementById('desktop-chat');
+		if (chat) {
+			new view.ResizeObserver(() => placeThumbsticks()).observe(chat);
+			new view.MutationObserver(() => placeThumbsticks()).observe(chat, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+		}
 	}
 
 	const api = {
@@ -710,6 +868,7 @@ export function createDesktopUi(doc = document) {
 		toast,
 		banner,
 		dialogue,
+		thumbstick,
 		clear,
 		beginCapture,
 		endCapture,

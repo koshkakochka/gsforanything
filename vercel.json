@@ -44,6 +44,7 @@
           "site-source/communityComments.js",
           "site-source/communityUploadError.js",
           "site-source/twinSticks.js",
+          "site-source/thumbstickLayout.js",
           "site-source/cameraControls.js",
           "site-source/cameraRefocus.js",
           "site-source/controlBindings.js",

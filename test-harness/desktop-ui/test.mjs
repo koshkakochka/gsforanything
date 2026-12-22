@@ -59,9 +59,13 @@ test('prompts tell the model to use core.ui', () => {
 		assert.ok(text.includes('core.ui.dialogue'), name);
 		assert.ok(text.includes('core.ui.hud'), name);
 		assert.ok(text.includes('core.ui.panel'), name);
+		assert.ok(text.includes('core.ui.thumbstick'), name);
+		assert.ok(text.includes('384 CSS px'), name);
 		assert.ok(text.includes('Screen UI uses'), name);
 	}
 	assert.match(skill, /core\.ui\.dialogue/);
+	assert.match(skill, /core\.ui\.thumbstick/);
+	assert.match(skill, /384 CSS px/);
 	assert.match(skill, /Do not append a `position:fixed` div/);
 });
 
@@ -149,6 +153,37 @@ test('desktop overlay stays visible, clickable, and clears with the scene', { ti
 		assert.equal(open.pe, 'auto');
 		assert.equal(open.parent, 'gs-desktop-ui');
 		assert.equal(open.canvas, true);
+
+		const sticks = await page.evaluate(() => {
+			const left = core.ui.thumbstick({ id: 'ui-stick-left', side: 'left', label: 'Move' });
+			const right = core.ui.thumbstick({ id: 'ui-stick-right', side: 'right', label: 'Look' });
+			window.__uiSticks = [left, right];
+			const box = (id) => {
+				const el = document.getElementById(id);
+				const r = el.getBoundingClientRect();
+				return { w: r.width, h: r.height, l: r.left, t: r.top, r: r.right, b: r.bottom };
+			};
+			const chat = document.getElementById('desktop-chat').getBoundingClientRect();
+			return {
+				left: box('ui-stick-left'),
+				right: box('ui-stick-right'),
+				value: left.value(),
+				chat: { l: chat.left, t: chat.top, r: chat.right, b: chat.bottom },
+				vw: innerWidth,
+				vh: innerHeight,
+				api: typeof right.value,
+			};
+		});
+		assert.ok(sticks.left.w >= 300 && sticks.left.w <= 384, JSON.stringify(sticks.left));
+		assert.ok(Math.abs(sticks.left.w - sticks.left.h) < 1);
+		assert.ok(sticks.left.l >= 0 && sticks.left.r <= sticks.vw && sticks.left.b <= sticks.vh);
+		assert.ok(sticks.right.l >= 0 && sticks.right.r <= sticks.vw && sticks.right.b <= sticks.vh);
+		assert.ok(sticks.left.r <= sticks.right.l);
+		const overlap = (a, c) => a.l < c.r && a.r > c.l && a.t < c.b && a.b > c.t;
+		assert.equal(overlap(sticks.left, sticks.chat), false, JSON.stringify(sticks));
+		assert.equal(overlap(sticks.right, sticks.chat), false, JSON.stringify(sticks));
+		assert.deepEqual(sticks.value, { x: 0, y: 0 });
+		await page.evaluate(() => { for (const s of window.__uiSticks || []) s.remove(); });
 
 		await page.evaluate(() => document.getElementById('desktop-chat-minimize').click());
 		await page.waitForFunction(() => document.getElementById('desktop-chat').classList.contains('hidden'));

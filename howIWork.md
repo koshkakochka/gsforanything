@@ -178,6 +178,7 @@ Night is a dark navy plus the `night` or `night-park` preset and dimmer default 
   `5.8ft`) with ▲ / ▼ (0.1 m, hold to repeat). Applies live, kept by Reset
   Camera View, saved in localStorage `gs.playerHeight`. Fly has no fixed
   height (R / F move up and down).
+- **On-screen thumbsticks** (`site-source/twinSticks.js`, `touchGameControls.js`, `core.ui.thumbstick` in `desktopUi.js`, shared size in `thumbstickLayout.js`): 4× the previous bases — 384 CSS px on desktop and 352 CSS px when the short side is under 520 (were 96 / 88). The knob scales with the base. Size is clamped so a pair stays inside the viewport and clear of the chat. The Scene chat prompt documents the same sizes so generated scenes match.
 - **Custom Controls** (`site-source/customControls.js`, Controls → Custom
   Controls): scene code — normally a chat reply, when the user asks for a new
   control scheme — calls `gsControls.defineCustomScheme({ id, name,
