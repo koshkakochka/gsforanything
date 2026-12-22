@@ -1240,6 +1240,41 @@ export function installGsSettings() {
 	});
 
 	registerAction({
+		id: 'scenes.restoreAutosave',
+		group: 'Scenes',
+		label: 'Restore autosave',
+		aliases: ['restore autosave', 'load autosave', 'recover autosave', 'restore scene'],
+		run: async () => {
+			const entry = document.getElementById('dchat-autosave-entry');
+			if (entry) {
+				entry.click();
+				return 'Loaded the autosave from the Scenes tab.';
+			}
+			if (!window.gsAutosave?.restore) return { ok: false, error: 'Autosave is not ready.' };
+			const loaded = await window.gsAutosave.restore();
+			if (!loaded) return { ok: false, error: 'There is no autosave to restore.' };
+			return 'Restored the autosaved scene.';
+		},
+	});
+
+	registerAction({
+		id: 'scenes.dismissAutosave',
+		group: 'Scenes',
+		label: 'Dismiss autosave prompt',
+		aliases: ['dismiss autosave', 'hide restore prompt', 'dismiss restore'],
+		run: async () => {
+			const btn = document.getElementById('gs-autosave-dismiss');
+			if (btn && window.gsAutosave?.promptVisible?.()) {
+				btn.click();
+				return 'Dismissed the restore prompt. The autosave is still on the Scenes tab.';
+			}
+			if (!window.gsAutosave?.dismissPrompt) return { ok: false, error: 'Autosave is not ready.' };
+			await window.gsAutosave.dismissPrompt();
+			return 'Dismissed the restore prompt. The autosave is still on the Scenes tab.';
+		},
+	});
+
+	registerAction({
 		id: 'themes.reset',
 		group: 'Community',
 		label: 'Reset theme',

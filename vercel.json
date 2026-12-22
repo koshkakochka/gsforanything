@@ -19,6 +19,7 @@
           "site-source/exporter.js",
           "site-source/sceneHdri.js",
           "site-source/sceneEnvironment.js",
+          "site-source/sceneAutosave.js",
           "site-source/sceneExportPolicy.js",
           "site-source/sceneThumbnail.js",
           "site-source/sceneDescription.js",
