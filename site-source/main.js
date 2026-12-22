@@ -3898,6 +3898,7 @@ async function clearSceneContent() {
 	)) return;
 
 	setActiveScene(null);
+	try { originRotation?.reset(); } catch { /* origin controls not ready */ }
 	resetSceneLookDefaults();
 	hdriIntensity = 1;
 	hdriRotationDeg = 0;
@@ -9730,12 +9731,12 @@ renderKeyRemap(true);
 // ============================================================================
 // Origin rotation (Environment tab → Origin rotation; originGizmo.js)
 // ============================================================================
-// Rotates gsOriginRoot (the scene's content frame) about the origin. Saved in
-// localStorage for this browser, and with the scene (`originRotation`
-// { yaw, pitch, roll } in degrees) in scene files and Community uploads, so
-// share links keep it. Scenes without the field load unrotated. Physics runs
-// in the scene's own frame, so gravity turns with the scene; exports bake the
-// rotation in (they use world transforms).
+// Rotates gsOriginRoot (the scene's content frame) about the origin. The
+// gizmo is a live Environment control for the current session. Startup,
+// Clear, and loading a scene all begin level: a leftover rotation made
+// newly spawned and loaded scenes look rolled. Physics runs in the scene's
+// own frame, so gravity turns with the scene; exports bake the rotation in
+// (they use world transforms).
 const ORIGIN_ROTATION_STORAGE_KEY = 'gs.originRotation';
 const _originViewQ = new THREE.Quaternion();
 originRotation = createOriginRotation({
@@ -9757,8 +9758,15 @@ originRotation = createOriginRotation({
 	},
 	onChange: (rot, why) => {
 		if (!isIdentityOriginRotation(rot)) adoptSceneContentIntoOrigin();
+		else if (mobileXRMode !== 'ar') {
+			// Identity again: put content back on the scene root so a later
+			// spawn is not born inside a leftover rotated frame.
+			for (const child of [...gsOriginRoot.children]) scene.attach(child);
+		}
+		// Origin rotation is a live Environment control for this session only.
+		// Persisting it made the next visit, and every new spawn, open tilted.
 		if (why !== 'load') {
-			try { localStorage.setItem(ORIGIN_ROTATION_STORAGE_KEY, JSON.stringify(rot)); } catch { /* storage blocked */ }
+			try { localStorage.removeItem(ORIGIN_ROTATION_STORAGE_KEY); } catch { /* storage blocked */ }
 		}
 		// The VR menu mirror only repaints while presenting (and runs before
 		// its state is initialised when a saved rotation loads at startup).
@@ -9769,15 +9777,14 @@ originRotation = createOriginRotation({
 {
 	const mount = document.getElementById('dchat-origin');
 	if (mount) originRotation.mount(mount);
-	let saved = null;
-	try { saved = JSON.parse(localStorage.getItem(ORIGIN_ROTATION_STORAGE_KEY) || 'null'); } catch { saved = null; }
-	if (saved) originRotation.set(normalizeOriginRotation(saved), 'load');
+	// Drop any rotation a previous build saved. Startup always begins level.
+	try { localStorage.removeItem(ORIGIN_ROTATION_STORAGE_KEY); } catch { /* storage blocked */ }
 }
 
-/** A loaded scene brings its own origin rotation. Scenes saved before 0.98
- *  have none (= unrotated). */
-function applySceneOriginRotation(data) {
-	originRotation.set(normalizeOriginRotation(data && data.originRotation), 'scene');
+/** Loaded and newly cleared scenes open level. A saved originRotation was
+ *  often a leftover viewer tilt, and applying it made the horizon roll. */
+function applySceneOriginRotation(_data) {
+	originRotation.reset();
 }
 
 function originRotationForScene() {
