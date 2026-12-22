@@ -57,6 +57,15 @@ const envSet = budgetSnapshot({ ledger: {}, env: { TOKEN_BUDGET_OPENAI: '250000'
 assert.equal(envSet.providers.openai.budget, 250000);
 assert.equal(envSet.providers.openai.source, 'env');
 
+const spent = budgetSnapshot({
+  ledger: { openai: { used: 1_182_504, outOfCredits: false, budgetOverride: null } },
+  env: { TOKEN_BUDGET_OPENAI: '1000000' },
+  dev: false,
+});
+assert.equal(spent.providers.openai.remaining, 0);
+assert.equal(spent.providers.openai.outOfCredits, false);
+assert.equal(spent.providers.openai.used, 1_182_504);
+
 let book = applyLedgerChange({}, 'anthropic', { tokens: 1200 });
 book = applyLedgerChange(book, 'openai', { outOfCredits: true });
 const after = budgetSnapshot({ ledger: book, env: {}, dev: true });

@@ -35,6 +35,7 @@ import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { installAccountUi } from './userAccountUi.js';
+import { tokenPillView, tokenRowIsEmpty, tokenStatusText } from './tokenBudgetUi.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -11909,28 +11910,6 @@ async function initModelSelect() {
 
 let tokenBudget = null;
 
-function formatTokenCount(n) {
-	const v = Number(n);
-	if (!Number.isFinite(v)) return '';
-	if (v >= 1_000_000) {
-		const m = v / 1_000_000;
-		return `${m >= 10 ? Math.round(m) : Math.round(m * 10) / 10}M`.replace(/\.0M$/, 'M');
-	}
-	if (v >= 1000) {
-		const k = v / 1000;
-		return `${k >= 10 ? Math.round(k) : Math.round(k * 10) / 10}k`.replace(/\.0k$/, 'k');
-	}
-	return String(Math.round(v));
-}
-
-function tokenStatusText(row) {
-	if (!row) return '';
-	if (row.outOfCredits) return 'out of credits';
-	if (row.remaining == null) return '';
-	if (row.remaining <= 0) return '0 left';
-	return `${formatTokenCount(row.remaining)} left`;
-}
-
 function tokenBlockMessage(backendId) {
 	const fig = tokenBudget?.models?.[backendId];
 	if (!fig) return '';
@@ -12012,19 +11991,9 @@ function paintTokenBudget() {
 	const selected = desktopModelSelect?.selectedOptions?.[0];
 	const selectedRow = providerBudgetRow(selected?.dataset.gsProvider || backendProviders[desktopModelSelect?.value] || '');
 	if (pill) {
-		if (!selectedRow) {
-			pill.textContent = 'Tokens…';
-			pill.dataset.state = '';
-		} else if (selectedRow.outOfCredits || selectedRow.remaining === 0) {
-			pill.textContent = `${selectedRow.label}: out of credits`;
-			pill.dataset.state = 'empty';
-		} else if (selectedRow.remaining == null) {
-			pill.textContent = `${selectedRow.label}: tokens`;
-			pill.dataset.state = '';
-		} else {
-			pill.textContent = `${selectedRow.label}: ${formatTokenCount(selectedRow.remaining)} left`;
-			pill.dataset.state = '';
-		}
+		const view = tokenPillView(selectedRow);
+		pill.textContent = view.text;
+		pill.dataset.state = view.empty ? 'empty' : '';
 		pill.title = 'Shared token pool for the selected model’s provider. Open for each provider.';
 	}
 	if (list) {
@@ -12036,7 +12005,7 @@ function paintTokenBudget() {
 			const rest = document.createElement('span');
 			const status = tokenStatusText(row) || 'not set';
 			rest.textContent = status;
-			if (row.outOfCredits || row.remaining === 0) rest.className = 'out';
+			if (tokenRowIsEmpty(row)) rest.className = 'out';
 			li.append(name, rest);
 			list.appendChild(li);
 		}
