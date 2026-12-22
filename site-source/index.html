@@ -5244,13 +5244,14 @@
 	<!--
 		GS dependencies (see the Dependencies tab). This classic script runs
 		before main.js and injects the <script> tag for every library that is
-		switched on (ammo.js, p5.js, TTS and Tripo AI are off by default;
-		THREE.js is built in). Local copies are tried first,
+		switched on (ammo.js, p5.js, TTS, Grok Voice and Tripo AI are off by default;
+		THREE.js and speech-to-text helpers are built in). Local copies are tried first,
 		then a pinned CDN copy. TTS (meSpeak) and Tripo AI stay lazy: they load
 		on first use, not at startup. Scene code gets libraries with gsRequire():
 		  const Ammo = await gsRequire('ammo');  // initialised ammo.js (Bullet physics)
 		  const p5 = await gsRequire('p5');      // p5.js constructor (instance mode)
 		  const tts = await gsRequire('tts');    // GS.tts (meSpeak, when forced or needed)
+		  const stt = await gsRequire('stt');    // GS.stt (Grok Voice or Whisper)
 		  const tripo = await gsRequire('tripo'); // GS.tripo, when Tripo AI is on
 		main.js adds the other page helpers scene code can use:
 		  gsCreateCanvasSurface({ context: '2d' | 'webgl2' })  // canvas on a panel in the scene
@@ -5287,6 +5288,17 @@
 				description: 'Offline speech for browsers without speechSynthesis. GS.tts.speak(text, { voice, rate }) uses the browser voice when it exists, and meSpeak (eSpeak, about 1.6 MB) otherwise. Turn this on to force meSpeak. The files load on the first spoken line.',
 				src: './vendor_modules/mespeak/mespeak.js',
 				homepage: 'https://www.masswerk.at/mespeak/'
+			},
+			{
+				id: 'stt', name: 'Speech-to-text', version: 'Grok Voice or Whisper', builtIn: true,
+				description: 'GS.stt.listen() records the microphone and GS.stt.transcribe(blob) returns text. Uses Grok Voice when that dependency is on and the server key is set; otherwise in-browser Whisper.',
+				homepage: 'https://docs.x.ai/'
+			},
+			{
+				id: 'voice', name: 'Grok Voice', version: 'TTS and STT', defaultEnabled: false, lazy: true, kind: 'api',
+				description: 'When this is on, GS.tts.speak uses Grok text-to-speech (female voices such as eve, ara and luna) and GS.stt.listen / transcribe use Grok speech-to-text. Calls go through this site; XAI_API_KEY never reaches the page. If the key is missing, speech falls back to speechSynthesis or meSpeak and listening falls back to in-browser Whisper.',
+				src: 'proxied through /api/tts and /api/stt',
+				homepage: 'https://docs.x.ai/'
 			},
 			{
 				id: 'tripo', name: 'Tripo AI', version: 'text and image to 3D', defaultEnabled: false, lazy: true, kind: 'api',
@@ -5420,6 +5432,11 @@
 					var boot = window.__gsBootTts;
 					if (typeof boot !== 'function') throw new Error('TTS is not ready');
 					return boot();
+				}
+				if (id === 'stt') {
+					var stt = window.GS && window.GS.stt;
+					if (!stt) throw new Error('Speech-to-text is not ready');
+					return stt;
 				}
 				return undefined;
 			}).then(function (lib) {

@@ -30,6 +30,7 @@ import { describeCommunityUploadFailure, parseCommunityUploadBody, publishedWith
 import { completeSnippets, dedupeFindings, formatLineLabel, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
+import { installStt } from './stt.js';
 import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
@@ -662,6 +663,7 @@ function sceneAgent() {
 }
 installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink, getRoster: () => agentRoster });
 installTts({ onStart: () => pauseVoiceForTts(), onEnd: () => resumeVoiceAfterTts() });
+installStt();
 installTripo({
 	async loadGltf(url) {
 		const gltf = await new GLTFLoader().loadAsync(url);
@@ -6669,6 +6671,8 @@ function makeBlockApi(rt, hot) {
 		get chatbots() { return window.GS?.chatbots; },
 		get environment() { return window.GS?.environment; },
 		get tts() { return window.GS?.tts; },
+		get stt() { return window.GS?.stt; },
+		get voice() { return window.GS?.voice; },
 		get tripo() { return window.GS?.tripo; },
 		get '2d'() {
 			ensureScene2dFromCode();
@@ -9774,7 +9778,7 @@ window.gsOrigin = {
 //   - buildGsSettingsNote(): the short "editor settings" note that is sent
 //     with each chat request so the AI knows the chosen environment and the
 //     libraries it may use (see sendMessage / attemptAutoFix).
-// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'tripo')`,
+// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo')`,
 // so saved/shared scenes still work if a viewer has a library switched off.
 const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
@@ -11337,11 +11341,13 @@ function buildGsSettingsNote() {
 	}
 	if (GS_DEPS) {
 		const deps = GS_DEPS.list.map((d) => `${d.name} ${d.builtIn ? '(always loaded)' : GS_DEPS.isEnabled(d.id) ? '(on)' : '(off)'}`);
-		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'tripo')\`.`);
+		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo')\`.`);
 		if (GS_DEPS.isEnabled('tts')) {
 			lines.push('TTS dependency is on: `await GS.tts.speak(text, { voice, rate })` uses the in-browser meSpeak voice (it works with no speechSynthesis). `GS.tts.stop()` cuts it off. Voice input pauses while it speaks.');
+		} else if (GS_DEPS.isEnabled('voice')) {
+			lines.push('Grok Voice is on: `await GS.tts.speak(text, { voice, rate })` uses Grok TTS when the server has XAI_API_KEY (`voice: \'female\'` or a Grok voice such as `eve`, `ara`, `luna`). `await GS.stt.listen({ language })` records the microphone and transcribes with Grok STT. If the key is missing or a call fails, speech falls back to speechSynthesis or meSpeak, and listening falls back to in-browser Whisper. Do not put an API key in the scene.');
 		} else {
-			lines.push('TTS dependency is off: `GS.tts.speak` still works and uses speechSynthesis when the browser has it, otherwise meSpeak. Turn TTS on to force the in-browser voice.');
+			lines.push('TTS dependency is off: `GS.tts.speak` still works and uses speechSynthesis when the browser has it, otherwise meSpeak. Turn TTS on to force the in-browser voice. `GS.stt.listen()` and `GS.stt.transcribe(blob)` still work and use in-browser Whisper unless Grok Voice is on.');
 		}
 		if (GS_DEPS.isEnabled('tripo')) {
 			lines.push('Tripo AI is on: `const model = await GS.tripo.textTo3D(prompt, { onProgress, rig, animation })` and `await GS.tripo.imageTo3D(url)` return a loaded THREE.Group (`userData.glbUrl`). `GS.tripo.rig(model)` adds a skeleton (rig-check, then auto-rig). `GS.tripo.animate(rigged, \'walk\')` retargets a preset. `rig: true` and `animation: \'walk\'` do that from textTo3D. `group.animations` are AnimationClips: `const mixer = new THREE.AnimationMixer(group); mixer.clipAction(group.animations[0]).play();` and `mixer.update(dt)` in gs.onUpdate. Add it with scene.add. Do not call Tripo yourself or put an API key in the scene. Repeated prompts are cached. About 4 new models, rigs, or animations every 10 minutes.');
