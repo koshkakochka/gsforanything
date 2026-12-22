@@ -15054,14 +15054,10 @@ initModelImport({
 	onModelsChanged: () => { renderDomSceneList(); syncRerunButton(); },
 	importSceneFile: (file) => loadSceneFile(file)
 });
-// A refresh starts with an empty scene. Put back models this browser stored,
-// including large files that were never embedded in scene JSON.
-if (!parseShareRoute().sceneId) {
-	window.gsModelImport?.restoreStored?.().then(() => {
-		renderDomSceneList();
-		syncRerunButton();
-	}).catch((err) => console.warn('stored model restore failed', err));
-}
+// A plain refresh starts on the default scene. Imported models stay in
+// IndexedDB so a saved or shared scene can restore its own files by id
+// after that scene's code runs (loadSceneData). Putting every stored model
+// back here would leave the previous scene's meshes in the viewport.
 
 // Add welcome message
 displayMessages.push({ role: 'assistant', content: WELCOME_MSG });
