@@ -476,6 +476,7 @@ const dchatHdriRotation = document.getElementById('dchat-hdri-rotation');
 const SCENES_BUTTONS = [
 	{ id: 'exampleRobot', label: 'Example: Talking robot', action: 'scenes:exampleRobot', variant: 'accent' },
 	{ id: 'importFile', label: 'Import .vrscene.json', action: 'scenes:importFile' },
+	{ id: 'saveVrscene', label: 'Save .vrscene.json', action: 'scenes:downloadVrscene' },
 	{ id: 'importModel', label: 'Import model', action: 'scenes:importModel' }
 ];
 // Share & Export lives on its own menu tab (data-tab="share"). "Export" (save
@@ -537,8 +538,6 @@ function handleMenuAction(action) {
 			document.querySelector('.dchat-tab[data-tab="share"]')?.click();
 			break;
 		case 'scenes:downloadVrscene':
-			// Programmatic only: the Share & Export tab no longer has a
-			// Download .vrscene.json button.
 			downloadVrsceneJson();
 			break;
 		case 'scenes:exampleRobot':
@@ -4022,7 +4021,7 @@ function hideExportModal() {
 
 // Gathers the current exportable scene (the active scene + the code chat
 // added to it) into the on-disk/on-wire scene format.
-// Shared by "Export" (save to server), "Save to Device" (local download),
+// Shared by "Export" (save to server), "Save .vrscene.json" (local download),
 // and "Upload Current Scene" (community).
 function persistImportedModelTransforms() {
 	const list = (typeof window.gsImportModel?.list === 'function') ? window.gsImportModel.list() : [];
@@ -4058,6 +4057,32 @@ function buildSceneData(name) {
 		...customControls.forScene(), // { customControls: { schemeId: changed values } } when set
 		...GSMerge.sceneCredits(activeScene) // mergedFrom / credits of a merged scene
 	};
+}
+
+/** Thumbnail + local HDRI descriptor that Community upload attaches after
+ *  buildSceneData(). Local .vrscene.json save uses the same extras so the
+ *  file matches the uploaded scene document. */
+function attachSceneUploadExtras(sceneData) {
+	const hdriFile = hdriFileForUpload();
+	if (hdriFile) sceneData = { ...sceneData, environmentHdri: hdriFile.desc };
+	let thumb = '';
+	let thumbWarning = '';
+	try { thumb = captureCommunityThumbnail({ initial: true }) || ''; } catch (err) {
+		console.warn('Scene thumbnail capture failed:', err);
+		thumbWarning = (err && err.message) || 'Thumbnail capture failed';
+	}
+	return {
+		sceneData: { ...sceneData, thumbnail: thumb || sceneData.thumbnail || '' },
+		hdriFile,
+		thumbWarning,
+	};
+}
+
+/** Scene file payload shared by local Save .vrscene.json and Community upload
+ *  (before publish-only fields such as allowExport / authorName). */
+async function packageVrscenePayload(name) {
+	const extras = attachSceneUploadExtras(buildSceneData(name));
+	return GSContext.withCreationContext(extras.sceneData);
 }
 
 async function doExport() {
@@ -4120,12 +4145,14 @@ async function doDownloadExport() {
 	hideExportModal();
 }
 
-// Share tab: download the current scene as a .vrscene.json file, the same
-// JSON format Import .vrscene.json accepts (code, name, creation context).
+// Scenes tab: save the current scene as a local .vrscene.json file. The
+// payload is the same scene document Community upload builds (code, view
+// mode, imported models, environment, metadata, creation context).
 async function downloadVrsceneJson() {
+	if (displayOnlyMode) return;
 	if (!sceneExportsAllowed()) { showExportsBlocked(); return; }
 	const name = activeScene?.name || 'Untitled';
-	const sceneData = await GSContext.withCreationContext(buildSceneData(name));
+	const sceneData = await packageVrscenePayload(name);
 	const filename = `${sceneFileStem(name)}.vrscene.json`;
 	downloadSceneBlob(sceneData, filename);
 	updateStatus(`Saved "${filename}" to your device`, 'connected');
@@ -4661,20 +4688,12 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	// would have been captured when Upload was clicked, before the user
 	// could toggle it in the modal).
 	if (allowExport === undefined) allowExport = uploadAllowExport;
-	// A custom HDRI file from this computer goes up right after the scene.
-	const hdriFile = hdriFileForUpload();
-	if (hdriFile) sceneData = { ...sceneData, environmentHdri: hdriFile.desc };
+	// Same thumbnail + local HDRI descriptor that Save .vrscene.json writes.
+	const extras = attachSceneUploadExtras(sceneData);
+	sceneData = extras.sceneData;
+	const hdriFile = extras.hdriFile;
+	const thumbWarning = extras.thumbWarning;
 	const uploadHdriSig = hdriShareSig();
-	// Thumbnail from the initial camera pose (not the current view, and not
-	// a leftover export-modal screenshot). Stored separately on the server.
-	// An empty string is normal (nothing to shoot); a throw is a real miss.
-	let thumb = '';
-	let thumbWarning = '';
-	try { thumb = captureCommunityThumbnail({ initial: true }) || ''; } catch (err) {
-		console.warn('Community thumbnail capture failed:', err);
-		thumbWarning = (err && err.message) || 'Thumbnail capture failed';
-	}
-	sceneData = { ...sceneData, thumbnail: thumb || '' };
 	const account = window.gsAccount?.user?.();
 	const authorName = (account && (account.name || account.handle || account.username)) || communityDisplayName();
 	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };

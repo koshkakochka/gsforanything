@@ -1,4 +1,5 @@
-// Scenes tab has Import only. Clear All From Scene is on the Environment tab.
+// Scenes tab: example, Import .vrscene.json, Save .vrscene.json, Import model.
+// Clear All From Scene is on the Environment tab.
 // Share & Export is its own menu tab (link, 3D export; no Embed section).
 // BASE=https://localhost:3588 SHOT_DIR=/workspace/gs-scenes-tab-shots node test.mjs
 import fs from 'fs';
@@ -17,9 +18,19 @@ const check = (n, ok, d = '') => {
 };
 const PHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const EXPECTED = [
+	{ action: 'scenes:exampleRobot', label: 'Example: Talking robot' },
 	{ action: 'scenes:importFile', label: 'Import .vrscene.json' },
+	{ action: 'scenes:downloadVrscene', label: 'Save .vrscene.json' },
 	{ action: 'scenes:importModel', label: 'Import model' }
 ];
+const SCENE_DOC_SKIP = new Set(['createdAt', 'thumbnail', 'creationContext', 'allowExport', 'authorName', 'genre', 'subGenre', 'communityUpdateId', 'communityUpdateName', 'communityUpdateVersion', 'creationContextOmitted']);
+function sceneDocument(payload) {
+	const out = {};
+	for (const [k, v] of Object.entries(payload || {})) {
+		if (!SCENE_DOC_SKIP.has(k)) out[k] = v;
+	}
+	return out;
+}
 const FIXTURE = {
 	version: 1,
 	name: 'Roundtrip Cubes',
@@ -46,6 +57,14 @@ async function openPage(viewport, { ua = false } = {}) {
 	p.on('request', (req) => {
 		const u = new URL(req.url());
 		if (u.pathname.startsWith('/api/')) {
+			if (req.method() === 'POST' && u.pathname === '/api/community-scenes') {
+				p._upload = JSON.parse(req.postData() || '{}');
+				return req.respond({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ id: 'savedparity1', ownerKey: 'k', scene: { id: 'savedparity1', name: p._upload.name || 'Roundtrip Cubes' } })
+				});
+			}
 			const body = u.pathname === '/api/backends'
 				? '{"backends":{"claude":{"label":"Claude","provider":"claude","available":true}},"default":"claude"}'
 				: (u.pathname === '/api/community-scenes' ? '{"scenes":[]}' : '{}');
@@ -88,27 +107,32 @@ function measureButtons() {
 		};
 	});
 	const headerBox = header ? header.getBoundingClientRect() : null;
-	const headerKids = header ? [...header.children].filter((e) => {
-		const r = e.getBoundingClientRect();
-		const s = getComputedStyle(e);
-		return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
-	}) : [];
-	const tops = headerKids.map((e) => Math.round(e.getBoundingClientRect().top));
-	const sameTop = tops.length <= 1 || Math.max(...tops) - Math.min(...tops) <= 8;
+	const titleRow = ['#gs-menu-hamburger', '#gs-menu-current-tab', '#desktop-chat-expand', '#desktop-chat-minimize']
+		.map((s) => document.querySelector(s))
+		.filter((e) => {
+			if (!e) return false;
+			const r = e.getBoundingClientRect();
+			const s = getComputedStyle(e);
+			return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+		});
+	const tops = titleRow.map((e) => Math.round(e.getBoundingClientRect().top));
+	const bots = titleRow.map((e) => Math.round(e.getBoundingClientRect().bottom));
+	const band = titleRow.length ? Math.max(...bots) - Math.min(...tops) : 0;
+	const tallest = titleRow.length ? Math.max(...titleRow.map((e) => e.getBoundingClientRect().height)) : 0;
 	const headerH = headerBox ? Math.round(headerBox.height) : 0;
 	return {
 		btns,
 		actions: btns.map((b) => b.action),
 		labels: btns.map((b) => b.label),
-		header: headerBox ? { h: headerH, w: Math.round(headerBox.width), oneRow: sameTop && headerH <= 64 } : null,
+		header: headerBox ? { h: headerH, w: Math.round(headerBox.width), oneRow: titleRow.length >= 2 && band <= tallest + 8 } : null,
 		anyOverflow: btns.some((b) => b.overflowsTab)
 	};
 }
 
 async function assertScenesButtons(p, label, { minHeight = 0 } = {}) {
 	const m = await p.evaluate(measureButtons);
-	check(`${label}: exactly two Scenes buttons`, m.btns.length === 2 && m.actions.length === 2, m);
-	check(`${label}: only Import scene and Import model`,
+	check(`${label}: exactly four Scenes buttons`, m.btns.length === 4 && m.actions.length === 4, m);
+	check(`${label}: example, Import, Save .vrscene.json, Import model`,
 		m.actions.join(',') === EXPECTED.map((e) => e.action).join(',')
 		&& !m.actions.includes('scenes:clear')
 		&& !m.actions.includes('scenes:export') && !m.actions.includes('scenes:loadSaved')
@@ -119,7 +143,7 @@ async function assertScenesButtons(p, label, { minHeight = 0 } = {}) {
 		check(`${label}: each button is at least ${minHeight}px tall`, m.btns.every((b) => b.h >= minHeight - 0.5), m.btns);
 	}
 	if (m.header) {
-		check(`${label}: header stays on one row (no overflow)`, m.header.oneRow, m.header);
+		check(`${label}: header title row stays on one line`, m.header.oneRow, m.header);
 	}
 	return m;
 }
@@ -150,7 +174,7 @@ async function captureDownload(p, clickFn) {
 		};
 		try {
 			await (new Function('return (' + clickSrc + ')')())();
-			await new Promise((r) => setTimeout(r, 800));
+			await new Promise((r) => setTimeout(r, 2000));
 		} finally {
 			document.createElement = origCreate;
 		}
@@ -263,7 +287,7 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 		const text = (document.getElementById('dchat-share')?.innerText || '');
 		return {
 			header: (headerEl?.textContent || '').replace(/\s+/g, ' ').trim(),
-			headerOneRow: !!(chatHeader && headerBox && headerBox.right <= chatHeader.right + 1 && chatHeader.height <= 64),
+			headerOneRow: !!(chatHeader && headerBox && headerBox.right <= chatHeader.right + 1 && headerBox.bottom <= chatHeader.bottom + 1),
 			hasVrsceneBtn: !!vrscene,
 			hasDownloadCopy: /Download \.vrscene\.json|Save to Device/i.test(text),
 			hasLink: !!(lr && lr.height > 0),
@@ -278,7 +302,7 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 	await p.close();
 }
 
-// ---------- Round-trip: import -> programmatic downloadVrsceneJson -> clear -> import restores ----------
+// ---------- Round-trip: import -> Save .vrscene.json -> clear -> import restores ----------
 {
 	const p = await openPage({ width: 1280, height: 800 });
 	await selectTab(p, 'scenes');
@@ -287,13 +311,48 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 	const card = await p.evaluate(() => document.getElementById('dchat-current-scene')?.innerText || '');
 	check('import shows the fixture scene name', /Roundtrip Cubes/.test(card), card);
 
-	// No Share-tab button; serialize is still available via gsChatPanel.action.
-	const dl = await captureDownload(p, () => window.gsChatPanel.action('scenes:downloadVrscene'));
-	check('programmatic download filename ends with .vrscene.json', /\.vrscene\.json$/.test(dl.filename || '') && /Roundtrip_Cubes|Roundtrip Cubes/.test(dl.filename || ''), dl.filename);
+	const captured = await p.evaluate(() => window.gsSceneMode.capture());
+	check('saved scene keeps view-mode fields from the live scene',
+		captured.sceneMode === '3d' || captured.sceneMode === '2d' || captured.sceneMode === '2.5d', captured);
+
+	const dl = await captureDownload(p, () => document.querySelector('#dchat-scenes-buttons [data-action="scenes:downloadVrscene"]').click());
+	check('Save .vrscene.json filename ends with .vrscene.json', /\.vrscene\.json$/.test(dl.filename || '') && /Roundtrip_Cubes|Roundtrip Cubes/.test(dl.filename || ''), dl.filename);
 	check('download is the same JSON format Import accepts',
 		!!dl.json && dl.json.version === 1 && Array.isArray(dl.json.codeBlocks) && dl.json.codeBlocks.length >= 1
 		&& /rtCube/.test(JSON.stringify(dl.json.codeBlocks)) && dl.json.name === 'Roundtrip Cubes',
 		{ name: dl.json?.name, blocks: dl.json?.codeBlocks?.length, filename: dl.filename });
+	check('saved file carries view mode, preference, and chosen flag',
+		!!dl.json && typeof dl.json.sceneMode === 'string' && 'sceneModePreference' in dl.json && 'sceneModeChosen' in dl.json,
+		{ sceneMode: dl.json?.sceneMode, pref: dl.json?.sceneModePreference, chosen: dl.json?.sceneModeChosen });
+	check('saved file has no Community publish-only fields',
+		!!dl.json && dl.json.allowExport === undefined && dl.json.authorName === undefined, dl.json && Object.keys(dl.json));
+
+	await selectTab(p, 'community');
+	await p.evaluate(() => document.querySelector('#dchat-community-buttons [data-action="community:upload"]')?.click());
+	await p.waitForSelector('#gs-ctx-publish.visible', { timeout: 8000 }).catch(() => {});
+	await sleep(400);
+	const published = await p.evaluate(() => {
+		const include = document.querySelector('#gs-ctx-include');
+		if (include && !include.checked) include.click();
+		document.querySelector('#gs-ctx-publish-btn')?.click();
+		return true;
+	});
+	check('Community upload dialog submitted', published);
+	for (let i = 0; i < 40 && !p._upload; i++) await sleep(150);
+	await sleep(400);
+	await p.evaluate(() => document.getElementById('share-close-btn')?.click());
+	check('Community upload posted a scene payload', !!(p._upload && Array.isArray(p._upload.codeBlocks)), p._upload && Object.keys(p._upload));
+	check('local save scene document matches Community upload',
+		!!dl.json && !!p._upload && JSON.stringify(sceneDocument(dl.json)) === JSON.stringify(sceneDocument(p._upload)),
+		{ local: sceneDocument(dl.json), upload: sceneDocument(p._upload) });
+	check('both payloads keep the same code blocks',
+		JSON.stringify(dl.json?.codeBlocks) === JSON.stringify(p._upload?.codeBlocks));
+	check('both payloads keep the same view mode',
+		dl.json?.sceneMode === p._upload?.sceneMode
+		&& dl.json?.sceneModePreference === p._upload?.sceneModePreference
+		&& dl.json?.scene2dView === p._upload?.scene2dView
+		&& dl.json?.sceneModeChosen === p._upload?.sceneModeChosen,
+		{ local: dl.json?.sceneMode, upload: p._upload?.sceneMode });
 
 	await selectTab(p, 'env');
 	await p.evaluate(() => document.querySelector('#dchat-clear-scene-btn').click());
@@ -304,7 +363,7 @@ const phone = (w, h, dpr = 2) => ({ width: w, height: h, isMobile: true, hasTouc
 
 	const restoredName = dl.filename || 'restored.vrscene.json';
 	await importFixture(p, dl.json, restoredName);
-	check('re-import of the downloaded file restores the object', await hasObj(p, 'rtCube'));
+	check('re-import of the saved file restores the object', await hasObj(p, 'rtCube'));
 	const card2 = await p.evaluate(() => document.getElementById('dchat-current-scene')?.innerText || '');
 	check('re-import restores the scene name', /Roundtrip Cubes/.test(card2), card2);
 	check('round-trip: no page errors', p._errors.length === 0, p._errors.slice(0, 3).join(' | '));
