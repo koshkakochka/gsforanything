@@ -22,8 +22,8 @@ What it checks:
   Shift-drag (desktop) and the Snap 15° toggle snap to 15° (typed values too);
   typed yaw/pitch/roll (pitch clamped to ±90, roll wrapped to ±180, junk
   ignored); clicking/tapping an axis end (filled +, hollow −) turns that axis
-  toward the viewer, squared to 90°; Reset origin; persistence across reload;
-  content added after a reload is adopted; `scene.remove` on adopted objects;
+  toward the viewer, squared to 90°; Reset origin; reload starts level so a
+  leftover rotation cannot tilt the next spawn; `scene.remove` on adopted objects;
   Orbit target stays at the origin and orbit drag still orbits (desktop); GLB
   export bakes the rotation in (and is back in scene coordinates after Reset);
   the AI settings note mentions the rotation only while rotated; 44px tap
@@ -33,7 +33,7 @@ What it checks:
   reload keeps the falling body where it was.
 - **share**: the uploaded scene carries `originRotation`; an unchanged scene
   reuses the link, a rotation-only change uploads a new one; `/e/:id` in a fresh
-  browser restores the rotation; a scene without the field (pre-0.98) opens
+  browser opens level; a scene without the field (pre-0.98) opens
   unrotated even when the browser had a rotation saved.
 - **align**: real CDP mouse clicks on all six axis dots from 4 start
   rotations × 5 Orbit camera positions (120 clicks); each clicked axis must end

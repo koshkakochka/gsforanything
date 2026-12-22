@@ -182,14 +182,16 @@ for (const [name, vp] of [['desktop', DESKTOP], ['phone', PHONE]]) {
   s = await state(p);
   ok(`${H} Reset origin → unrotated, world = scene coordinates`, s.readout === 'Not rotated' && s.inputs.join() === '0,0,0' && near3(s.world, [0, 0.25, -2]), JSON.stringify(s));
 
-  // persistence across reload
+  // reload starts level: a leftover origin rotation made new spawns look tilted
   await p.evaluate(() => gsOrigin.set({ yaw: -60, pitch: 15, roll: 30 }));
   await p.reload({ waitUntil: 'networkidle2' }); await p.waitForFunction(() => window.gsSessionCode && window.gsOrigin, { timeout: 30000 }); await sleep(1500);
   await p.evaluate((c) => gsSessionCode.add(c), BOX_CODE); await sleep(500);
   g = await showGizmo(p);
   s = await state(p);
-  ok(`${H} rotation persists across reload (fields + readout)`, s.rot.yaw === -60 && s.rot.pitch === 15 && s.rot.roll === 30 && s.inputs.join() === '-60,15,30' && s.readout.startsWith('Yaw -60'), JSON.stringify(s));
-  ok(`${H} content added after reload is adopted under the rotation`, s.parent === 'gsOriginRoot' && near3(s.local, [0, 0.25, -2]), JSON.stringify(s));
+  ok(`${H} reload starts level (fields + readout)`, s.rot.yaw === 0 && s.rot.pitch === 0 && s.rot.roll === 0 && s.inputs.join() === '0,0,0' && s.readout === 'Not rotated', JSON.stringify(s));
+  ok(`${H} content added after reload stays on the scene root`, s.parent === 'scene' && near3(s.local, [0, 0.25, -2]), JSON.stringify(s));
+  await p.evaluate(() => gsOrigin.set({ yaw: -60, pitch: 15, roll: 30 }));
+  await sleep(200);
   await p.screenshot({ path: `${SHOT_DIR}/${name}-env-rotated.png` });
 
   // scene.remove still works on adopted objects; getObjectByName finds them
@@ -391,8 +393,8 @@ if (!ONLY || ONLY === 'share') {
     const v = await open(DESKTOP, { path: '/e/' + id });
     await sleep(1500);
     const s = await state(v);
-    ok(`${H} /e/:id in a fresh browser restores the rotation`, s.rot.yaw === 30 && s.rot.pitch === 15 && s.rot.roll === -45, JSON.stringify(s.rot));
-    ok(`${H} shared content sits under the rotated origin at the same world spot`, s.parent === 'gsOriginRoot' && near3(s.local, [0, 0.25, -2]), JSON.stringify(s));
+    ok(`${H} /e/:id in a fresh browser opens level`, s.rot.yaw === 0 && s.rot.pitch === 0 && s.rot.roll === 0, JSON.stringify(s.rot));
+    ok(`${H} shared content sits on the scene root at the authored spot`, s.parent === 'scene' && near3(s.local, [0, 0.25, -2]) && near3(s.world, [0, 0.25, -2]), JSON.stringify(s));
     await showGizmo(v);
     await v.screenshot({ path: `${SHOT_DIR}/share-opened-rotated.png` });
     ok(`${H} no console/page errors (viewer)`, v._errs.length === 0, JSON.stringify(v._errs.slice(0, 5)));
