@@ -92,6 +92,8 @@ async function depState(p) {
 			ammo: row('ammo'),
 			p5: row('p5'),
 			tts: row('tts'),
+			stt: row('stt'),
+			voice: row('voice'),
 			tripo: row('tripo')
 		};
 	});
@@ -115,7 +117,7 @@ async function openDeps(p) {
 {
 	const { p, context, errors } = await openPage();
 	const ready = await openDeps(p);
-	check('fresh: Dependencies tab opens with the library rows', ready.n === 5 && ready.h > 80, ready);
+	check('fresh: Dependencies tab opens with the library rows', ready.n === 7 && ready.h > 80, ready);
 	const s = await depState(p);
 	check('fresh: ammo.js is still in the list', s.ids.includes('ammo') && s.ammo.present && s.ammo.name === 'ammo.js', s.ammo);
 	check('fresh: ammo.js defaultEnabled is false and checkbox is unchecked', s.ammo.defaultEnabled === false && s.ammo.checked === false && s.ammo.enabled === false && !s.ammo.disabled, s.ammo);
@@ -123,6 +125,8 @@ async function openDeps(p) {
 	check('fresh: THREE.js stays built-in and checked', s.three.builtIn && s.three.checked && s.three.disabled && s.three.enabled, s.three);
 	check('fresh: p5.js stays unchecked', s.p5.checked === false && s.p5.enabled === false, s.p5);
 	check('fresh: In-browser TTS is listed, off, and not loaded', s.ids.includes('tts') && s.tts.present && s.tts.name === 'In-browser TTS' && s.tts.checked === false && s.tts.enabled === false && s.tts.status === 'idle', s.tts);
+	check('fresh: Speech-to-text stays built-in and checked', s.ids.includes('stt') && s.stt.builtIn && s.stt.checked && s.stt.disabled && s.stt.enabled, s.stt);
+	check('fresh: Grok Voice is listed, off, and not loaded', s.ids.includes('voice') && s.voice.present && s.voice.name === 'Grok Voice' && s.voice.checked === false && s.voice.enabled === false && s.voice.status === 'idle', s.voice);
 	check('fresh: Tripo AI is listed, off, and not loaded', s.ids.includes('tripo') && s.tripo.present && s.tripo.name === 'Tripo AI' && s.tripo.checked === false && s.tripo.enabled === false && s.tripo.status === 'idle', s.tripo);
 	check('fresh: no gs.dependencies write until the user toggles something', s.stored == null, s.stored);
 	await p.screenshot({ path: `${SHOT_DIR}/deps-ammo-unchecked.png` });
@@ -243,6 +247,7 @@ async function openDeps(p) {
 	check('settings note: tells the model ammo is switched off unless the user asks for physics', /ammo\.js is switched off in Dependencies/.test(text), text.slice(0, 800));
 	check('settings note: did send a chat request', chats.length >= 1, chats.length);
 	check('settings note: TTS is off and still documents GS.tts', /In-browser TTS \(off\)/.test(text) && /TTS dependency is off/.test(text) && /GS\.tts\.speak/.test(text), text.slice(0, 1200));
+	check('settings note: Grok Voice is off and GS.stt still works with Whisper', /Grok Voice \(off\)/.test(text) && /GS\.stt\.listen/.test(text) && /Whisper/.test(text), text.slice(0, 1600));
 	check('settings note: Tripo AI is off', /Tripo AI \(off\)/.test(text) && /do not call GS\.tripo/.test(text), text.slice(0, 1200));
 	await context.close();
 }

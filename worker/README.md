@@ -14,6 +14,7 @@ the `server.js` API on Cloudflare:
 | `/api/community-themes`, `/api/save-scene`, `/api/load-scene`, `/api/prompts` | themes, private saves (KV), prompts |
 | `GET /api/p5-editor/:user/:id` | relay for p5 web editor projects (only `editor.p5js.org`; same validation as `server.js`) |
 | `GET /api/model-gen/providers`, `POST /api/model-gen/tasks`, `GET /api/model-gen/tasks/:id`, `GET /api/model-gen/files/:id` | Pluggable 3D generators (`worker/modelGenerators/`). Keys stay Worker secrets and are not sent to the browser. GLBs are cached in the SCENES KV (20 MB) and served from the files route. |
+| `GET /api/voice`, `POST /api/tts`, `POST /api/stt` | Grok Voice proxy (`worker/voiceApi.js`). `XAI_API_KEY` stays a Worker secret. TTS returns audio; STT returns `{ text }`. |
 | `/s/*`, `/e/*` | share / editor links (`/embed/*` redirects to `/s/*`) |
 
 Files:

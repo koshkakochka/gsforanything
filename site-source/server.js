@@ -21,6 +21,7 @@ import { createAgentHub } from './agentHub.js';
 import { attachAgentRoutes } from './agentApi.js';
 import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
+import { handleVoiceRequest } from '../worker/voiceApi.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
@@ -162,7 +163,7 @@ The scene is a Three.js WebXR application. You have access to these globals when
 - \`document\` — the page DOM. Screen UI uses \`core.ui\` (see "Desktop viewport UI"), not hand-built overlays.
 - \`hud\` — a group attached to the camera (head-locked). Add objects here ONLY when the user explicitly asks for a HUD / an element that follows them. Never use it by default.
 - \`gs\` — hot-reload helpers for this block (see "Hot reload" below). \`gs.environment\` is the same API as \`GS.environment\`.
-- \`GS\` — \`GS.environment\` sets the Environment tab colour, HDRI, fog and default lights (see "Time of day, weather and mood"). \`GS.chatbots\` creates in-scene chatbots. \`GS.tts\` speaks. \`GS.tripo\` generates a mesh when the Tripo AI dependency is on.
+- \`GS\` — \`GS.environment\` sets the Environment tab colour, HDRI, fog and default lights (see "Time of day, weather and mood"). \`GS.chatbots\` creates in-scene chatbots. \`GS.tts\` speaks. \`GS.stt\` listens. \`GS.tripo\` generates a mesh when the Tripo AI dependency is on.
 
 ## Hot reload (keep state when code is edited)
 
@@ -175,8 +176,9 @@ The user can edit any block in the Code tab; on Apply / Live updates only the ch
 ## Libraries, editor settings and page helpers
 
 The page also provides these window globals:
-- \`gsRequire(name)\` — async; resolves to a library from the Dependencies tab: \`'ammo'\` (ammo.js / Bullet physics, already initialised — use \`const Ammo = await gsRequire('ammo');\`, never call \`Ammo()\` yourself), \`'p5'\` (the p5.js constructor, instance mode only), \`'three'\`, \`'tts'\` (\`GS.tts\`) or \`'tripo'\` (\`GS.tripo\`, only when that dependency is on).
-- \`GS.tts.speak(text, { voice, rate })\` speaks aloud and resolves when playback ends. \`GS.tts.stop()\` cuts it off. \`gs.tts\` is the same object. It uses \`speechSynthesis\` when the browser has it, and meSpeak (eSpeak, in the page, offline, about 1.6 MB, loaded on the first spoken line) when it does not. Turning the TTS dependency on forces meSpeak, which is what browsers without a TTS web API need. \`rate\` is a speed multiplier (\`1\` is normal, \`0.5\` to \`2\`). \`voice\` is a speechSynthesis voice name or language such as \`'en-US'\`, or a meSpeak variant \`'f2'\` / \`'m3'\` (the offline voice is English). Voice input pauses until speech ends. Use this instead of \`speechSynthesis\`.
+- \`gsRequire(name)\` — async; resolves to a library from the Dependencies tab: \`'ammo'\` (ammo.js / Bullet physics, already initialised — use \`const Ammo = await gsRequire('ammo');\`, never call \`Ammo()\` yourself), \`'p5'\` (the p5.js constructor, instance mode only), \`'three'\`, \`'tts'\` (\`GS.tts\`), \`'stt'\` (\`GS.stt\`), \`'voice'\` (\`GS.stt\`, Grok Voice when that dependency is on) or \`'tripo'\` (\`GS.tripo\`, only when that dependency is on).
+- \`GS.tts.speak(text, { voice, rate })\` speaks aloud and resolves when playback ends. \`GS.tts.stop()\` cuts it off. \`gs.tts\` is the same object. When the Grok Voice dependency is on and \`XAI_API_KEY\` is set on the server, speech is Grok Voice (proxied; the key never reaches the page). Female Grok voices include \`eve\` (default), \`ara\`, \`luna\`, \`carina\`, \`iris\`, \`celeste\`, \`aurora\` and \`liora\`; \`voice: 'female'\` picks \`eve\`. Male voices include \`leo\`, \`rex\`, \`sal\`, \`orion\`, \`atlas\` and \`perseus\`; \`voice: 'male'\` picks \`leo\`. If Grok Voice is off, the key is missing, or the request fails, it uses \`speechSynthesis\` when the browser has it, and meSpeak (eSpeak, in the page, offline, about 1.6 MB, loaded on the first spoken line) when it does not. Turning the TTS dependency on forces meSpeak, which is what browsers without a TTS web API need. \`rate\` is a speed multiplier (\`1\` is normal, \`0.5\` to \`2\`) for the browser and meSpeak engines. \`voice\` is also a speechSynthesis voice name or language such as \`'en-US'\`, or a meSpeak variant \`'f2'\` / \`'m3'\` (the offline voice is English). Voice input pauses until speech ends. Use this instead of \`speechSynthesis\`. Never put an API key in the scene.
+- \`GS.stt.transcribe(blob, { language })\` turns a recording into text and resolves to \`{ text, engine }\`. \`await GS.stt.listen({ language, maxMs })\` records from the microphone (asks for permission) and transcribes that clip. \`GS.stt.stop()\` ends a listen early. \`gs.stt\` is the same object. Grok Voice STT is used when that dependency is on and the server key is set; otherwise it uses in-browser Whisper (\`Xenova/whisper-tiny.en\`). \`engine\` is \`'grok'\` or \`'whisper'\`. Never put an API key in the scene.
 - \`GS.tripo\` works only when the Tripo AI dependency is on. \`const model = await GS.tripo.textTo3D(prompt, { model, onProgress, name, rig, animation })\` and \`await GS.tripo.imageTo3D(imageUrl, opts)\` return a loaded \`THREE.Group\` (\`model.userData.glbUrl\` is the GLB on this site). \`opts.urlOnly\` returns that URL string instead. \`onProgress({ progress, status, cached })\` is optional. \`model\` is a Tripo id (\`v3.1-20260211\`, \`v3.0-20250812\`, \`P1-20260311\`, \`P2-20260801\`). \`scene.add(model)\` places it. The call is proxied through GS, so never put an API key in the scene. The same prompt is cached. About 4 new generations every 10 minutes; a cached prompt does not count. If Tripo AI is off, do not call \`GS.tripo\`.
 - \`GS.tripo.rig(modelOrTaskId, { rigType, spec, rigModel })\` runs Tripo's rig-check (\`animate_prerigcheck\`) and then auto-rig (\`animate_rig\`). \`rigType\` is \`biped\` (humanoid, rig model \`v3.0-20260909\`), \`quadruped\`, \`hexapod\`, \`octopod\`, \`avian\`, \`serpentine\`, \`aquatic\`, or \`others\` (creatures use \`v2.5-20260210\`). \`spec\` for bipeds is \`tripo\` (default), \`mixamo\`, \`actorcore\`, \`unity\`, \`unreal\`, or \`vrm\`. \`GS.tripo.animate(rigged, 'walk')\` retargets one preset onto that rig (\`animate_retarget\`). Biped names: \`idle\`, \`walk\`, \`run\`, \`dive\`, \`climb\`, \`jump\`, \`slash\`, \`shoot\`, \`hurt\`, \`fall\`, \`turn\` (sent as \`preset:walk\` and the rest). A quadruped walk is \`walk\`. Pass \`inPlace: false\` to keep root motion; the default stays in place. \`textTo3D\` / \`imageTo3D\` accept \`rig: true\` and \`animation: 'walk'\` to generate, rig, and animate in one call. The group has a skeleton and \`group.animations\` (AnimationClips). Play them with \`const mixer = new THREE.AnimationMixer(group); mixer.clipAction(group.animations[0]).play();\` and call \`mixer.update(dt)\` from \`gs.onUpdate\`. Rig and animate share the model cache and the same rate limit. The key stays on the server.
 - \`gsCreateCanvasSurface({ context: '2d' | 'webgl2', width, height, widthMeters, position })\` — a canvas shown on a panel in the scene (works in a headset), re-uploaded every frame. Returns \`{ canvas, ctx, gl, mesh, texture, dispose() }\`.
@@ -479,7 +481,7 @@ const CHAT_PROMPT_REQUIRED = `## GS technical requirements (always added by GS; 
 - Time of day, weather, or mood (night, sunset, dawn, overcast, a dark or bright scene) uses \`GS.environment\` (also \`gs.environment\`): \`setColor('#0b1530')\`, \`await setHDRI(presetOrUrl, { intensity, rotation, background })\`, \`clearHDRI()\`, \`setLights({ ambient, sun, exposure })\`, \`setFog({ color, near, far })\` or \`{ color, density }\` or \`null\`, \`get()\`, \`reset()\`. Presets (CC0 Poly Haven 1k): \`day\` (midday sky), \`sunset\` (warm Venice sunset), \`night\` (starry outdoor night), \`night-park\` (street lamps). Night is a dark navy such as \`#0b1530\` plus \`night\` or \`night-park\` at intensity about 0.35 and dimmer lights (ambient about 0.08, sun about 0.12, exposure about 0.5). Sunset uses \`sunset\` and a warm colour. Day uses \`day\` and a light sky colour. This updates the Environment tab and is saved with the scene. \`setColor\` also paints the flat 2D page. Do not set \`scene.background\` yourself for this.
 - Never use native \`alert\` / \`confirm\` / \`prompt\` (not clickable in VR): use \`await gsAlert(msg)\`, \`await gsConfirm(msg, { okLabel, cancelLabel, danger })\` (true/false) and \`await gsPrompt(msg, defaultText)\` (text or null).
 - In-scene chatbots: a request to spin up or create a bot (for example "spin up a bot named Pirate Pete") needs one vr-exec call, \`await GS.chatbots.create({ name, systemPrompt, model?, agent? })\`. Do not invent the bot's replies. It shows on the Chatbots tab. \`model\` is an optional dropdown backend key such as \`"openai-sol"\`. \`agent\` is \`"main"\` for the main chat agent or a paired chatbot agent id; omit it to use the Chatbots tab default. Several bots can share one agent. \`GS.chatbots.get(name)\` is that bot. \`bot.send(text)\` resolves to the reply. \`bot.on('thinking', fn)\` fires when a turn starts, \`bot.on('token', ({ text, delta, emotion }) => ...)\` and \`bot.on('stream', ...)\` fire for each token, and \`bot.on('reply', ({ text, emotion }) => ...)\` fires when the reply is complete. A leading \`[happy]\`, \`[sad]\`, \`[surprised]\`, \`[thinking]\`, \`[angry]\`, or \`[neutral]\` tag sets \`emotion\` and is not shown. \`bot.attach(object)\` stores a mesh on \`bot.entity\`. Replies use the Chatbots tab external-agent checkbox, or the chatbot Model menu when that box is off. Pass \`speak: true\` to speak each reply with \`GS.tts\`. A user message on channel chatbot that starts with \`GS_CHATBOT_TURN\` is that bot waiting for its next line: reply with only that line, no vr-exec.
-- Speech: \`await GS.tts.speak(text, { voice, rate })\` and \`GS.tts.stop()\`. Uses speechSynthesis when the browser has it, otherwise in-browser meSpeak (or meSpeak whenever the TTS dependency is on). Voice input pauses while it speaks. Do not call \`speechSynthesis\` yourself.
+- Speech: \`await GS.tts.speak(text, { voice, rate })\` and \`GS.tts.stop()\`. When Grok Voice is on and the server has \`XAI_API_KEY\`, this is Grok TTS (\`voice: 'female'\` or \`'eve'\`, \`'ara'\`, \`'luna'\`, and the other Grok voices). Otherwise it uses speechSynthesis when the browser has it, otherwise in-browser meSpeak (or meSpeak whenever the TTS dependency is on). Voice input pauses while it speaks. Do not call \`speechSynthesis\` yourself. Listen with \`await GS.stt.listen({ language })\` or \`await GS.stt.transcribe(blob)\`. Grok STT when Grok Voice is on and the key is set; otherwise in-browser Whisper. Do not put an API key in the scene.
 - Tripo AI, only when the Dependencies note says it is on: \`const model = await GS.tripo.textTo3D(prompt, { onProgress, model, rig, animation })\` and \`GS.tripo.imageTo3D(url, opts)\` return a THREE.Group with \`userData.glbUrl\`. \`GS.tripo.rig(model)\` adds a skeleton after a rig-check. \`GS.tripo.animate(rigged, 'walk')\` retargets a preset (\`idle\`, \`walk\`, \`run\`, \`jump\`, and the other biped names). \`rig: true\` and \`animation: 'walk'\` do both from textTo3D. \`group.animations\` are AnimationClips for \`new THREE.AnimationMixer(group)\`; call \`mixer.update(dt)\` in \`gs.onUpdate\`. Proxied and cached; no API key in the scene. \`scene.add(model)\`. About 4 new models, rigs, or animations every 10 minutes. If Tripo AI is off, do not call \`GS.tripo\`.
 - A user message that starts with \`GS_SECURITY_REVIEW\` is a community-scene security check. Reply with one JSON object only: \`{"safe":true|false,"findings":[{"reason":"...","lines":"1","snippet":"..."}]}\`. Escape quotes in snippets. Do not include vr-exec. Loading a script, module, or asset from another site is allowed (import(), script src, fetch of a file, a WAM plugin, unpkg, jsDelivr, esm.sh, cdnjs, webaudiomodules.com, GitHub raw) and is not abuse by itself. Code loaded from those URLs is included, labeled by URL, and is judged with the same rules. A file that could not be fetched or was too large is not by itself a reason to reject. Flag only clear abuse (exfiltration of storage, cookies, tokens, or keys, eval of an encoded blob, miners, phishing redirects, a form that collects a password or account key, obfuscated payloads, infinite loops, parent frames, pairing tokens, attacks on GS). Ordinary Three.js and gs helpers are safe.
 - A user message may start with a "[GS editor settings: ...]" note. Follow it and don't mention it.`;
@@ -510,7 +512,7 @@ The code runs inside an \`AsyncFunction('THREE', 'scene', 'camera', 'renderer', 
 - \`window\` — the global window object (use window.* to access/store persistent references)
 - \`window._vrAnimations\` — array of per-frame animation callbacks
 - \`gs\` — hot-reload helpers: \`gs.state\` (persistent per-block object), \`gs.onUpdate(fn)\`, \`gs.on(target, type, fn)\`, \`gs.onDispose(fn)\`, \`gs.hot\`, \`gs.ui\`, \`gs.assets\`; also \`window.gsState\`, \`window.core.ui\` (screen HUD, panel, toast, banner, dialogue, mount) and \`window.core.assets.generate3D\`. Valid — keep using them, keep \`targetSize\` / \`axis\` and the returned \`dimensions\`, and keep stable \`name\`s on objects.
-- \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor, \`'tts'\` → \`GS.tts\`, \`'tripo'\` → \`GS.tripo\`), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`. \`GS.tts.speak(text, { voice, rate })\`, \`GS.tts.stop()\`, \`GS.tripo.textTo3D(prompt, opts)\`, \`GS.tripo.imageTo3D(url, opts)\`, \`GS.tripo.rig(model, opts)\` and \`GS.tripo.animate(rigged, animationName)\` are valid; keep \`group.animations\` and \`mixer.update\`, and never insert an API key.
+- \`window.gsRequire(name)\` (async; \`'ammo'\` → initialised ammo.js, \`'p5'\` → p5 constructor, \`'tts'\` → \`GS.tts\`, \`'stt'\` → \`GS.stt\`, \`'voice'\` → \`GS.stt\`, \`'tripo'\` → \`GS.tripo\`), \`window.gsCreateCanvasSurface(opts)\`, \`window.gsCreateP5Surface(sketch, opts)\`, \`window.gsPassthroughTexture()\`, \`window.gsGamepad\`, \`window.gsControls\` / \`window.controls\` (the app's stock three.js camera controls; \`gsControls.defineCustomScheme(...)\` declares a custom control scheme with its params, \`gsControls.registerCameraMode(...)\` adds a scene camera mode such as a third-person follow camera; keep them) and \`window.gsOrbit\` — page helpers; these are valid, keep using them. Never call \`Ammo()\` directly: use \`const Ammo = await gsRequire('ammo');\`. \`GS.tts.speak(text, { voice, rate })\`, \`GS.tts.stop()\`, \`GS.stt.transcribe(blob)\`, \`GS.stt.listen()\`, \`GS.stt.stop()\`, \`GS.tripo.textTo3D(prompt, opts)\`, \`GS.tripo.imageTo3D(url, opts)\`, \`GS.tripo.rig(model, opts)\` and \`GS.tripo.animate(rigged, animationName)\` are valid; keep \`group.animations\` and \`mixer.update\`, and never insert an API key.
 - \`window.gsFitScene()\` — valid page helper: fits sky / HDRI domes (\`userData.gsHdriDome = true\`), camera.far and fog to the whole scene's bounds. Keep calls to it.
 - \`GS.environment\` / \`gs.environment\` (\`setColor\`, \`setHDRI\`, \`clearHDRI\`, \`setLights\`, \`setFog\`, \`setExposure\`, \`get\`, \`reset\`) — valid. Keep them. Preset ids: \`day\`, \`sunset\`, \`night\`, \`night-park\`.
 - \`window.gsOrigin\` (origin rotation: \`root\`, \`rotation\`, \`toLocal(v)\`, \`toWorld(v)\`, \`set()\`, \`reset()\`) — valid page helper; objects added with \`scene.add\` may end up under \`gsOrigin.root\`, so find them with \`scene.getObjectByName\`.
@@ -1031,6 +1033,46 @@ attachPrimaryMcp(app, agentHub, {
 		chatPromptRequired: CHAT_PROMPT_REQUIRED,
 		maxCustomPromptChars: MAX_CUSTOM_PROMPT_CHARS,
 	}),
+});
+
+// Grok Voice TTS / STT. XAI_API_KEY stays in the environment. The browser
+// posts text or a recording to this origin and never sees the key.
+app.get(['/api/voice', '/api/tts', '/api/tts/voices'], async (req, res) => {
+	try {
+		const result = await handleVoiceRequest({
+			method: 'GET',
+			path: (req.originalUrl || req.url || '').split('?')[0],
+			env: process.env,
+			clientIp: requestClientIp(req),
+		});
+		res.status(result.status || 200).json(result.json);
+	} catch (err) {
+		res.status(500).json({ error: 'Voice status failed.' });
+	}
+});
+app.post(['/api/tts', '/api/stt'], async (req, res) => {
+	try {
+		const result = await handleVoiceRequest({
+			method: 'POST',
+			path: (req.originalUrl || req.url || '').split('?')[0],
+			body: req.body,
+			env: process.env,
+			clientIp: requestClientIp(req),
+		});
+		if (result.bytes) {
+			res.status(result.status);
+			for (const [key, value] of Object.entries(result.headers || {})) res.set(key, value);
+			res.send(Buffer.from(result.bytes));
+			return;
+		}
+		res.status(result.status || 200).json(result.json);
+	} catch (err) {
+		let message = err?.message || 'Voice request failed.';
+		for (const value of Object.values(process.env)) {
+			if (typeof value === 'string' && value.length >= 8) message = message.split(value).join('***');
+		}
+		res.status(500).json({ error: message.replace(/Bearer\s+\S+/gi, 'Bearer ***').slice(0, 300) });
+	}
 });
 
 // 3D model generators. The API key stays in the environment (TRIPO_API_KEY on
