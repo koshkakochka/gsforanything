@@ -207,6 +207,16 @@ export function createCameraControls({ camera, domElement, isSuspended = () => f
 		_euler.z = 0;
 		camera.quaternion.setFromEuler(_euler);
 	}
+	/** Map / Orbit / First person stay Y-up with no roll. Fly keeps its own roll. */
+	function keepLevel() {
+		if (mode === 'fly' || isCustomCameraMode(mode)) return false;
+		const upOk = camera.up.x === 0 && camera.up.y === 1 && camera.up.z === 0;
+		_euler.setFromQuaternion(camera.quaternion, 'YXZ');
+		if (upOk && Math.abs(_euler.z) < 1e-8) return false;
+		levelCamera();
+		if (controls && controls.target) camera.lookAt(controls.target);
+		return true;
+	}
 	function aimAtTarget() {
 		// Keep the camera where it is, unless it sits (nearly) on the vertical
 		// axis through the origin, where orbiting would start by staring down.
@@ -304,8 +314,15 @@ export function createCameraControls({ camera, domElement, isSuspended = () => f
 	}
 
 	function update(dt) {
-		if (!controls || !controls.enabled) return false;
-		if (controls instanceof OrbitControls) return controls.update() === true;
+		if (!controls || !controls.enabled) {
+			keepLevel();
+			return false;
+		}
+		if (controls instanceof OrbitControls) {
+			const moved = controls.update() === true;
+			keepLevel();
+			return moved;
+		}
 		if (controls instanceof FlyControls) {
 			controls.update(dt);
 			const moving = controls.moveState && Object.keys(controls.moveState).some((key) => controls.moveState[key]);
@@ -327,8 +344,10 @@ export function createCameraControls({ camera, domElement, isSuspended = () => f
 				controls.moveRight(-v.x * dt);
 				controls.moveForward(-v.z * dt);
 			}
+			keepLevel();
 			return moving;
 		}
+		keepLevel();
 		return false;
 	}
 
@@ -416,6 +435,8 @@ export function createCameraControls({ camera, domElement, isSuspended = () => f
 		update,
 		stick,
 		refreshEnabled,
+		/** Strip unintended roll and restore Y-up, except in Fly / custom modes. */
+		level: keepLevel,
 		unlock() { if (controls instanceof PointerLockControls && controls.isLocked) controls.unlock(); },
 		/** Put the Orbit / Map target back on the scene origin. */
 		recenter() {
