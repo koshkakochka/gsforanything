@@ -247,6 +247,7 @@ function libraryDouble() {
 	ok('worker prompts were regenerated from server.js', prompts.includes('GS.tts.speak') && prompts.includes('GS.tripo.textTo3D'));
 	ok('talking robot speaks through GS.tts', robot.includes('GS.tts.speak') && robot.includes('GS.tts.stop'));
 	ok('Dependencies tab lists TTS and Tripo AI', html.includes("id: 'tts'") && html.includes("name: 'Tripo AI'"));
+	ok('Dependencies tab lists Grok Voice', html.includes("id: 'voice'") && html.includes("name: 'Grok Voice'"));
 	const runtime = ['mespeak.js', 'mespeak-core.js', 'voices/en/en-us.json']
 		.map((name) => fs.statSync(new URL('../../site-source/vendor_modules/mespeak/' + name, import.meta.url)).size)
 		.reduce((a, b) => a + b, 0);

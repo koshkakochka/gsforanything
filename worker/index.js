@@ -9,6 +9,7 @@ import { sanitizeGenre, genreListFields, applyGenreToRecord } from "../site-sour
 import { commentsKey, effectiveSceneMode, handleCommunityExtras, listIdentityFields, pageCommunityList, sanitizeDisplayName, stampSceneIdentity, storedSceneMode } from "../site-source/communityComments.js";
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
 import { handleModelGenRequest } from "./modelGenerators/http.js";
+import { handleVoiceRequest } from "./voiceApi.js";
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
@@ -964,6 +965,28 @@ async function handleApi(request, env) {
       return env.AGENT_HUB.get(id).fetch(request);
     }
     return workerAgentResponse(memoryAgentHub, request, { ephemeral: true, env });
+  }
+
+  if (path === "/api/voice" || path === "/api/tts" || path === "/api/tts/voices" || path === "/api/stt") {
+    let body = {};
+    if (method === "POST") {
+      body = await readJsonBody(request);
+      if (body == null) return json({ error: "Invalid JSON" }, 400);
+    }
+    let result;
+    try {
+      result = await handleVoiceRequest({
+        method,
+        path,
+        body,
+        env,
+        clientIp: uploadClientIp(request),
+      });
+    } catch {
+      return json({ error: "Voice request failed." }, 500);
+    }
+    if (result.bytes) return new Response(result.bytes, { status: result.status, headers: result.headers });
+    return json(result.json, result.status);
   }
 
   if (path === "/api/model-gen" || path.startsWith("/api/model-gen/")) {

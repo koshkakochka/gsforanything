@@ -519,6 +519,7 @@ export function installGsSettings() {
 		if (dep.id === 'ammo') aliases.push('physics', 'ammo.js', 'bullet physics');
 		if (dep.id === 'p5') aliases.push('p5 dependency');
 		if (dep.id === 'tripo') aliases.push('tripo', 'tripo ai');
+		if (dep.id === 'voice') aliases.push('grok voice', 'grok tts', 'grok stt', 'voice api', 'speech api');
 		registerSetting({
 			id: `deps.${dep.id}`,
 			group: 'Dependencies',

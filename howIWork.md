@@ -53,6 +53,9 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 | `site-source/server.js` | Express server: static hosting + `/api/chat`, `/api/fix-code`, `/api/save-scene`, `/api/load-scene`. Holds the system prompts. |
 | `site-source/index.html` | DOM shell + styles: chat overlay (input/MIC/Send), status pill, `#ui-toggle`, export modal, and the WebXR `overlay-root`. |
 | `site-source/main.js` | The whole client app: scene setup, panels, input, speech, locomotion, and the vr-exec execution engine. |
+| `site-source/tts.js` | `GS.tts`: Grok Voice when that dependency is on, otherwise speechSynthesis or meSpeak. |
+| `site-source/stt.js` | `GS.stt`: Grok Voice STT when that dependency is on, otherwise in-browser Whisper. |
+| `worker/voiceApi.js` | Server proxy for `/api/tts` and `/api/stt`. `XAI_API_KEY` never reaches the browser. |
 | `site-source/chatPrompt.js` | Chat → Prompt: the editable Scene chat prompt. Loads the default from `/api/prompts`, keeps a saved edit in `localStorage` (`gs.customChatPrompt.v1`) and adds it to `/api/chat` requests as `systemPrompt` (Scene chat and community merges; Ollama gets it directly). Shows the required technical section and the read-only fix-code / theme prompts. |
 | `site-source/agentHub.js` | In-memory session hub for the external-agent API (pairing code, transcript, scene snapshot, long-poll). |
 | `site-source/agentApi.js` | HTTP routes under `/api/agent`, shared by `server.js` and the Worker. |
