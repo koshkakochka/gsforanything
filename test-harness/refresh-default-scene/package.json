@@ -1,0 +1,12 @@
+{
+  "name": "gs-refresh-default-scene-tests",
+  "private": true,
+  "type": "module",
+  "description": "A plain refresh shows only the default scene; share URLs still load the named scene",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
