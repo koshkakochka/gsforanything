@@ -80,6 +80,7 @@ import { closedThemeBlocks, createVrExecQueue, eventsFromLegacyChat, isAbortErro
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
 import { createDesktopUi } from './desktopUi.js';
 import { createModelAssets, initModelGenPanel, readModelGenSettings } from './modelGen.js';
+import { installSceneAutosave, shareSceneIdFromLocation } from './sceneAutosave.js';
 
 // Paste a YouTube link here to show it in the startup support modal.
 // A normal watch URL (https://www.youtube.com/watch?v=...), a youtu.be link,
@@ -3911,6 +3912,7 @@ async function clearSceneContent() {
 	recenterOrbitPivot();
 	agentLink?.publishSceneLoaded?.();
 	try { window.gsModelImport?.clearAll?.(); } catch (err) { console.error('imported model clear failed:', err); }
+	try { window.gsAutosave?.onClear?.(); } catch (err) { console.error('autosave clear failed:', err); }
 	updateStatus('Scene cleared', 'connected');
 }
 
@@ -6256,9 +6258,7 @@ function renderDomSceneList() {
 		empty.className = 'dchat-scene-empty';
 		empty.textContent = 'Empty scene. Chat to build one, or use Import .vrscene.json or Community. Loading a scene replaces this one.';
 		dchatCurrentScene.appendChild(empty);
-		return;
-	}
-	if (sc || total > 0) {
+	} else if (sc || total > 0) {
 		const item = document.createElement('div');
 		item.className = 'dchat-scene-item active';
 
@@ -6281,6 +6281,7 @@ function renderDomSceneList() {
 		dchatCurrentScene.appendChild(item);
 	}
 	if (models.length) renderImportedModels(dchatCurrentScene, models);
+	try { window.gsAutosave?.appendScenesEntry?.(dchatCurrentScene); } catch { /* autosave list is optional */ }
 }
 
 
@@ -13704,6 +13705,42 @@ function noteEnvironmentChanged() {
 	try { agentLink?.noteSceneChanged?.(); } catch { /* agent link may not be up yet */ }
 }
 
+function sceneAutosaveFingerprint() {
+	try { persistImportedModelTransforms(); } catch { /* import may not be ready */ }
+	const models = (typeof window.gsImportModel?.list === 'function' ? window.gsImportModel.list() : [])
+		.map((handle) => [handle?.id || '', handle?.transform || null]);
+	let hdri = '';
+	try { hdri = environmentHdriSignature(currentEnvironmentHdri()) || ''; } catch { hdri = ''; }
+	return JSON.stringify({
+		name: activeScene?.name || '',
+		code: [...(activeScene?.codeBlocks || []), ...executedCodeBlocks],
+		models,
+		environment: captureSceneEnvironment(),
+		hdri,
+		mode: sceneEnv.dim,
+		preference: sceneModePreference,
+		view: scene2dView,
+		distance: renderDistanceForScene(),
+	});
+}
+
+function sceneWorthAutosaving() {
+	if (displayOnlyMode) return false;
+	if (sceneCanRerun()) return true;
+	if (userContentRoots().length) return true;
+	if (captureSceneEnvironment()) return true;
+	return false;
+}
+
+async function packageAutosavePayload() {
+	const name = activeScene?.name || 'Untitled';
+	return GSContext.withCreationContext(buildSceneData(name));
+}
+
+function packageAutosavePayloadSync() {
+	return buildSceneData(activeScene?.name || 'Untitled');
+}
+
 const GSEnvironment = {
 	setColor(color) {
 		const hex = normalizeHex(color);
@@ -14938,7 +14975,7 @@ if (rememberTheme) {
 }
 
 
-bootSharedScene();
+const sharedSceneBoot = bootSharedScene();
 maybeShowStartupSupport();
 
 // Support modal on a normal app open. Share links (/e/, /s/, ?scene=) and an
@@ -15058,6 +15095,21 @@ initModelImport({
 // IndexedDB so a saved or shared scene can restore its own files by id
 // after that scene's code runs (loadSceneData). Putting every stored model
 // back here would leave the previous scene's meshes in the viewport.
+installSceneAutosave({
+	shareSceneId: () => shareSceneIdFromLocation(window.location) || parseShareRoute().sceneId || '',
+	isDisplayOnly: () => displayOnlyMode,
+	isImmersive: () => !!(renderer?.xr?.isPresenting),
+	getFingerprint: sceneAutosaveFingerprint,
+	isWorthSaving: sceneWorthAutosaving,
+	buildPayload: packageAutosavePayload,
+	buildPayloadSync: packageAutosavePayloadSync,
+	loadScene: (data) => loadSceneData(data, data?.name || 'Autosave', { source: 'autosave' }).then(reportSceneLoaded),
+	notify: (text, kind) => updateStatus(text, kind),
+	onRecordChanged: () => { try { renderDomSceneList(); } catch { /* scenes tab may not be ready */ } },
+});
+sharedSceneBoot.finally(() => {
+	try { window.gsAutosave?.afterBoot?.(); } catch (err) { console.warn('autosave boot failed:', err); }
+});
 
 // Add welcome message
 displayMessages.push({ role: 'assistant', content: WELCOME_MSG });
