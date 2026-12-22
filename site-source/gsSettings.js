@@ -1284,6 +1284,17 @@ export function installGsSettings() {
 	});
 
 	registerAction({
+		id: 'scenes.saveVrscene',
+		group: 'Scenes',
+		label: 'Save .vrscene.json',
+		aliases: ['save scene', 'save vrscene', 'download scene', 'save scene file', 'download vrscene'],
+		run: () => {
+			window.gsChatPanel?.action?.('scenes:downloadVrscene');
+			return 'Saved the current scene as a .vrscene.json file.';
+		},
+	});
+
+	registerAction({
 		id: 'scenes.importModel',
 		group: 'Scenes',
 		label: 'Import 3D model',
