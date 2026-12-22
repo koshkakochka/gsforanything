@@ -13,7 +13,9 @@
 //   await gsImportModel({ id, name, format, url, transform })
 // so it is saved / uploaded with the scene, appears in the Code tab, and
 // reloads on any browser. The bytes are also kept in IndexedDB so Re-run
-// and a reload still restore the model if the upload is unavailable.
+// and loading that saved scene can restore the model if the upload is
+// unavailable. A plain page refresh starts on the default scene and does
+// not put stored models back into the viewport.
 // Sign-in is not required.
 //
 // Desktop: click a model to attach three.js TransformControls. M moves,
@@ -912,10 +914,13 @@ async function restoreMissingImportedModels() {
 }
 
 async function restoreStoredImportedModels(ids) {
-	const want = ids ? new Set(ids) : null;
+	// Only a loaded scene names the models to restore. Restoring every
+	// stored row would put a previous scene's models back on a refresh.
+	if (!Array.isArray(ids) || !ids.length) return;
+	const want = new Set(ids);
 	const rows = await readStoredModels();
 	for (const row of rows) {
-		if (want && !want.has(row.id)) continue;
+		if (!want.has(row.id)) continue;
 		if (models.get(row.id)?.root?.parent) continue;
 		const src = sourceFromStored(row);
 		sources.set(src.id, src);
