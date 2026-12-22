@@ -1085,8 +1085,6 @@
 		}
 		#desktop-agent-help.gs-agent-error { color: #f0a8a8; }
 		#desktop-agent-help { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255, 255, 255, 0.55); }
-		#desktop-main-chat-agent-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: rgba(255, 255, 255, 0.8); width: 100%; }
-		#desktop-main-chat-agent { flex: 1 1 10rem; min-width: 0; min-height: 28px; border-radius: 6px; border: 1px solid #6d7088; background: #1c1e2a; color: #fff; }
 		#desktop-agent-webhook-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; }
 		#desktop-agent-webhook-row[hidden] { display: none; }
 		#desktop-agent-webhook-label { font-size: 11px; color: rgba(255, 255, 255, 0.7); }
@@ -3592,7 +3590,6 @@
 			position: static; max-height: none; overflow: visible;
 		}
 		#gs-chatbots-subtabs { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px 0; flex-shrink: 0; }
-		#gs-chatbots-bot-agent-label { padding: 8px 10px 0; box-sizing: border-box; max-width: 100%; }
 		#gs-chatbots-subtabs .dchat-subtab { flex: 0 0 auto; min-height: 44px; }
 		#gs-chatbots-log { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 		.gs-chatbots-empty { margin: 8px 0; color: rgba(255,255,255,0.72); font-size: 13px; }
@@ -3609,38 +3606,7 @@
 		#gs-chatbots-pair-status { font-size: 12px; color: rgba(255,255,255,0.8); }
 		#gs-chatbots-pair-code { flex: 1 1 100%; font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; -webkit-user-select: text; }
 		#gs-chatbots-mcp-get { flex: 1 1 100%; }
-		#gs-chatbots-main-agent-label,
-		#gs-chatbots-default-agent-label,
-		#gs-chatbots-bot-agent-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #fff; width: 100%; max-width: 100%; box-sizing: border-box; }
-		#gs-chatbots-main-agent,
-		#gs-chatbots-default-agent,
-		#gs-chatbots-bot-agent {
-			-webkit-appearance: none;
-			appearance: none;
-			min-height: 44px;
-			flex: 1 1 12rem;
-			width: 100%;
-			max-width: 100%;
-			min-width: 0;
-			box-sizing: border-box;
-			padding: 0 32px 0 10px;
-			border-radius: 8px;
-			border: 1px solid #6d7088;
-			background-color: #1c1e2a;
-			color: #fff;
-			color-scheme: dark;
-			font: 600 16px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		}
-		#gs-chatbots-agent-list { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-		.gs-chatbots-agent-item { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; }
-		.gs-chatbots-agent-name { font-size: 13px; color: #fff; }
-		.gs-chatbots-agent-code { font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; color: #fff; user-select: text; }
-		.gs-chatbots-agent-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-		.gs-chatbots-agent-actions button { min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
 		.gs-chatbots-agent-help { margin: 0; font-size: 12px; line-height: 1.35; color: rgba(255,255,255,0.65); }
-		.gs-chatbots-agent-webhook { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
-		.gs-chatbots-agent-webhook input { flex: 1 1 160px; min-width: 0; min-height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #6d7088; background: #1c1e2a; color: #fff; }
-		.gs-chatbots-agent-webhook button { min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
 		#gs-chatbots-use-agent-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-model-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
 		#gs-chatbots-target,
@@ -4622,17 +4588,10 @@
 				</button>
 				<div id="gs-chatbots-agent-body" class="gs-chatbots-fold-body">
 					<div id="gs-chatbots-bar">
-						<label id="gs-chatbots-main-agent-label" for="gs-chatbots-main-agent">Main chat agent
-							<select id="gs-chatbots-main-agent" aria-label="External agent for main chat"></select>
-						</label>
-						<label id="gs-chatbots-default-agent-label" for="gs-chatbots-default-agent">Default agent for chatbots
-							<select id="gs-chatbots-default-agent" aria-label="Default external agent for chatbots"></select>
-						</label>
-						<button type="button" id="gs-chatbots-pair">Pair another agent</button>
+						<button type="button" id="gs-chatbots-pair">Pair agent</button>
 						<span id="gs-chatbots-pair-status"></span>
 						<div id="gs-chatbots-pair-code" hidden></div>
-						<p class="gs-chatbots-agent-help">Every paired agent is a full session. Main chat and chatbot chat can run in parallel on the same agent, or you can assign different agents. Pair the first agent on the Chat tab, or pair another agent here. Each bot can use the default, the main chat agent, or its own agent. Mirror that chatbot with <code>channel: "chatbot"</code> and the bot id or name, and also post the same lines in the paired agent's own chat.</p>
-						<div id="gs-chatbots-agent-list"></div>
+						<p class="gs-chatbots-agent-help">Pair an agent here or on the Chat tab. The same pairing answers Scene chat and chatbots. Mirror a chatbot with <code>channel: "chatbot"</code> and the bot id or name, and also post the same lines in the paired agent's own chat.</p>
 						<div id="gs-chatbots-mcp-get" class="gs-agent-mcp" hidden>
 							<div class="gs-agent-mcp-actions">
 								<button type="button" class="gs-agent-mcp-download" title="Saves gsforanything-mcp.mjs. Claude Desktop: claude_desktop_config.json. Cursor: ~/.cursor/mcp.json. Claude Code: .mcp.json. Use command node and this file as the argument.">Download MCP</button>
@@ -4666,9 +4625,6 @@
 				</div>
 			</div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
-			<label id="gs-chatbots-bot-agent-label" for="gs-chatbots-bot-agent" hidden>Agent for this chatbot
-				<select id="gs-chatbots-bot-agent" aria-label="External agent for this chatbot"></select>
-			</label>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
 			<form id="gs-chatbots-form">
 				<select id="gs-chatbots-target" aria-label="Which chatbot to address"></select>
@@ -4732,10 +4688,7 @@
 						<p id="desktop-agent-webhook-note">Wakes an agent that does not poll.</p>
 					</div>
 					<p id="desktop-agent-mcp-help" class="gs-agent-mcp-help" hidden>Run the file with node. It still works after the code expires.</p>
-					<label id="desktop-main-chat-agent-label" for="desktop-main-chat-agent">Main chat agent
-						<select id="desktop-main-chat-agent" aria-label="External agent for main chat"></select>
-					</label>
-					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot. This pairing can also answer chatbots. Pair another agent on the Chatbots tab if you want a second session.</p>
+					<p id="desktop-agent-help">Pair Claude Code, Grok, or GrokBot. This pairing can also answer chatbots.</p>
 				</div>
 			</div>
 

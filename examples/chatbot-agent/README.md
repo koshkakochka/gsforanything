@@ -1,6 +1,6 @@
 # Chatbot external-agent example
 
-Elena is an in-scene chatbot. An external agent (`chatbottest`) is paired on the Chatbots tab and assigned with **Agent for this chatbot**. That pairing is a full session: it can also answer the main Scene chat.
+Elena is an in-scene chatbot. One external agent is paired on the Chat tab or the Chatbots tab. That pairing is a full session: it answers the main Scene chat and the Chatbots tab.
 
 The agent can use the normal GS MCP tools. Main chat and chatbot chat stay on separate channels so they can run in parallel:
 
@@ -8,7 +8,7 @@ The agent can use the normal GS MCP tools. Main chat and chatbot chat stay on se
 - `gs_reply`, `gs_send`, and `gs_mirror` default to the main Scene chat. For the Chatbots tab, pass `channel: "chatbot"` and `chatbotId` or `chatbotName`. `gs_mirror` then posts `userText` and `replyText` into that chatbot's thread.
 - `gs_chatbot_reply` answers the chatbot and can pass `botId`.
 - When a Chatbots message arrives, also post the user line and the chatbot reply in the paired agent's own chat (`deliverTo: ["app_chat"]` on a Grok Bot). Do not answer only inside GS.
-- If the agent does not poll, save a webhook with `gs_set_chat_webhook` or the webhook field on that agent. GS POSTs the turn, including `channel`, so the agent can wake, then reply. Pass `secret` when the receiver requires `Authorization: Bearer <secret>`.
+- If the agent does not poll, save a webhook with `gs_set_chat_webhook` or the webhook field on the Chat tab. GS POSTs the turn, including `channel`, so the agent can wake, then reply. Pass `secret` when the receiver requires `Authorization: Bearer <secret>`.
 
 ## Live check
 

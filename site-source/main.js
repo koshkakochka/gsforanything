@@ -74,7 +74,6 @@ import * as gsCamPipeline from './passthroughTexture.js';
 import './p5Import.js';
 import { initModelImport } from './modelImport.js';
 import { createAgentLink } from './agentLink.js';
-import { createAgentRoster } from './agentRoster.js';
 import { extractVrExecBlocks, fillChatBubbleText } from './chatCodeBlocks.js';
 import { closedThemeBlocks, createVrExecQueue, eventsFromLegacyChat, isAbortError, iterateNormalizedSse, liveSceneDisplay, normalizeOllamaStream, openVrExecPreview } from './llmStream.js';
 import { fitSceneCodeBlocks, formatSceneSourceNote } from './sceneSource.js';
@@ -656,11 +655,10 @@ let streamCodePreview = null;
 let sceneSendQueue = [];
 let selectedBackend = null; // backend key from /api/backends (e.g. 'claude', 'openai-sol', 'ollama', 'agent')
 let agentLink = null; // external-agent session (Claude Code / Grok Build / GrokBot); set during startup
-let agentRoster = null; // extra pairings and agent assignment for main chat and chatbots
 function sceneAgent() {
-	return agentRoster?.mainLink?.() || agentLink;
+	return agentLink;
 }
-installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink, getRoster: () => agentRoster });
+installChatbots({ getBackend: () => selectedBackend, getAgent: () => agentLink });
 installTts({ onStart: () => pauseVoiceForTts(), onEnd: () => resumeVoiceAfterTts() });
 installStt();
 installTripo({
@@ -3910,7 +3908,6 @@ async function clearSceneContent() {
 	restoreUserHdri();
 	recenterOrbitPivot();
 	agentLink?.publishSceneLoaded?.();
-	agentRoster?.noteSceneChanged?.();
 	try { window.gsModelImport?.clearAll?.(); } catch (err) { console.error('imported model clear failed:', err); }
 	updateStatus('Scene cleared', 'connected');
 }
@@ -4333,7 +4330,6 @@ async function loadSceneData(data, fallbackName, { key, source = 'file', extra =
 	if (activeScene !== sc) return { sc, hdriApplied }; // replaced while its code ran
 	notifyCodeEditorExternalChange();
 	agentLink?.publishSceneLoaded?.();
-	agentRoster?.noteSceneChanged?.();
 	GSContext.restoreFromScene(data, { key, source }).catch(err => console.warn('creation context restore failed:', err));
 	return { sc, hdriApplied };
 }
@@ -5750,7 +5746,6 @@ function applyTheme(theme, { announce = false } = {}) {
 	cacheLastTheme(currentTheme);
 	if (announce) updateStatus(`Theme: ${currentTheme.name}`, 'connected');
 	agentLink?.noteSceneChanged?.();
-	agentRoster?.noteSceneChanged?.();
 }
 
 const THEME_CACHE_KEY = 'carljr-theme';
@@ -6919,7 +6914,7 @@ async function runTrackedBlockNow(code, key, { hot, compiled }) {
  */
 function executeVrCode(code, key) {
 	const run = runTrackedBlock(code, key || `adhoc:${++_adhocBlockSeq}`);
-	run.then(() => { agentLink?.noteSceneChanged?.(); agentRoster?.noteSceneChanged?.(); }, () => { agentLink?.noteSceneChanged?.(); agentRoster?.noteSceneChanged?.(); });
+	run.then(() => { agentLink?.noteSceneChanged?.(); }, () => { agentLink?.noteSceneChanged?.(); });
 	return run;
 }
 
@@ -12125,7 +12120,6 @@ function collectAgentSceneState({ loaded = false } = {}) {
 			id: bot.id,
 			name: bot.name,
 			model: bot.model || '',
-			agent: bot.agent || '',
 			externalAgent: (document.getElementById('gs-chatbots-model')?.value || '') === 'agent' || bot.model === 'agent',
 			selected: bot.id === window.GS?.chatbots?.selectedId?.()
 		}))
@@ -12192,63 +12186,10 @@ agentLink = createAgentLink({
 		renderDomChat();
 	},
 	getSceneState: (opts) => collectAgentSceneState(opts || {}),
-	onPairingChange: () => agentRoster?.render?.(),
-	onChatbotAgentMessage: (message) => window.gsIngestChatbotAgentMessage?.('main', message),
-	handlesMainChat: () => !agentRoster || agentRoster.handlesMainChat('main'),
+	onChatbotAgentMessage: (message) => window.gsIngestChatbotAgentMessage?.(message),
 });
-agentRoster = createAgentRoster({
-	getMainLink: () => agentLink,
-	getSceneState: (opts) => collectAgentSceneState(opts || {}),
-	onStatus: (text) => updateStatus(text, ''),
-	onAgentChat: ({ agentId, message }) => window.gsIngestChatbotAgentMessage?.(agentId, message),
-	onAssistantMessage: async (rawText, turn) => {
-		const meta = turn || { turnEpoch: sceneEpoch, turnBackend: 'agent', turnModel: getActiveModelDisplayName() };
-		try {
-			await applyModelReply(rawText || 'No response', meta);
-		} catch (error) {
-			console.error(error);
-			updateStatus(`Error: ${error.message}`, 'error');
-			const errMsg = `Error: ${error.message}`;
-			messages.push({ role: 'assistant', content: errMsg });
-			displayMessages.push({ role: 'assistant', content: errMsg });
-		} finally {
-			isLoading = false;
-			syncSceneSendButtons();
-			renderDomChat();
-			pumpSceneSendQueue();
-		}
-	},
-	onParticipantMessage: (text, name) => showAgentParticipantLine(text, name),
-	onSystemMessage: (text) => {
-		displayMessages.push({ role: 'assistant', content: text });
-		renderDomChat();
-	},
-	onTimeout: () => {
-		isLoading = false;
-		syncSceneSendButtons();
-		const errMsg = 'Error: External agent did not reply within 2 minutes. The agent is not listening. Set a chat webhook (gs_set_chat_webhook, or the webhook field under External agent) so GS can wake it.';
-		updateStatus(errMsg, 'error');
-		messages.push({ role: 'assistant', content: errMsg });
-		displayMessages.push({ role: 'assistant', content: errMsg });
-		renderDomChat();
-		pumpSceneSendQueue();
-	},
-	onThemeAssistant: (text) => {
-		applyThemeReply(text);
-	},
-	onThemeUser: (text) => {
-		const line = text || '';
-		themeChatMessages.push({ role: 'user', content: line });
-		appendThemeChatBubble('user', line);
-	},
-	onThemeSystem: (text) => {
-		appendThemeChatBubble('system', text || '');
-	},
-});
-window.gsAgentRoster = agentRoster;
-initModelGenPanel({ onChange: () => { agentLink?.noteSceneChanged?.(); agentRoster?.noteSceneChanged?.(); } });
+initModelGenPanel({ onChange: () => { agentLink?.noteSceneChanged?.(); } });
 agentLink.resume();
-agentRoster.resume();
 
 initModelSelect();
 
@@ -13746,7 +13687,7 @@ function environmentSnapshot() {
 }
 
 function noteEnvironmentChanged() {
-	try { agentLink?.noteSceneChanged?.(); agentRoster?.noteSceneChanged?.(); } catch { /* agent link may not be up yet */ }
+	try { agentLink?.noteSceneChanged?.(); } catch { /* agent link may not be up yet */ }
 }
 
 const GSEnvironment = {
