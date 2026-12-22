@@ -2,8 +2,11 @@
   "name": "gs-scenes-tab-tests",
   "private": true,
   "type": "module",
-  "description": "Scenes tab has Import scene, Import model, and Clear; Share & Export is its own tab (link, 3D export)",
+  "description": "Scenes tab has Import scene, Save .vrscene.json, Import model; Share & Export is its own tab (link, 3D export)",
   "scripts": {
     "test": "node test.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
   }
 }
