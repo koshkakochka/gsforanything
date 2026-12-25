@@ -63,6 +63,21 @@ test('a chatbot turn uses the server model and not a secret', async () => {
 	assert.equal(JSON.stringify(result).includes('sk-'), false);
 });
 
+test('a chatbot turn with a saved Claude model uses GPT 6.1 Sol', async () => {
+	let seen = null;
+	const result = await handleChatbotTurn({ LLM_BACKEND: 'openai-sol' }, {
+		systemPrompt: 'Be brief.',
+		model: 'claude-sonnet-55',
+		messages: [{ role: 'user', content: 'Say pear.' }],
+	}, '1.2.3.4', async (_env, _system, _messages, _max, backend) => {
+		seen = backend;
+		return { data: { content: [{ text: 'Pear.' }] } };
+	});
+	assert.equal(result.status, 200);
+	assert.equal(seen, 'openai-sol');
+	assert.equal(result.body.model, 'openai-sol');
+});
+
 test('external agent mode does not call a cloud chatbot model', async () => {
 	let called = false;
 	const result = await handleChatbotTurn({ LLM_BACKEND: 'openai-sol' }, {

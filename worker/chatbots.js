@@ -1,9 +1,10 @@
 // One turn of an in-scene chatbot. The browser sends the bot's system prompt
 // and the recent messages. The key stays on the worker.
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
+import { DEFAULT_CLOUD_BACKEND, resolvePublicBackend } from "../site-source/llmBackends.js";
 
 const chatbotLimit = createRateLimiter({ windowMs: 60_000, max: 20 });
-const FALLBACK_BACKEND = "openai-sol";
+const FALLBACK_BACKEND = DEFAULT_CLOUD_BACKEND;
 
 export function chatbotClientIp(request) {
 	const headers = {};
@@ -75,6 +76,8 @@ export function prepareChatbotTurn(env, body, ip) {
 	}
 	if (backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
 	if (backend === "agent" || backend === "ollama") backend = FALLBACK_BACKEND;
+	backend = resolvePublicBackend(backend, FALLBACK_BACKEND);
+	if (backend === "agent") backend = FALLBACK_BACKEND;
 	return {
 		systemPrompt,
 		messages,
@@ -110,12 +113,12 @@ export async function completePreparedChatbot(env, prepared, callLLM) {
 	}
 	if (result?.error) {
 		const message = result.data?.error?.message || "The chatbot model failed.";
-		return { status: result.status || 502, body: { error: String(message).slice(0, 300) } };
+		return { status: result.status || 502, body: { error: String(message).slice(0, 300) }, headers: result.headers };
 	}
 	const text = chatbotModelText(result?.data).trim();
 	const toolCalls = Array.isArray(result?.data?.toolCalls) ? result.data.toolCalls.slice(0, 8) : [];
-	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." } };
-	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(result.data?.usage ? { usage: result.data.usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." }, headers: result.headers };
+	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(result.data?.usage ? { usage: result.data.usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) }, headers: result.headers };
 }
 
 export async function handleChatbotTurn(env, body, ip, callLLM) {

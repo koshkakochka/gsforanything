@@ -23,9 +23,12 @@ import { attachPrimaryMcp } from './primaryMcpNode.js';
 import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { handleVoiceRequest } from '../worker/voiceApi.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
+import { completePreparedChatbot, prepareChatbotTurn } from '../worker/chatbots.js';
+import { publicBudget, recordProviderUse, refreshProviderRemaining, usageFromProviderBody } from '../worker/tokenBudget.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
+import { DEFAULT_CLOUD_BACKEND, exposedBackendEntries, resolvePublicBackend } from './llmBackends.js';
 import { readFile } from 'fs/promises';
 import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from './expoExport.js';
 
@@ -47,10 +50,11 @@ const PORT = process.env.PORT || 3000;
 // it. The server therefore always listens over HTTPS (self-signed cert,
 // generated on first run).
 
-// Which model backend to use by default: 'claude', 'openai', 'grok', or 'ollama'.
-// The client can override this per-request (see the model dropdown in the
-// chat UI) - this is just the fallback when a request doesn't specify one.
-const LLM_BACKEND = (process.env.LLM_BACKEND || 'openai').toLowerCase();
+// Which model backend to use by default. The public menu currently exposes
+// only GPT 6.1 Sol (plus External agent). Hidden catalog keys still resolve
+// inside callLLM so community review can fail over. LLM_BACKEND is remapped
+// through resolvePublicBackend when it names a hidden model.
+const LLM_BACKEND = (process.env.LLM_BACKEND || DEFAULT_CLOUD_BACKEND).toLowerCase();
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-astra';
 // Documented OpenAI chat-completions id (developers.openai.com/api/docs/models/gpt-6.1-sol).
 // Not overridden by OPENAI_MODEL, which only replaces the Astra default above.
@@ -100,11 +104,19 @@ const BACKENDS = {
 	agent: { provider: 'agent', label: 'External agent (Claude Code, Grok, …)' },
 };
 
-// A saved "ollama" choice is no longer in the menu. Use the configured default.
+// Public requests (chat, theme, fix-code, chatbot menu) only use exposed
+// models. A saved Claude / Grok / Gemini / other OpenAI id falls back to
+// GPT 6.1 Sol. callLLM still accepts hidden catalog keys for scene review.
 function cloudBackend(requested) {
-	const fb = (LLM_BACKEND === 'ollama' || LLM_BACKEND === 'agent') ? 'openai' : LLM_BACKEND;
-	const chosen = String(requested || fb).toLowerCase();
-	return chosen === 'ollama' ? fb : chosen;
+	return resolvePublicBackend(requested, LLM_BACKEND);
+}
+
+function callBackend(requested) {
+	const chosen = String(requested || cloudBackend()).toLowerCase();
+	if (chosen === 'ollama') return cloudBackend();
+	if (chosen === 'agent') return 'agent';
+	if (BACKENDS[chosen]) return chosen;
+	return cloudBackend();
 }
 
 function providerHasKey(provider) {
@@ -117,11 +129,58 @@ function providerHasKey(provider) {
 
 function getAvailableBackends() {
 	const out = {};
-	for (const [id, b] of Object.entries(BACKENDS)) {
+	for (const [id, b] of exposedBackendEntries(BACKENDS)) {
 		const available = providerHasKey(b.provider);
 		out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
 	}
 	return out;
+}
+
+const TOKEN_LEDGER_FILE = process.env.VERCEL
+	? join('/tmp', 'token-ledger.json')
+	: join(__dirname, 'token-ledger.json');
+
+function localLedgerStore() {
+	return {
+		async get(key) {
+			if (key !== 'token-ledger:v1') return null;
+			try { return fs.readFileSync(TOKEN_LEDGER_FILE, 'utf8'); } catch { return null; }
+		},
+		async put(key, value) {
+			if (key !== 'token-ledger:v1') return;
+			fs.writeFileSync(TOKEN_LEDGER_FILE, value);
+		},
+	};
+}
+
+function tokenEnv() {
+	return { ...process.env, SCENES: localLedgerStore() };
+}
+
+function budgetProvider(backend) {
+	const chosen = cloudBackend(backend);
+	if (chosen === 'agent') return null;
+	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
+	if (entry.provider === 'claude') return 'anthropic';
+	if (entry.provider === 'openai' || entry.provider === 'xai') return entry.provider;
+	if (entry.provider === 'gemini') return 'google';
+	return null;
+}
+
+function withUsage(body, parsed) {
+	const usage = usageFromProviderBody(parsed);
+	return usage ? { ...body, usage } : body;
+}
+
+async function accountChatResult(backend, result) {
+	const provider = budgetProvider(backend);
+	if (!provider || !result) return;
+	try {
+		await recordProviderUse(tokenEnv(), provider, {
+			usage: result.error ? undefined : result.data?.usage,
+			headers: result.headers,
+		});
+	} catch { /* ledger is best-effort */ }
 }
 
 if (!CLAUDE_API_KEY && !OPENAI_API_KEY && !XAI_API_KEY && !GEMINI_API_KEY) {
@@ -610,7 +669,7 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 				try {
 					const parsed = JSON.parse(body);
 					if (apiRes.statusCode >= 400) {
-						resolve({ error: true, status: apiRes.statusCode, data: parsed });
+						resolve({ error: true, status: apiRes.statusCode, data: parsed, headers: apiRes.headers });
 					} else {
 						// Adaptive-thinking models (Fable 5.1) can put a "thinking"
 						// block before the "text" block - reorder so content[0] is
@@ -623,7 +682,9 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 								parsed.content = [textBlock, ...parsed.content.filter(b => b !== textBlock)];
 							}
 						}
-						resolve({ error: false, data: parsed });
+						const usage = usageFromProviderBody(parsed);
+						if (usage) parsed.usage = usage;
+						resolve({ error: false, data: parsed, headers: apiRes.headers });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response: ${body.slice(0, 200)}`));
@@ -670,11 +731,11 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 				try {
 					const parsed = JSON.parse(body);
 					if (apiRes.statusCode >= 400) {
-						resolve({ error: true, status: apiRes.statusCode, data: { error: { message: parsed.error?.message || body } } });
+						resolve({ error: true, status: apiRes.statusCode, data: { error: { message: parsed.error?.message || body } }, headers: apiRes.headers });
 					} else {
 						const toolCalls = toolCallsFromChatCompletion(parsed);
 						const text = parsed.choices?.[0]?.message?.content || '';
-						resolve({ error: false, data: { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) } });
+						resolve({ error: false, data: withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed), headers: apiRes.headers });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response from ${label}: ${body.slice(0, 200)}`));
@@ -707,9 +768,9 @@ async function callOpenAIResponses(systemPrompt, messages, maxTokens, model, too
 	const text = await res.text();
 	let parsed;
 	try { parsed = JSON.parse(text); } catch { throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`); }
-	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } }, headers: res.headers };
 	const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
-	return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
+	return { error: false, data: withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed), headers: res.headers };
 }
 
 async function callGeminiAPI(systemPrompt, messages, maxTokens, model, tools) {
@@ -723,8 +784,8 @@ async function callGeminiAPI(systemPrompt, messages, maxTokens, model, tools) {
 	try { parsed = JSON.parse(text); } catch {
 		throw new Error(`Invalid JSON response from Gemini: ${text.slice(0, 200)}`);
 	}
-	if (res.status >= 400) return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } } };
-	return { error: false, data: normalizeGeminiResponse(parsed) };
+	if (res.status >= 400) return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } }, headers: res.headers };
+	return { error: false, data: normalizeGeminiResponse(parsed), headers: res.headers };
 }
 
 function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL, tools) {
@@ -744,14 +805,14 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 	if (toolDefs.length) {
 		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
 	}
-	const chosen = cloudBackend(backend);
+	const chosen = callBackend(backend);
 
 	if (chosen === 'agent') {
 		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session.' } } });
 	}
 
-	// Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
-	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	// Unknown keys fall back to GPT 6.1 Sol.
+	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } });
 		return callOpenAIAPI(systemPrompt, messages, maxTokens, entry.model, toolDefs);
@@ -775,13 +836,13 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 function normalizedAnthropic(parsed) {
 	const toolCalls = toolCallsFromAnthropic(parsed);
 	const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === 'text' && block.text).map((block) => block.text).join('') : '';
-	return { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) };
+	return withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 function normalizedOpenAI(parsed) {
 	const toolCalls = toolCallsFromChatCompletion(parsed);
 	const answer = parsed?.choices?.[0]?.message?.content || '';
-	return { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) };
+	return withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 async function classifyStreamResponse(res, kind) {
@@ -790,15 +851,15 @@ async function classifyStreamResponse(res, kind) {
 		let parsed = null;
 		try { parsed = JSON.parse(text); } catch { parsed = null; }
 		const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
-		return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+		return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } }, headers: res.headers };
 	}
 	const ct = (res.headers.get('content-type') || '').toLowerCase();
 	if (ct.includes('application/json') && !ct.includes('text/event-stream')) {
 		const parsed = await res.json();
 		const normalized = kind === 'anthropic' ? normalizedAnthropic(parsed) : kind === 'responses' ? normalizedResponses(parsed) : kind === 'gemini' ? normalizeGeminiResponse(parsed) : normalizedOpenAI(parsed);
-		return { legacy: eventsFromLegacyChat(normalized) };
+		return { legacy: eventsFromLegacyChat(normalized), headers: res.headers };
 	}
-	return { kind, response: res };
+	return { kind, response: res, headers: res.headers };
 }
 
 async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
@@ -821,7 +882,7 @@ async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, mode
 
 function normalizedResponses(parsed) {
 	const { text, toolCalls } = toolCallsFromResponses(parsed);
-	return { content: [{ text: text || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
+	return withUsage({ content: [{ text: text || '' }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, model, tools, signal) {
@@ -875,9 +936,9 @@ async function openChatStream(systemPrompt, messages, maxTokens, backend, tools,
 	if (toolDefs.length) {
 		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
 	}
-	const chosen = cloudBackend(backend);
+	const chosen = callBackend(backend);
 	if (chosen === 'agent') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
-	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } };
 		if (toolDefs.length) return fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
@@ -895,7 +956,7 @@ async function openChatStream(systemPrompt, messages, maxTokens, backend, tools,
 	return fetchAnthropicStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
 }
 
-function pipeSse(req, res, source, abort) {
+function pipeSse(req, res, source, abort, backend) {
 	res.status(200);
 	const headers = sseHeaders();
 	for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
@@ -912,13 +973,20 @@ function pipeSse(req, res, source, abort) {
 					? normalizeGeminiStream(source.response.body, abort.signal)
 					: normalizeOpenAIStream(source.response.body, abort.signal);
 	(async () => {
+		let usage = null;
 		try {
 			for await (const event of generator) {
+				if (event?.type === 'done' && event.usage) usage = event.usage;
 				if (!res.write(encodeSseEvent(event))) await new Promise((resolve) => res.once('drain', resolve));
+				if (typeof res.flush === 'function') res.flush();
 			}
 		} catch (err) {
 			if (err?.name !== 'AbortError' && !res.writableEnded) res.write(encodeSseEvent({ type: 'error', message: String(err.message || err).slice(0, 300) }));
 		} finally {
+			try {
+				const provider = budgetProvider(backend);
+				if (provider) await recordProviderUse(tokenEnv(), provider, { usage, headers: source.headers });
+			} catch { /* ledger is best-effort */ }
 			req.off?.('close', onClose);
 			if (!res.writableEnded) res.end();
 		}
@@ -930,10 +998,11 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 	try {
 		const opened = await openChatStream(prompt, messages, maxTokens, backend, tools, abort.signal);
 		if (opened.error) {
+			await accountChatResult(backend, opened);
 			res.status(opened.status || 500).json({ error: opened.data?.error?.message || `API error: ${opened.status}` });
 			return;
 		}
-		pipeSse(req, res, opened, abort);
+		pipeSse(req, res, opened, abort, backend);
 	} catch (err) {
 		if (err?.name === 'AbortError') {
 			if (!res.headersSent) res.status(499).end();
@@ -943,9 +1012,43 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 	}
 }
 
+function chatbotCallLLM(_env, prompt, messages, maxTokens, backend, tools) {
+	return callLLM(prompt, messages, maxTokens, backend, tools);
+}
+
+async function streamPreparedChatbot(req, res, prepared) {
+	const abort = new AbortController();
+	try {
+		const opened = await openChatStream(prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
+		if (opened.error) {
+			res.status(opened.status || 502).json({ error: String(opened.data?.error?.message || 'The chatbot model failed.').slice(0, 300) });
+			return;
+		}
+		pipeSse(req, res, opened, abort, prepared.backend);
+	} catch (err) {
+		if (err?.name === 'AbortError') {
+			if (!res.headersSent) res.status(499).end();
+			return;
+		}
+		if (!res.headersSent) res.status(502).json({ error: err.message || 'The chatbot model failed.' });
+	}
+}
+
 // Tells the client which backends are actually usable, to populate the model dropdown.
 app.get('/api/backends', (req, res) => {
 	res.json({ backends: getAvailableBackends(), default: cloudBackend(LLM_BACKEND) });
+});
+
+app.get('/api/token-budget', async (_req, res) => {
+	try {
+		try { await refreshProviderRemaining(tokenEnv()); }
+		catch { /* show the last saved remaining amounts if a probe throws */ }
+		const report = await publicBudget(tokenEnv(), null, getAvailableBackends());
+		res.set('Cache-Control', 'no-store');
+		res.json(report);
+	} catch (err) {
+		res.status(500).json({ error: err.message || 'Could not read remaining tokens.' });
+	}
 });
 
 app.get('/api/export-expo', async (req, res) => {
@@ -1137,7 +1240,8 @@ app.get('/api/p5-editor/:user/:id', async (req, res) => {
 // Proxy endpoint for the LLM chat backends
 app.post('/api/chat', async (req, res) => {
 	try {
-		const { messages, backend, systemPrompt } = req.body;
+		const { messages, systemPrompt } = req.body;
+		const backend = cloudBackend(req.body?.backend);
 
 		if (!messages || !Array.isArray(messages)) {
 			return res.status(400).json({ error: 'Messages array is required' });
@@ -1155,11 +1259,13 @@ app.post('/api/chat', async (req, res) => {
 		const data = await callLLM(resolved.prompt, messages, 16384, backend, req.body.tools);
 
 		if (data.error) {
+			await accountChatResult(backend, data);
 			return res.status(data.status).json({
 				error: data.data.error?.message || `API error: ${data.status}`
 			});
 		}
 
+		await accountChatResult(backend, data);
 		res.json(data.data);
 
 	} catch (error) {
@@ -1171,7 +1277,8 @@ app.post('/api/chat', async (req, res) => {
 // Error-correction endpoint: takes failing code + error and returns fixed code
 app.post('/api/fix-code', async (req, res) => {
 	try {
-		const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = req.body;
+		const { failingCode, errorMessage, errorStack, attempt, priorFixes, sceneContext } = req.body;
+		const backend = cloudBackend(req.body?.backend);
 
 		if (!failingCode || !errorMessage) {
 			return res.status(400).json({ error: 'failingCode and errorMessage are required' });
@@ -1206,11 +1313,13 @@ app.post('/api/fix-code', async (req, res) => {
 		const data = await callLLM(FIX_CODE_PROMPT, fixMessages, 8192, backend);
 
 		if (data.error) {
+			await accountChatResult(backend, data);
 			return res.status(data.status).json({
 				error: data.data.error?.message || `API error: ${data.status}`
 			});
 		}
 
+		await accountChatResult(backend, data);
 		res.json(data.data);
 
 	} catch (error) {
@@ -1260,9 +1369,31 @@ Always include ONE fenced JSON block tagged theme-json:
 - If the user asks to reset, return cssVars matching a clean dark indigo default.
 `;
 
+app.post('/api/chatbots', async (req, res) => {
+	try {
+		const prepared = prepareChatbotTurn(process.env, req.body, requestClientIp(req));
+		if (prepared.error) return res.status(prepared.error.status).json(prepared.error.body);
+		if (req.body?.stream) {
+			await streamPreparedChatbot(req, res, prepared);
+			return;
+		}
+		const result = await completePreparedChatbot(process.env, prepared, chatbotCallLLM);
+		try {
+			const provider = budgetProvider(prepared.backend);
+			if (result?.body?.usage) await recordProviderUse(tokenEnv(), provider, { usage: result.body.usage });
+			if (result?.headers) await recordProviderUse(tokenEnv(), provider, { headers: result.headers });
+		} catch { /* ledger is best-effort */ }
+		res.status(result.status).json(result.body);
+	} catch (error) {
+		console.error('Chatbot error:', error);
+		if (!res.headersSent) res.status(500).json({ error: error.message || 'The chatbot model failed.' });
+	}
+});
+
 app.post('/api/theme-chat', async (req, res) => {
 	try {
-		const { messages, backend } = req.body;
+		const { messages } = req.body;
+		const backend = cloudBackend(req.body?.backend);
 		if (!messages || !Array.isArray(messages)) {
 			return res.status(400).json({ error: 'Messages array is required' });
 		}
@@ -1272,10 +1403,12 @@ app.post('/api/theme-chat', async (req, res) => {
 		}
 		const data = await callLLM(THEME_SYSTEM_PROMPT, messages, 4096, backend);
 		if (data.error) {
+			await accountChatResult(backend, data);
 			return res.status(data.status).json({
 				error: data.data.error?.message || `API error: ${data.status}`
 			});
 		}
+		await accountChatResult(backend, data);
 		res.json(data.data);
 	} catch (error) {
 		console.error('Theme-chat error:', error);
@@ -1648,7 +1781,7 @@ app.post('/api/community-review', async (req, res) => {
 		if (!body || !Array.isArray(body.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
-		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend), { rateLimit: false });
+		const review = await reviewCommunityUpload(tokenEnv(), body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend), { rateLimit: false });
 		if (!review || review.pass) {
 			return res.json({ pass: true, model: review?.model || 'pre-scan', provider: review?.provider || null });
 		}
@@ -1675,7 +1808,7 @@ app.post('/api/community-scenes', async (req, res) => {
 		if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
-		const review = await reviewCommunityUpload(process.env, sceneData.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
+		const review = await reviewCommunityUpload(tokenEnv(), sceneData.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
 		if (review && !review.pass) return res.status(review.status).json(review.body);
 		const id = newSceneId();
 		const name = sanitizeSceneName(sceneData.name);
@@ -2075,7 +2208,7 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		if (!body || !body.codeBlocks || !Array.isArray(body.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
-		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
+		const review = await reviewCommunityUpload(tokenEnv(), body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
 		if (review && !review.pass) return res.status(review.status).json(review.body);
 		const meta = await findCommunityBlob(id);
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });

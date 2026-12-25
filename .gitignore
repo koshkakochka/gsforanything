@@ -1,5 +1,6 @@
 node_modules
 site-source/certs/
+site-source/token-ledger.json
 __pycache__/
 *.pyc
 .vrclaude.pids

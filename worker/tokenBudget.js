@@ -1,7 +1,7 @@
-// Community token ledger. Providers do not publish a remaining-credit API, so
-// the owner sets a token budget and each chat records the input and output
-// tokens the provider actually reports. Remaining is budget minus used.
-// API keys are never read or returned here.
+// Provider remaining amounts. Each provider API reports a different thing:
+// some send a per-window rate-limit remainder, xAI may also return an
+// account credit balance, and Gemini reports neither. There is no local
+// cap. API keys are never read back to the browser.
 
 export const BUDGET_PROVIDERS = ["anthropic", "openai", "xai", "google"];
 
@@ -12,19 +12,8 @@ export const PROVIDER_LABELS = {
   google: "Google",
 };
 
-// Used on dev only, and only when TOKEN_BUDGET_* is unset and the owner has
-// not stored a budget. Production with no budget stays "unset".
-export const DEV_TOKEN_BUDGETS = {
-  anthropic: 5_000_000,
-  openai: 1_000_000,
-  xai: 1_000_000,
-  google: 1_000_000,
-};
-
 const LEDGER_KEY = "token-ledger:v1";
-// One cheap provider check is reused for a few minutes so opening the page
-// does not send a request to every vendor on every refresh.
-export const CREDIT_PROBE_TTL_MS = 5 * 60 * 1000;
+export const REMAINING_TTL_MS = 60 * 1000;
 
 export function providerErrorText(parsed, fallback = "") {
   const err = parsed && typeof parsed === "object" && "error" in parsed ? parsed.error : parsed;
@@ -38,8 +27,6 @@ export function providerErrorText(parsed, fallback = "") {
 
 export function isCreditError(message) {
   const text = String(message || "").toLowerCase();
-  // Specific provider billing failures only. A scene or a normal answer that
-  // merely says "billing" or "quota" is not an empty account.
   return /no credits|no credits remaining|out of credits|insufficient credit|credit[_ ]balance|credit_balance_too_low|insufficient[_\s-]?quota|billing_hard_limit(?:_reached)?|spending limit|payment required|add credits|purchase more credits|used all available credits|exceeded your current quota|quota exceeded|insufficient funds|resource[_ ]exhausted|resource has been exhausted/.test(text);
 }
 
@@ -74,56 +61,70 @@ export function usageFromProviderBody(parsed) {
   };
 }
 
-function envBudget(env, provider) {
-  const raw = env?.[`TOKEN_BUDGET_${provider.toUpperCase()}`];
-  if (raw == null || raw === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+function headerValue(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === "function") return headers.get(name);
+  const key = Object.keys(headers).find((item) => item.toLowerCase() === name.toLowerCase());
+  const value = key ? headers[key] : null;
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function finiteNumber(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Rate-limit remainders are the current window, not an account balance.
+export function remainingFromHeaders(provider, headers) {
+  if (provider === "anthropic") {
+    const remaining = finiteNumber(headerValue(headers, "anthropic-ratelimit-tokens-remaining"));
+    if (remaining == null) return null;
+    return { remaining, remainingKind: "rate-limit", remainingUnit: "tokens", remainingWindow: "period" };
+  }
+  if (provider === "openai" || provider === "xai") {
+    const remaining = finiteNumber(headerValue(headers, "x-ratelimit-remaining-tokens"));
+    if (remaining == null) return null;
+    return { remaining, remainingKind: "rate-limit", remainingUnit: "tokens", remainingWindow: "minute" };
+  }
+  return null;
+}
+
+// Official GET /v1/api-key docs list key metadata only. If a live response
+// also includes remaining_balance, that is an account credit amount in USD.
+export function remainingFromXaiKey(body) {
+  const remaining = finiteNumber(body?.remaining_balance);
+  if (remaining == null) return null;
+  return { remaining, remainingKind: "account-credit", remainingUnit: "usd", remainingWindow: null };
 }
 
 function emptyRow() {
-  return { used: 0, outOfCredits: false, budgetOverride: null };
+  return { used: 0 };
 }
 
-export function budgetSnapshot({ ledger, env, dev }) {
+function publicRemaining(row) {
+  const remaining = finiteNumber(row?.remaining);
+  const checked = Number.isFinite(Number(row?.remainingCheckedAt)) && Number(row.remainingCheckedAt) > 0;
+  return {
+    remaining: remaining == null ? null : remaining,
+    remainingKind: remaining == null ? null : (row.remainingKind || null),
+    remainingUnit: remaining == null ? null : (row.remainingUnit || null),
+    remainingWindow: remaining == null ? null : (row.remainingWindow || null),
+    remainingChecked: checked,
+  };
+}
+
+export function budgetSnapshot({ ledger } = {}) {
   const book = ledger && typeof ledger === "object" ? ledger : {};
   const providers = {};
-  let total = 0;
-  let anyBudget = false;
   for (const id of BUDGET_PROVIDERS) {
     const row = book[id] && typeof book[id] === "object" ? book[id] : emptyRow();
-    const override = row.budgetOverride == null || row.budgetOverride === "" ? NaN : Number(row.budgetOverride);
-    const fromEnv = envBudget(env, id);
-    let budget = null;
-    let source = "unset";
-    if (Number.isFinite(override) && override >= 0) {
-      budget = Math.floor(override);
-      source = "owner";
-    } else if (fromEnv != null) {
-      budget = fromEnv;
-      source = "env";
-    } else if (dev && DEV_TOKEN_BUDGETS[id] != null) {
-      budget = DEV_TOKEN_BUDGETS[id];
-      source = "default";
-    }
-    const used = Number.isFinite(Number(row.used)) && Number(row.used) > 0 ? Math.round(Number(row.used)) : 0;
-    const outOfCredits = !!row.outOfCredits;
-    const remaining = budget == null ? null : Math.max(0, budget - used);
-    const shown = outOfCredits ? 0 : remaining;
-    if (shown != null) {
-      total += shown;
-      anyBudget = true;
-    }
     providers[id] = {
       label: PROVIDER_LABELS[id],
-      budget,
-      used,
-      remaining: shown,
-      outOfCredits,
-      source,
+      ...publicRemaining(row),
     };
   }
-  return { total: anyBudget ? total : null, providers };
+  return { providers };
 }
 
 export function modelsFromBackends(backends, providers) {
@@ -136,46 +137,43 @@ export function modelsFromBackends(backends, providers) {
       provider,
       label: row.label,
       remaining: row.remaining,
-      outOfCredits: row.outOfCredits,
+      remainingKind: row.remainingKind,
+      remainingUnit: row.remainingUnit,
+      remainingWindow: row.remainingWindow,
+      remainingChecked: row.remainingChecked,
     };
   }
   return models;
 }
 
-export function applyLedgerChange(ledger, provider, { tokens = 0, outOfCredits = false, budgetOverride, resetUsed = false, clearOutOfCredits = false, probedAt } = {}) {
+export function applyLedgerChange(ledger, provider, { tokens = 0, resetUsed = false, remainingObservation, remainingCheckedAt } = {}) {
   const book = ledger && typeof ledger === "object" ? { ...ledger } : {};
   const prev = book[provider] && typeof book[provider] === "object" ? book[provider] : emptyRow();
   const next = {
     used: resetUsed ? 0 : (Number(prev.used) > 0 ? Math.round(Number(prev.used)) : 0),
-    outOfCredits: !!prev.outOfCredits,
-    budgetOverride: prev.budgetOverride == null ? null : prev.budgetOverride,
-    probedAt: Number.isFinite(Number(prev.probedAt)) ? Number(prev.probedAt) : null,
+    remaining: prev.remaining == null ? null : prev.remaining,
+    remainingKind: prev.remainingKind || null,
+    remainingUnit: prev.remainingUnit || null,
+    remainingWindow: prev.remainingWindow || null,
+    remainingObservedAt: Number.isFinite(Number(prev.remainingObservedAt)) ? Number(prev.remainingObservedAt) : null,
+    remainingCheckedAt: Number.isFinite(Number(prev.remainingCheckedAt)) ? Number(prev.remainingCheckedAt) : null,
   };
   if (tokens > 0) next.used += Math.round(tokens);
-  if (outOfCredits) next.outOfCredits = true;
-  if (clearOutOfCredits) next.outOfCredits = false;
-  if (budgetOverride != null) next.budgetOverride = budgetOverride;
-  if (probedAt != null) next.probedAt = probedAt;
+  if (remainingObservation) {
+    next.remaining = remainingObservation.remaining;
+    next.remainingKind = remainingObservation.remainingKind || null;
+    next.remainingUnit = remainingObservation.remainingUnit || null;
+    next.remainingWindow = remainingObservation.remainingWindow || null;
+    next.remainingObservedAt = remainingCheckedAt || Date.now();
+  } else if (remainingCheckedAt && remainingObservation === null) {
+    next.remaining = null;
+    next.remainingKind = null;
+    next.remainingUnit = null;
+    next.remainingWindow = null;
+  }
+  if (remainingCheckedAt) next.remainingCheckedAt = remainingCheckedAt;
   book[provider] = next;
   return book;
-}
-
-export function creditProbeFresh(row, now = Date.now(), ttl = CREDIT_PROBE_TTL_MS) {
-  const t = Number(row?.probedAt);
-  return Number.isFinite(t) && t > 0 && now - t < ttl;
-}
-
-/**
- * Ledger patch for one probe result. A billing error marks the provider
- * exhausted. A successful check clears that. Any other failure (a rejected
- * probe request, a timeout, a 5xx) is not evidence the account is empty, so
- * a previously stored exhausted flag is dropped instead of kept forever.
- */
-export function probeLedgerPatch(result) {
-  if (!result || result.skip) return null;
-  if (result.exhausted) return { outOfCredits: true };
-  if (result.ok) return { clearOutOfCredits: true, tokens: usageTokens(result.usage) };
-  return { clearOutOfCredits: true };
 }
 
 async function readLedger(env) {
@@ -195,67 +193,114 @@ async function writeLedger(env, book) {
   await env.SCENES.put(LEDGER_KEY, JSON.stringify(book));
 }
 
-export async function recordProviderUse(env, provider, { usage, creditError, budgetOverride, resetUsed, clearOutOfCredits } = {}) {
+export async function recordProviderUse(env, provider, { usage, resetUsed, headers, remainingObservation } = {}) {
   if (!BUDGET_PROVIDERS.includes(provider)) return;
   const tokens = usageTokens(usage);
-  const flag = creditError === true || (!!creditError && isCreditError(creditError));
-  // A later successful call means the account has credits again.
-  const clear = !!clearOutOfCredits || (tokens > 0 && !flag);
-  if (!tokens && !flag && !clear && budgetOverride == null && !resetUsed) return;
+  const observed = remainingObservation || remainingFromHeaders(provider, headers);
+  if (!tokens && !resetUsed && !observed) return;
+  const now = Date.now();
   const book = applyLedgerChange(await readLedger(env), provider, {
     tokens,
-    outOfCredits: flag,
-    budgetOverride,
     resetUsed,
-    clearOutOfCredits: clear,
+    remainingObservation: observed || undefined,
+    remainingCheckedAt: observed ? now : undefined,
   });
   await writeLedger(env, book);
 }
 
-// probe(provider) returns { skip }, { ok, usage }, { exhausted }, or { ok: false }.
-// A fresh result is kept for CREDIT_PROBE_TTL_MS so page loads share one check.
-export async function refreshCreditProbes(env, probe) {
-  if (!env?.SCENES || typeof probe !== "function") return;
+function providerKey(env, provider) {
+  if (provider === "anthropic") return env?.CLAUDE_API_KEY || "";
+  if (provider === "openai") return env?.OPENAI_API_KEY || "";
+  if (provider === "xai") return env?.XAI_API_KEY || "";
+  if (provider === "google") return env?.GEMINI_API_KEY || "";
+  return "";
+}
+
+function remainingFresh(row, now = Date.now(), ttl = REMAINING_TTL_MS) {
+  const t = Number(row?.remainingCheckedAt);
+  return Number.isFinite(t) && t > 0 && now - t < ttl;
+}
+
+async function probeProviderRemaining(env, provider, fetchImpl) {
+  const key = providerKey(env, provider);
+  if (!key) return { skip: true };
+  const signal = AbortSignal.timeout(12000);
+  if (provider === "xai") {
+    const keyRes = await fetchImpl("https://api.x.ai/v1/api-key", {
+      method: "GET",
+      signal,
+      headers: { authorization: `Bearer ${key}` },
+    });
+    const keyBody = await keyRes.json().catch(() => null);
+    const credit = remainingFromXaiKey(keyBody);
+    if (credit) return { observation: credit };
+    const models = await fetchImpl("https://api.x.ai/v1/models", {
+      method: "GET",
+      signal,
+      headers: { authorization: `Bearer ${key}` },
+    });
+    return { observation: remainingFromHeaders("xai", models.headers) };
+  }
+  if (provider === "openai") {
+    const res = await fetchImpl("https://api.openai.com/v1/models", {
+      method: "GET",
+      signal,
+      headers: { authorization: `Bearer ${key}` },
+    });
+    return { observation: remainingFromHeaders("openai", res.headers) };
+  }
+  if (provider === "anthropic") {
+    const res = await fetchImpl("https://api.anthropic.com/v1/models", {
+      method: "GET",
+      signal,
+      headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
+    });
+    return { observation: remainingFromHeaders("anthropic", res.headers) };
+  }
+  if (provider === "google") {
+    await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`, {
+      method: "GET",
+      signal,
+    });
+    return { observation: null };
+  }
+  return { skip: true };
+}
+
+export async function refreshProviderRemaining(env, fetchImpl = fetch) {
+  if (!env?.SCENES) return;
   const ledger = await readLedger(env);
   const now = Date.now();
-  const due = BUDGET_PROVIDERS.filter((id) => !creditProbeFresh(ledger[id], now));
+  const due = BUDGET_PROVIDERS.filter((id) => providerKey(env, id) && !remainingFresh(ledger[id], now));
   if (!due.length) return;
   const results = await Promise.all(due.map(async (id) => {
     try {
-      return { id, ...(await probe(id) || {}) };
+      return { id, ...(await probeProviderRemaining(env, id, fetchImpl) || {}) };
     } catch {
-      return { id, ok: false };
+      return { id, observation: null };
     }
   }));
   let book = ledger;
   let changed = false;
   for (const result of results) {
-    const patch = probeLedgerPatch(result);
-    if (!patch) continue;
+    if (result.skip) continue;
     changed = true;
-    book = applyLedgerChange(book, result.id, { ...patch, probedAt: now });
+    book = applyLedgerChange(book, result.id, {
+      remainingObservation: result.observation || null,
+      remainingCheckedAt: now,
+    });
   }
   if (changed) await writeLedger(env, book);
 }
 
-export function isDevRequest(env, request) {
-  if (env?.GS_ENV === "dev") return true;
-  try {
-    return new URL(request.url).hostname === "dev.gsforanything.com";
-  } catch {
-    return false;
+export async function publicBudget(env, _request, backends) {
+  const ledger = await readLedger(env);
+  const snap = budgetSnapshot({ ledger });
+  const models = modelsFromBackends(backends, snap.providers);
+  const used = new Set(Object.values(models).map((row) => row.provider));
+  const providers = {};
+  for (const [id, row] of Object.entries(snap.providers)) {
+    if (used.has(id)) providers[id] = row;
   }
-}
-
-// Provider rows for callers that need to skip an exhausted account before
-// they spend a request. Remaining is null when no budget is configured.
-export async function communityBudgetProviders(env) {
-  const ledger = await readLedger(env);
-  return budgetSnapshot({ ledger, env, dev: env?.GS_ENV === "dev" }).providers;
-}
-
-export async function publicBudget(env, request, backends) {
-  const ledger = await readLedger(env);
-  const snap = budgetSnapshot({ ledger, env, dev: isDevRequest(env, request) });
-  return { ...snap, models: modelsFromBackends(backends, snap.providers) };
+  return { providers, models };
 }

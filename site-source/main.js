@@ -35,7 +35,6 @@ import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { installAccountUi } from './userAccountUi.js';
-import { tokenPillView, tokenRowIsEmpty, tokenStatusText } from './tokenBudgetUi.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -691,7 +690,7 @@ function backendProvider(id) {
 	if (/^openai/.test(id || '')) return 'openai';
 	if (/^grok/.test(id || '')) return 'xai';
 	if (/^gemini/.test(id || '')) return 'gemini';
-	return 'claude';
+	return 'openai';
 }
 
 /** Human-readable name for the currently selected model/provider. */
@@ -6098,8 +6097,6 @@ async function sendThemeChat(queued) {
 			return;
 		}
 		sceneAgent()?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
-		const themeBlocked = tokenBlockMessage(selectedBackend);
-		if (themeBlocked) throw new Error(themeBlocked);
 		themeAbort = new AbortController();
 		syncThemeSendButton();
 		let appliedThemes = 0;
@@ -6169,7 +6166,6 @@ async function sendThemeChat(queued) {
 		themeChatLoading = false;
 		syncThemeSendButton();
 		renderDomChat();
-		void refreshTokenBudget();
 		pumpThemeSendQueue();
 	}
 }
@@ -7955,9 +7951,6 @@ async function sendMessage(userMessage, queued) {
 			updateStatus('Waiting for external agent...', '');
 			return;
 		}
-		const blocked = tokenBlockMessage(selectedBackend);
-		if (blocked) throw new Error(blocked);
-
 		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 		if (typeof notedUser[0]?.content === 'string') sceneAgent()?.mirror('user', notedUser[0].content);
 
@@ -8049,7 +8042,14 @@ async function sendMessage(userMessage, queued) {
 				bubble.content = liveSceneDisplay(bubble.raw);
 				streamCodePreview = openVrExecPreview(bubble.raw);
 				sceneStreamLive = true;
-				renderDomChat();
+				// Theme chat writes each token into the existing bubble. Rebuilding
+				// the whole transcript on every token makes Scene replies look like
+				// they arrived in one lump, especially while a vr-exec fence is open.
+				const liveText = desktopChatMessages?.querySelector('.dchat-msg.assistant.streaming .dchat-msg-text');
+				if (liveText) {
+					fillChatBubbleText(liveText, bubble.content, bubble.executedBlocks, bubble.execBlockUi);
+					desktopChatMessages.scrollTop = desktopChatMessages.scrollHeight;
+				} else renderDomChat();
 				syncCodeEditorFromState({ force: false });
 			};
 			for await (const event of sceneEvents()) {
@@ -8188,7 +8188,6 @@ async function sendMessage(userMessage, queued) {
 			streamCodePreview = null;
 			syncSceneSendButtons();
 			renderDomChat();
-			void refreshTokenBudget();
 			pumpSceneSendQueue();
 		}
 		syncRerunButton();
@@ -11920,38 +11919,14 @@ async function initModelSelect() {
 		}
 		agentLink?.syncBackend(selectedBackend);
 		syncThemeAgentNote();
-		void refreshTokenBudget();
 	} catch (err) {
 		console.error('Failed to load /api/backends:', err);
 	}
 }
 
-let tokenBudget = null;
-
-function tokenBlockMessage(backendId) {
-	const fig = tokenBudget?.models?.[backendId];
-	if (!fig) return '';
-	if (fig.outOfCredits) return `${fig.label} is out of credits, so this model can't reply until that account has funds again.`;
-	if (fig.remaining === 0) return `${fig.label} has used the community token budget.`;
-	return '';
-}
-
-function budgetProviderId(provider) {
-	if (provider === 'claude') return 'anthropic';
-	if (provider === 'gemini') return 'google';
-	return provider || '';
-}
-
-function providerBudgetRow(provider) {
-	const id = budgetProviderId(provider);
-	return tokenBudget?.providers?.[id] || null;
-}
-
 function providerGroupLabel(provider, fallback) {
-	const row = providerBudgetRow(provider);
-	const name = row?.label || fallback || provider || 'Models';
-	const status = tokenStatusText(row);
-	return status ? `${name} · ${status}` : name;
+	const names = { claude: 'Anthropic', openai: 'OpenAI', xai: 'xAI', gemini: 'Google', google: 'Google' };
+	return names[provider] || fallback || provider || 'Models';
 }
 
 function regroupModelSelect(sel) {
@@ -12003,81 +11978,7 @@ function regroupModelSelect(sel) {
 	if ([...sel.options].some((opt) => opt.value === value)) sel.value = value;
 }
 
-function paintTokenBudget() {
-	const pill = document.getElementById('gs-token-pill');
-	const list = document.getElementById('gs-token-list');
-	const selected = desktopModelSelect?.selectedOptions?.[0];
-	const selectedRow = providerBudgetRow(selected?.dataset.gsProvider || backendProviders[desktopModelSelect?.value] || '');
-	if (pill) {
-		const view = tokenPillView(selectedRow);
-		pill.textContent = view.text;
-		pill.dataset.state = view.empty ? 'empty' : '';
-		pill.title = 'Shared token pool for the selected model’s provider. Open for each provider.';
-	}
-	if (list) {
-		list.innerHTML = '';
-		for (const row of Object.values(tokenBudget?.providers || {})) {
-			const li = document.createElement('li');
-			const name = document.createElement('span');
-			name.textContent = row.label;
-			const rest = document.createElement('span');
-			const status = tokenStatusText(row) || 'not set';
-			rest.textContent = status;
-			if (tokenRowIsEmpty(row)) rest.className = 'out';
-			li.append(name, rest);
-			list.appendChild(li);
-		}
-	}
-	for (const sel of [desktopModelSelect, document.getElementById('gs-chatbots-model'), document.getElementById('gs-merge-model')]) {
-		if (!sel) continue;
-		if (!sel.querySelector('optgroup') && sel.options.length) regroupModelSelect(sel);
-		for (const group of sel.querySelectorAll('optgroup')) {
-			group.label = providerGroupLabel(group.dataset.gsProvider, group.dataset.gsProvider);
-		}
-		for (const opt of sel.options) {
-			const base = opt.dataset.gsLabel;
-			if (!base || opt.disabled) continue;
-			opt.textContent = base;
-		}
-	}
-}
-
-async function refreshTokenBudget() {
-	try {
-		const res = await fetch('/api/token-budget', { cache: 'no-store' });
-		if (!res.ok) return;
-		tokenBudget = await res.json();
-		paintTokenBudget();
-	} catch { /* budget display is optional */ }
-}
-
-window.gsRefreshTokenBudget = refreshTokenBudget;
-window.gsTokenBlockMessage = tokenBlockMessage;
 window.gsRegroupModelSelect = regroupModelSelect;
-
-function initTokenPill() {
-	const pill = document.getElementById('gs-token-pill');
-	const pop = document.getElementById('gs-token-pop');
-	if (!pill || !pop) return;
-	pill.addEventListener('click', (event) => {
-		event.stopPropagation();
-		const open = pop.hidden;
-		pop.hidden = !open;
-		pill.setAttribute('aria-expanded', open ? 'true' : 'false');
-	});
-	document.addEventListener('click', (event) => {
-		if (pop.hidden) return;
-		if (event.target instanceof Node && document.getElementById('gs-token-wrap')?.contains(event.target)) return;
-		pop.hidden = true;
-		pill.setAttribute('aria-expanded', 'false');
-	});
-	document.addEventListener('keydown', (event) => {
-		if (event.key !== 'Escape' || pop.hidden) return;
-		pop.hidden = true;
-		pill.setAttribute('aria-expanded', 'false');
-	});
-}
-initTokenPill();
 
 desktopModelSelect?.addEventListener('change', () => {
 	const next = desktopModelSelect.value;
@@ -12085,7 +11986,6 @@ desktopModelSelect?.addEventListener('change', () => {
 	selectedBackend = next;
 	agentLink?.syncBackend(selectedBackend);
 	syncThemeAgentNote();
-	paintTokenBudget();
 });
 
 let agentSceneRevision = 0;

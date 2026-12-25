@@ -16,9 +16,10 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { createSecurityExhaustedCache, reviewCommunityUpload, SECURITY_REVIEW_POOL, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
-import { isCreditError, providerErrorText, publicBudget, recordProviderUse, refreshCreditProbes, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
+import { providerErrorText, publicBudget, recordProviderUse, refreshProviderRemaining, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
+import { DEFAULT_CLOUD_BACKEND, exposedBackendEntries, resolvePublicBackend } from "../site-source/llmBackends.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from "../site-source/expoExport.js";
 import { forgetUserScene, handleAuthRequest, readSessionUser, rememberUserScene, sceneOwnedByUser } from "../site-source/userAccounts.js";
@@ -59,7 +60,7 @@ function newModelAssetId() {
 // handles /api/*, /primaryMCP (hosted MCP), the /s/:id and /e/:id share
 // routes, and redirects the retired /embed/:id route to /s/:id.
 
-const LLM_BACKEND_DEFAULT = "openai-sol";
+const LLM_BACKEND_DEFAULT = DEFAULT_CLOUD_BACKEND;
 const OPENAI_MODEL_DEFAULT = "gpt-6-astra";
 const OPENAI_SOL_MODEL = "gpt-6.1-sol";
 const FABLE_THINKING_BUDGET = 4096;
@@ -114,122 +115,38 @@ const BACKENDS = {
   agent: { provider: "agent", label: "External agent (Claude Code, Grok, …)" },
 };
 
-// A saved "ollama" choice is no longer in the menu. Use the configured
-// default cloud model so that request still gets an answer.
+// Public requests only use exposed models. Hidden or unknown ids fall back
+// to GPT 6.1 Sol. callLLM still accepts hidden catalog keys for scene review.
 function cloudBackend(requested, fallback) {
-  const fb = String(fallback || LLM_BACKEND_DEFAULT).toLowerCase();
-  const safe = fb === "ollama" || fb === "agent" ? LLM_BACKEND_DEFAULT : fb;
-  const chosen = String(requested || safe).toLowerCase();
-  return chosen === "ollama" ? safe : chosen;
+  return resolvePublicBackend(requested, fallback || LLM_BACKEND_DEFAULT);
+}
+
+function callBackend(requested, fallback) {
+  const chosen = String(requested || cloudBackend("", fallback)).toLowerCase();
+  if (chosen === "ollama") return cloudBackend("", fallback);
+  if (chosen === "agent") return "agent";
+  if (BACKENDS[chosen]) return chosen;
+  return cloudBackend("", fallback);
 }
 
 function budgetProvider(backend, env) {
   const chosen = cloudBackend(backend, env?.LLM_BACKEND);
   if (chosen === "agent") return null;
-  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "claude") return "anthropic";
   if (entry.provider === "openai" || entry.provider === "xai") return entry.provider;
   if (entry.provider === "gemini") return "google";
   return null;
 }
 
-async function readProbeResponse(res) {
-  if (res.ok) {
-    const parsed = await res.json().catch(() => ({}));
-    return { ok: true, usage: usageFromProviderBody(parsed) };
-  }
-  const text = await res.text();
-  let parsed = null;
-  try { parsed = JSON.parse(text); } catch { parsed = null; }
-  const message = providerErrorText(parsed, text);
-  if (res.status === 402 || isCreditError(message)) return { exhausted: true };
-  return { ok: false, status: res.status };
-}
-
-function openAiProbeRequest(env, signal, maxCompletionTokens) {
-  return fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    signal,
-    headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-    body: JSON.stringify({
-      model: OPENAI_SOL_MODEL,
-      // A 1-token cap is rejected by this model (the completion never
-      // finishes). That 400 is not a billing error, but it used to leave a
-      // stored "exhausted" flag in place. Match a request the key can complete.
-      max_completion_tokens: maxCompletionTokens,
-      messages: [
-        { role: "system", content: "Reply with ok." },
-        { role: "user", content: "ok" },
-      ],
-    }),
-  });
-}
-
-async function probeProviderCredit(env, provider) {
-  const signal = AbortSignal.timeout(12000);
-  let res;
-  if (provider === "openai") {
-    if (!env.OPENAI_API_KEY) return { skip: true };
-    let outcome = await readProbeResponse(await openAiProbeRequest(env, signal, 64));
-    if (outcome.ok === false && outcome.status === 400) {
-      outcome = await readProbeResponse(await openAiProbeRequest(env, signal, 1024));
-    }
-    return outcome;
-  } else if (provider === "xai") {
-    if (!env.XAI_API_KEY) return { skip: true };
-    res = await fetch("https://api.x.ai/v1/chat/completions", {
-      method: "POST",
-      signal,
-      headers: { "content-type": "application/json", authorization: `Bearer ${env.XAI_API_KEY}` },
-      body: JSON.stringify({
-        model: "grok-4.3",
-        max_tokens: 1,
-        messages: [{ role: "user", content: "hi" }],
-      }),
-    });
-  } else if (provider === "google") {
-    if (!env.GEMINI_API_KEY) return { skip: true };
-    res = await fetch(geminiUrl(GEMINI_FLASH_MODEL, false), {
-      method: "POST",
-      signal,
-      headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: "hi" }] }],
-        generationConfig: { maxOutputTokens: 16, thinkingConfig: { thinkingLevel: "minimal" } },
-      }),
-    });
-  } else if (provider === "anthropic") {
-    if (!env.CLAUDE_API_KEY) return { skip: true };
-    res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      signal,
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": env.CLAUDE_API_KEY,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: "claude-haiku-5-5",
-        max_tokens: 1,
-        messages: [{ role: "user", content: "hi" }],
-      }),
-    });
-  } else {
-    return { skip: true };
-  }
-  return readProbeResponse(res);
-}
-
 async function accountChatResult(env, backend, result) {
   const provider = budgetProvider(backend, env);
   if (!provider || !result) return;
   try {
-    if (result.error) {
-      const message = providerErrorText(result.data, "");
-      if (isCreditError(message)) await recordProviderUse(env, provider, { creditError: message });
-      return;
-    }
-    await recordProviderUse(env, provider, { usage: result.data?.usage });
+    await recordProviderUse(env, provider, {
+      usage: result.error ? undefined : result.data?.usage,
+      headers: result.headers,
+    });
   } catch { /* ledger is best-effort */ }
 }
 
@@ -243,7 +160,7 @@ function providerHasKey(provider, env) {
 
 function getAvailableBackends(env) {
   const out = {};
-  for (const [id, b] of Object.entries(BACKENDS)) {
+  for (const [id, b] of exposedBackendEntries(BACKENDS)) {
     const available = providerHasKey(b.provider, env);
     out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
   }
@@ -289,7 +206,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
   } catch {
     throw new Error(`Invalid JSON response: ${text.slice(0, 200)}`);
   }
-  if (res.status >= 400) return { error: true, status: res.status, data: parsed };
+  if (res.status >= 400) return { error: true, status: res.status, data: parsed, headers: res.headers };
   const usage = usageFromProviderBody(parsed);
   const toolCalls = toolCallsFromAnthropic(parsed);
   if (toolCalls.length) parsed.toolCalls = toolCalls;
@@ -300,7 +217,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     }
   }
   if (usage) parsed.usage = usage;
-  return { error: false, data: parsed };
+  return { error: false, data: parsed, headers: res.headers };
 }
 
 async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools) {
@@ -330,12 +247,12 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
     throw new Error(`Invalid JSON response from ${label}: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) {
-    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } }, headers: res.headers };
   }
   const toolCalls = toolCallsFromChatCompletion(parsed);
   const answer = parsed.choices?.[0]?.message?.content || "";
   const usage = usageFromProviderBody(parsed);
-  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) }, headers: res.headers };
 }
 
 async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -362,11 +279,11 @@ async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, mo
     throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) {
-    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } }, headers: res.headers };
   }
   const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
   const usage = usageFromProviderBody(parsed);
-  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) }, headers: res.headers };
 }
 
 async function callGeminiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -383,9 +300,9 @@ async function callGeminiAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     throw new Error(`Invalid JSON response from Gemini: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) {
-    return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } } };
+    return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } }, headers: res.headers };
   }
-  return { error: false, data: normalizeGeminiResponse(parsed) };
+  return { error: false, data: normalizeGeminiResponse(parsed), headers: res.headers };
 }
 
 function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -403,7 +320,7 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
   if (toolDefs.length) {
     systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
   }
-  const chosen = cloudBackend(backend, env.LLM_BACKEND);
+  const chosen = callBackend(backend, env.LLM_BACKEND);
   if (chosen === "agent") {
     return Promise.resolve({
       error: true,
@@ -411,8 +328,8 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
       data: { error: { message: "External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session." } },
     });
   }
-  // Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
-  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  // Unknown keys fall back to GPT 6.1 Sol.
+  const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "openai") {
     if (!env.OPENAI_API_KEY) {
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } });
@@ -473,7 +390,6 @@ function communityReviewCall(env, request) {
     llm,
     options: {
       recordLedger: !force,
-      ...(force ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
     },
   };
 }
@@ -501,15 +417,15 @@ async function classifyStreamResponse(res, kind) {
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
     const message = providerErrorText(parsed, text) || `API error: ${res.status}`;
-    return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+    return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } }, headers: res.headers };
   }
   const ct = (res.headers.get("content-type") || "").toLowerCase();
   if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
     const parsed = await res.json();
     const normalized = kind === "anthropic" ? normalizedAnthropic(parsed) : kind === "responses" ? normalizedResponses(parsed) : kind === "gemini" ? normalizeGeminiResponse(parsed) : normalizedOpenAI(parsed);
-    return { legacy: eventsFromLegacyChat(normalized) };
+    return { legacy: eventsFromLegacyChat(normalized), headers: res.headers };
   }
-  return { kind, response: res };
+  return { kind, response: res, headers: res.headers };
 }
 
 function normalizedResponses(parsed) {
@@ -601,9 +517,9 @@ async function openChatStream(env, systemPrompt, messages, maxTokens, backend, t
   if (toolDefs.length) {
     systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
   }
-  const chosen = cloudBackend(backend, env.LLM_BACKEND);
+  const chosen = callBackend(backend, env.LLM_BACKEND);
   if (chosen === "agent") return callLLM(env, systemPrompt, messages, maxTokens, chosen, []);
-  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "openai") {
     if (!env.OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } };
     const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
@@ -629,7 +545,6 @@ function sseResponse(source, abort, request, env, provider) {
   const body = new ReadableStream({
     async start(controller) {
       let usage = null;
-      let creditError = "";
       try {
         const events = source.legacy
           ? source.legacy
@@ -644,18 +559,16 @@ function sseResponse(source, abort, request, env, provider) {
               : normalizeOpenAIStream(source.response.body, abort.signal);
         for await (const event of events) {
           if (event?.type === "done" && event.usage) usage = event.usage;
-          if (event?.type === "error" && isCreditError(event.message)) creditError = event.message;
           controller.enqueue(encoder.encode(encodeSseEvent(event)));
         }
       } catch (err) {
         if (err?.name !== "AbortError") {
           const message = String(err.message || err).slice(0, 300);
-          if (isCreditError(message)) creditError = message;
           try { controller.enqueue(encoder.encode(encodeSseEvent({ type: "error", message }))); } catch { /* closed */ }
         }
       } finally {
         try {
-          if (provider) await recordProviderUse(env, provider, { usage, creditError });
+          if (provider) await recordProviderUse(env, provider, { usage, headers: source.headers });
         } catch { /* ledger is best-effort */ }
         request.signal.removeEventListener("abort", onAbort);
         try { controller.close(); } catch { /* closed */ }
@@ -1017,33 +930,23 @@ async function handleApi(request, env) {
   }
 
   if (path === "/api/token-budget" && method === "GET") {
-    try { await refreshCreditProbes(env, (provider) => probeProviderCredit(env, provider)); }
-    catch { /* show the last saved ledger if a probe throws */ }
+    try { await refreshProviderRemaining(env); }
+    catch { /* show the last saved remaining amounts if a probe throws */ }
     const report = await publicBudget(env, request, getAvailableBackends(env));
     return json(report, 200, { "cache-control": "no-store" });
   }
 
   if (path === "/api/token-budget" && method === "POST") {
     const admin = env.TOKEN_BUDGET_ADMIN;
-    if (!admin) return json({ error: "Budget admin is not configured. Set TOKEN_BUDGET_* env vars instead." }, 404);
+    if (!admin) return json({ error: "Budget admin is not configured." }, 404);
     const got = request.headers.get("x-gs-budget-admin") || "";
     if (got.length !== String(admin).length) return json({ error: "Unauthorized" }, 401);
     let diff = 0;
     for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ String(admin).charCodeAt(i);
     if (diff !== 0) return json({ error: "Unauthorized" }, 401);
     const body = await readJsonBody(request);
-    if (!body || !BUDGET_PROVIDERS.includes(body.provider)) return json({ error: "provider must be anthropic, openai, or xai" }, 400);
-    let budgetOverride;
-    if (body.budget != null) {
-      const n = Number(body.budget);
-      if (!Number.isFinite(n) || n < 0 || n > 1e12) return json({ error: "budget must be a token count" }, 400);
-      budgetOverride = Math.floor(n);
-    }
-    await recordProviderUse(env, body.provider, {
-      budgetOverride,
-      resetUsed: !!body.resetUsed,
-      clearOutOfCredits: body.clearOutOfCredits !== false && (budgetOverride != null || !!body.resetUsed),
-    });
+    if (!body || !BUDGET_PROVIDERS.includes(body.provider)) return json({ error: "provider must be anthropic, openai, xai, or google" }, 400);
+    await recordProviderUse(env, body.provider, { resetUsed: !!body.resetUsed });
     const report = await publicBudget(env, request, getAvailableBackends(env));
     return json(report);
   }
@@ -1104,7 +1007,7 @@ async function handleApi(request, env) {
     try {
       const provider = budgetProvider(prepared.backend, env);
       if (result?.body?.usage) await recordProviderUse(env, provider, { usage: result.body.usage });
-      if (result?.body?.error && isCreditError(providerErrorText(result.body))) await recordProviderUse(env, provider, { creditError: providerErrorText(result.body) });
+      if (result?.headers) await recordProviderUse(env, provider, { headers: result.headers });
     } catch { /* ledger is best-effort */ }
     return json(result.body, result.status);
   }
@@ -1125,10 +1028,13 @@ async function handleApi(request, env) {
         }
         const maxTokens = path === "/api/chat" ? 16384 : 4096;
         const tools = path === "/api/chat" && Array.isArray(body.tools) ? body.tools : [];
-        if (body.stream) return streamChat(env, { prompt, messages: body.messages, maxTokens, backend: body.backend, tools }, request);
-        data = await callLLM(env, prompt, body.messages, maxTokens, body.backend, tools);
+        const backend = cloudBackend(body.backend, env.LLM_BACKEND);
+        if (body.stream) return streamChat(env, { prompt, messages: body.messages, maxTokens, backend, tools }, request);
+        data = await callLLM(env, prompt, body.messages, maxTokens, backend, tools);
+        body.backend = backend;
       } else {
-        const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = body;
+        const { failingCode, errorMessage, errorStack, attempt, priorFixes, sceneContext } = body;
+        const backend = cloudBackend(body.backend, env.LLM_BACKEND);
         if (!failingCode || !errorMessage) return json({ error: "failingCode and errorMessage are required" }, 400);
         let userContent = `The following vr-exec code block failed to execute.\n\n`;
         userContent += `**Error:** \`${errorMessage}\`\n`;
@@ -1149,6 +1055,7 @@ async function handleApi(request, env) {
           userContent += `\n\n${sceneContext.slice(0, 8000)}`;
         }
         data = await callLLM(env, FIX_CODE_PROMPT, [{ role: "user", content: userContent }], 8192, backend);
+        body.backend = backend;
       }
       if (data.error) {
         await accountChatResult(env, body.backend, data);
@@ -1449,7 +1356,6 @@ async function handleApi(request, env) {
       trace: true,
       attempts: [],
       fetch: remoteSourceFetch(env, request),
-      ...(mode === "failover" ? { providerRows: { openai: { remaining: 1000 }, anthropic: { remaining: 1000 }, xai: { remaining: 1000 } } } : {}),
     });
     return json({
       mode,
