@@ -1,13 +1,13 @@
 // Upload gate. A fast scanner always runs. When any community AI provider
-// has a key, one of them must return a verdict. If the first is out of
-// tokens, quota, or credits, the next provider that still has tokens is
-// tried. The upload is blocked when every provider is out, or when a
-// provider answers and the scene is unsafe. No keys means the scanner
-// alone decides, so local tests still pass. Keys are never logged.
+// has a key, one of them must return a verdict. If the first provider
+// returns a quota or credit error, the next provider is tried. The upload
+// is blocked when every provider is out, or when a provider answers and
+// the scene is unsafe. No keys means the scanner alone decides, so local
+// tests still pass. Keys are never logged.
 
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
 import { SECURITY_REVIEW_MODEL, SECURITY_REVIEW_PROMPT, findingsBeyondRemoteLoads, groundedFindings, parseSecurityVerdict, scanSceneCode, sceneSource } from "../site-source/sceneSecurity.js";
-import { communityBudgetProviders, isCreditError, providerErrorText, recordProviderUse } from "./tokenBudget.js";
+import { isCreditError, providerErrorText, recordProviderUse } from "./tokenBudget.js";
 import { formatRemoteReview, loadRemoteSources } from "./remoteSources.js";
 
 // Kept in sync with site-source/communityUploadError.js (the dialog copy).
@@ -51,12 +51,6 @@ function providerHasKey(provider, env) {
 	if (provider === "xai") return !!env?.XAI_API_KEY;
 	if (provider === "anthropic") return !!env?.CLAUDE_API_KEY;
 	return false;
-}
-
-function budgetBlocks(row) {
-	if (!row) return false;
-	if (row.outOfCredits) return true;
-	return row.remaining != null && Number(row.remaining) <= 0;
 }
 
 const CREDIT_CODE_RE = /insufficient_quota|billing_hard_limit_reached|credit_balance_too_low/;
@@ -181,17 +175,13 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	const pool = Array.isArray(options.pool) ? options.pool : SECURITY_REVIEW_POOL;
 	const configured = pool.filter((slot) => providerHasKey(slot.provider, env));
 	if (typeof callLLM !== "function" || !configured.length) return null;
-	const rows = options.providerRows || await communityBudgetProviders(env).catch(() => ({}));
 	const cache = options.cache || sharedExhausted;
-	// Recently exhausted providers go last. A stored out-of-credits flag is
-	// tried only after the others fail, so one stale flag cannot skip the pool.
+	// Recently exhausted providers go last so a live account is tried first.
 	const ordered = [...configured].sort((a, b) => Number(cache.blocked(a.provider)) - Number(cache.blocked(b.provider)));
-	const primary = ordered.filter((slot) => !budgetBlocks(rows?.[slot.provider]));
-	const fallback = ordered.filter((slot) => budgetBlocks(rows?.[slot.provider]));
 	const pieces = reviewPieces(codeBlocks);
 	let passed = null;
 	for (const piece of pieces) {
-		const outcome = await reviewPiece(env, piece, reviewBlocks, callLLM, primary, fallback, cache, options, remoteAppendix);
+		const outcome = await reviewPiece(env, piece, reviewBlocks, callLLM, ordered, cache, options, remoteAppendix);
 		if (outcome?.blocked) return outcome.blocked;
 		if (!outcome?.pass) {
 			logReview("blocked", null, "all-exhausted");
@@ -205,8 +195,7 @@ export async function reviewCommunityUpload(env, codeBlocks, ip, callLLM, option
 	return passed;
 }
 
-async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, cache, options, remoteAppendix) {
-	const slots = primary.length ? [...primary, ...fallback] : fallback;
+async function reviewPiece(env, piece, codeBlocks, callLLM, slots, cache, options, remoteAppendix) {
 	const withRemote = remoteAppendix ? `${piece}\n\n${remoteAppendix}` : piece;
 	for (const slot of slots) {
 		let sample = withRemote;
@@ -221,9 +210,6 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 				cache.mark(slot.provider);
 				note(asked.kind || "credit");
 				logReview("skip", slot, asked.kind || "credit", meta);
-				if (options.recordLedger !== false && asked.kind === "credit") {
-					await recordProviderUse(env, slot.provider, { creditError: true }).catch(() => {});
-				}
 				break;
 			}
 			if (asked.text) {
@@ -238,7 +224,7 @@ async function reviewPiece(env, piece, codeBlocks, callLLM, primary, fallback, c
 					break;
 				}
 				if (options.recordLedger !== false) {
-					await recordProviderUse(env, slot.provider, { usage: asked.usage, clearOutOfCredits: true }).catch(() => {});
+					await recordProviderUse(env, slot.provider, { usage: asked.usage }).catch(() => {});
 				}
 				cache.clear(slot.provider);
 				note("ok");

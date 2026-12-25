@@ -2,7 +2,7 @@
   "name": "gs-token-budget-test",
   "private": true,
   "type": "module",
-  "description": "Community token budget labels and ChatGPT remaining display.",
+  "description": "Provider token usage labels and ChatGPT used-token display.",
   "dependencies": {
     "puppeteer-core": "24.43.1"
   }

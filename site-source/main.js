@@ -35,7 +35,7 @@ import { installTripo } from './tripoScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { installAccountUi } from './userAccountUi.js';
-import { tokenPillView, tokenRowIsEmpty, tokenStatusText } from './tokenBudgetUi.js';
+import { tokenPillView, tokenStatusText } from './tokenBudgetUi.js';
 import { TALKING_ROBOT_CODE } from './examples/talkingRobot.js';
 import { openGsModal, closeGsModal, currentModal, configureModals, refreshModalMode, ensureGsModalShell } from './gsModal.js';
 import { closeXrSelect } from './xrSelect.js';
@@ -6098,8 +6098,6 @@ async function sendThemeChat(queued) {
 			return;
 		}
 		sceneAgent()?.mirror('user', userContent || '(attached files)', { channel: 'theme' });
-		const themeBlocked = tokenBlockMessage(selectedBackend);
-		if (themeBlocked) throw new Error(themeBlocked);
 		themeAbort = new AbortController();
 		syncThemeSendButton();
 		let appliedThemes = 0;
@@ -7955,9 +7953,6 @@ async function sendMessage(userMessage, queued) {
 			updateStatus('Waiting for external agent...', '');
 			return;
 		}
-		const blocked = tokenBlockMessage(selectedBackend);
-		if (blocked) throw new Error(blocked);
-
 		const notedUser = withGsSettingsNote([{ role: 'user', content: textForAgent(text, userContent, attachments) }]);
 		if (typeof notedUser[0]?.content === 'string') sceneAgent()?.mirror('user', notedUser[0].content);
 
@@ -11935,14 +11930,6 @@ async function initModelSelect() {
 
 let tokenBudget = null;
 
-function tokenBlockMessage(backendId) {
-	const fig = tokenBudget?.models?.[backendId];
-	if (!fig) return '';
-	if (fig.outOfCredits) return `${fig.label} is out of credits, so this model can't reply until that account has funds again.`;
-	if (fig.remaining === 0) return `${fig.label} has used the community token budget.`;
-	return '';
-}
-
 function budgetProviderId(provider) {
 	if (provider === 'claude') return 'anthropic';
 	if (provider === 'gemini') return 'google';
@@ -12019,7 +12006,7 @@ function paintTokenBudget() {
 		const view = tokenPillView(selectedRow);
 		pill.textContent = view.text;
 		pill.dataset.state = view.empty ? 'empty' : '';
-		pill.title = 'Shared token pool for the selected model’s provider. Open for each provider.';
+		pill.title = 'Tokens the selected model’s provider API has reported. Open for each provider.';
 	}
 	if (list) {
 		list.innerHTML = '';
@@ -12028,9 +12015,7 @@ function paintTokenBudget() {
 			const name = document.createElement('span');
 			name.textContent = row.label;
 			const rest = document.createElement('span');
-			const status = tokenStatusText(row) || 'not set';
-			rest.textContent = status;
-			if (tokenRowIsEmpty(row)) rest.className = 'out';
+			rest.textContent = tokenStatusText(row) || '0 used';
 			li.append(name, rest);
 			list.appendChild(li);
 		}
@@ -12059,7 +12044,6 @@ async function refreshTokenBudget() {
 }
 
 window.gsRefreshTokenBudget = refreshTokenBudget;
-window.gsTokenBlockMessage = tokenBlockMessage;
 window.gsRegroupModelSelect = regroupModelSelect;
 
 function initTokenPill() {

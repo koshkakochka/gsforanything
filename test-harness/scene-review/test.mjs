@@ -34,7 +34,7 @@ test('a quota error on the first provider fails over to the next', async () => {
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	}));
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'anthropic');
@@ -55,7 +55,7 @@ test('a normal check uses the first provider and does not call the rest', async 
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'openai');
@@ -73,7 +73,7 @@ test('every exhausted provider blocks the upload', async () => {
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, undefined);
 	assert.equal(value.status, 503);
@@ -82,7 +82,7 @@ test('every exhausted provider blocks the upload', async () => {
 	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55', 'grok']);
 });
 
-test('a provider with no remaining budget is skipped before it is called', async () => {
+test('a high used-token count does not skip the first provider', async () => {
 	const calls = [];
 	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
 		calls.push(backend);
@@ -92,11 +92,11 @@ test('a provider with no remaining budget is skipped before it is called', async
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 0 }, anthropic: { remaining: 50, outOfCredits: false }, xai: { remaining: 50 } },
+		providerRows: { openai: { used: 9_000_000 }, anthropic: { used: 50 }, xai: { used: 50 } },
 	});
 	assert.equal(value.pass, true);
-	assert.equal(value.provider, 'anthropic');
-	assert.deepEqual(calls, ['claude-sonnet-55']);
+	assert.equal(value.provider, 'openai');
+	assert.deepEqual(calls, ['openai-sol']);
 });
 
 test('a cached exhausted provider is not called again', async () => {
@@ -111,7 +111,7 @@ test('a cached exhausted provider is not called again', async () => {
 		rateLimit: false,
 		recordLedger: false,
 		cache,
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.provider, 'anthropic');
 	assert.deepEqual(calls, ['claude-sonnet-55']);
@@ -128,7 +128,7 @@ test('a provider error is not a safety block and the next provider can pass', as
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'anthropic');
@@ -141,7 +141,7 @@ test('when every provider fails the upload is unavailable, not a safety block', 
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.notEqual(value.pass, true);
 	assert.equal(value.status, 503);
@@ -163,7 +163,7 @@ test('a 200 body that is an out-of-credits message fails over', async () => {
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'anthropic');
@@ -186,7 +186,7 @@ test('billing codes and a 403 billing response fail over', async () => {
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'xai');
@@ -206,7 +206,7 @@ test('a recently exhausted provider is tried after the others', async () => {
 		rateLimit: false,
 		recordLedger: false,
 		cache,
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'openai');
@@ -242,7 +242,7 @@ test('a long answer that quotes billing words is not an exhausted provider', asy
 		rateLimit: false,
 		recordLedger: false,
 		cache,
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'anthropic');
@@ -265,30 +265,30 @@ test('a context-length error retries a shorter excerpt and can still pass', asyn
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 100 }, anthropic: { remaining: 100 }, xai: { remaining: 100 } },
+		providerRows: { openai: { used: 100 }, anthropic: { used: 100 }, xai: { used: 100 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'openai');
 	assert.ok(sizes.some((n, i) => i > 0 && n < sizes[0]));
 });
 
-test('a stored out-of-credits flag is tried after the live provider fails', async () => {
+test('a stored usage row does not skip a provider before the API is called', async () => {
 	const calls = [];
 	const callLLM = async (_env, _prompt, _messages, _max, backend) => {
 		calls.push(backend);
+		if (backend === 'openai-sol') return quota();
 		if (backend === 'claude-sonnet-55') return { error: true, status: 500, data: { error: { message: 'internal error' } } };
-		if (backend === 'grok') return verdict(true);
-		return quota();
+		return verdict(true);
 	};
 	const value = await reviewCommunityUpload(keys, safeCode, 'unit-stale', callLLM, {
 		rateLimit: false,
 		recordLedger: false,
 		cache: createSecurityExhaustedCache(),
-		providerRows: { openai: { remaining: 0, outOfCredits: true }, anthropic: { remaining: 100 }, xai: { remaining: 0, outOfCredits: true } },
+		providerRows: { openai: { used: 9_000_000 }, anthropic: { used: 100 }, xai: { used: 9_000_000 } },
 	});
 	assert.equal(value.pass, true);
 	assert.equal(value.provider, 'xai');
-	assert.deepEqual(calls, ['claude-sonnet-55', 'claude-sonnet-55', 'openai-sol', 'grok']);
+	assert.deepEqual(calls, ['openai-sol', 'claude-sonnet-55', 'claude-sonnet-55', 'grok']);
 });
 
 test('no configured provider leaves the scanner in charge', async () => {

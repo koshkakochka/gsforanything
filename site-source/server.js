@@ -24,6 +24,7 @@ import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { handleVoiceRequest } from '../worker/voiceApi.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
 import { completePreparedChatbot, prepareChatbotTurn } from '../worker/chatbots.js';
+import { publicBudget, recordProviderUse, usageFromProviderBody } from '../worker/tokenBudget.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
@@ -123,6 +124,50 @@ function getAvailableBackends() {
 		out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
 	}
 	return out;
+}
+
+const TOKEN_LEDGER_FILE = process.env.VERCEL
+	? join('/tmp', 'token-ledger.json')
+	: join(__dirname, 'token-ledger.json');
+
+function localLedgerStore() {
+	return {
+		async get(key) {
+			if (key !== 'token-ledger:v1') return null;
+			try { return fs.readFileSync(TOKEN_LEDGER_FILE, 'utf8'); } catch { return null; }
+		},
+		async put(key, value) {
+			if (key !== 'token-ledger:v1') return;
+			fs.writeFileSync(TOKEN_LEDGER_FILE, value);
+		},
+	};
+}
+
+function tokenEnv() {
+	return { ...process.env, SCENES: localLedgerStore() };
+}
+
+function budgetProvider(backend) {
+	const chosen = cloudBackend(backend);
+	if (chosen === 'agent') return null;
+	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	if (entry.provider === 'claude') return 'anthropic';
+	if (entry.provider === 'openai' || entry.provider === 'xai') return entry.provider;
+	if (entry.provider === 'gemini') return 'google';
+	return null;
+}
+
+function withUsage(body, parsed) {
+	const usage = usageFromProviderBody(parsed);
+	return usage ? { ...body, usage } : body;
+}
+
+async function accountChatResult(backend, result) {
+	const provider = budgetProvider(backend);
+	if (!provider || !result || result.error) return;
+	try {
+		await recordProviderUse(tokenEnv(), provider, { usage: result.data?.usage });
+	} catch { /* ledger is best-effort */ }
 }
 
 if (!CLAUDE_API_KEY && !OPENAI_API_KEY && !XAI_API_KEY && !GEMINI_API_KEY) {
@@ -624,6 +669,8 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 								parsed.content = [textBlock, ...parsed.content.filter(b => b !== textBlock)];
 							}
 						}
+						const usage = usageFromProviderBody(parsed);
+						if (usage) parsed.usage = usage;
 						resolve({ error: false, data: parsed });
 					}
 				} catch (e) {
@@ -675,7 +722,7 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 					} else {
 						const toolCalls = toolCallsFromChatCompletion(parsed);
 						const text = parsed.choices?.[0]?.message?.content || '';
-						resolve({ error: false, data: { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) } });
+						resolve({ error: false, data: withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed) });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response from ${label}: ${body.slice(0, 200)}`));
@@ -710,7 +757,7 @@ async function callOpenAIResponses(systemPrompt, messages, maxTokens, model, too
 	try { parsed = JSON.parse(text); } catch { throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`); }
 	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
 	const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
-	return { error: false, data: { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) } };
+	return { error: false, data: withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed) };
 }
 
 async function callGeminiAPI(systemPrompt, messages, maxTokens, model, tools) {
@@ -776,13 +823,13 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 function normalizedAnthropic(parsed) {
 	const toolCalls = toolCallsFromAnthropic(parsed);
 	const text = Array.isArray(parsed?.content) ? parsed.content.filter((block) => block && block.type === 'text' && block.text).map((block) => block.text).join('') : '';
-	return { content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) };
+	return withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 function normalizedOpenAI(parsed) {
 	const toolCalls = toolCallsFromChatCompletion(parsed);
 	const answer = parsed?.choices?.[0]?.message?.content || '';
-	return { content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) };
+	return withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 async function classifyStreamResponse(res, kind) {
@@ -822,7 +869,7 @@ async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, mode
 
 function normalizedResponses(parsed) {
 	const { text, toolCalls } = toolCallsFromResponses(parsed);
-	return { content: [{ text: text || '' }], ...(toolCalls.length ? { toolCalls } : {}) };
+	return withUsage({ content: [{ text: text || '' }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed);
 }
 
 async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, model, tools, signal) {
@@ -896,7 +943,7 @@ async function openChatStream(systemPrompt, messages, maxTokens, backend, tools,
 	return fetchAnthropicStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
 }
 
-function pipeSse(req, res, source, abort) {
+function pipeSse(req, res, source, abort, backend) {
 	res.status(200);
 	const headers = sseHeaders();
 	for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
@@ -913,14 +960,20 @@ function pipeSse(req, res, source, abort) {
 					? normalizeGeminiStream(source.response.body, abort.signal)
 					: normalizeOpenAIStream(source.response.body, abort.signal);
 	(async () => {
+		let usage = null;
 		try {
 			for await (const event of generator) {
+				if (event?.type === 'done' && event.usage) usage = event.usage;
 				if (!res.write(encodeSseEvent(event))) await new Promise((resolve) => res.once('drain', resolve));
 				if (typeof res.flush === 'function') res.flush();
 			}
 		} catch (err) {
 			if (err?.name !== 'AbortError' && !res.writableEnded) res.write(encodeSseEvent({ type: 'error', message: String(err.message || err).slice(0, 300) }));
 		} finally {
+			try {
+				const provider = budgetProvider(backend);
+				if (provider) await recordProviderUse(tokenEnv(), provider, { usage });
+			} catch { /* ledger is best-effort */ }
 			req.off?.('close', onClose);
 			if (!res.writableEnded) res.end();
 		}
@@ -935,7 +988,7 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 			res.status(opened.status || 500).json({ error: opened.data?.error?.message || `API error: ${opened.status}` });
 			return;
 		}
-		pipeSse(req, res, opened, abort);
+		pipeSse(req, res, opened, abort, backend);
 	} catch (err) {
 		if (err?.name === 'AbortError') {
 			if (!res.headersSent) res.status(499).end();
@@ -957,7 +1010,7 @@ async function streamPreparedChatbot(req, res, prepared) {
 			res.status(opened.status || 502).json({ error: String(opened.data?.error?.message || 'The chatbot model failed.').slice(0, 300) });
 			return;
 		}
-		pipeSse(req, res, opened, abort);
+		pipeSse(req, res, opened, abort, prepared.backend);
 	} catch (err) {
 		if (err?.name === 'AbortError') {
 			if (!res.headersSent) res.status(499).end();
@@ -970,6 +1023,16 @@ async function streamPreparedChatbot(req, res, prepared) {
 // Tells the client which backends are actually usable, to populate the model dropdown.
 app.get('/api/backends', (req, res) => {
 	res.json({ backends: getAvailableBackends(), default: cloudBackend(LLM_BACKEND) });
+});
+
+app.get('/api/token-budget', async (_req, res) => {
+	try {
+		const report = await publicBudget(tokenEnv(), null, getAvailableBackends());
+		res.set('Cache-Control', 'no-store');
+		res.json(report);
+	} catch (err) {
+		res.status(500).json({ error: err.message || 'Could not read token usage.' });
+	}
 });
 
 app.get('/api/export-expo', async (req, res) => {
@@ -1184,6 +1247,7 @@ app.post('/api/chat', async (req, res) => {
 			});
 		}
 
+		await accountChatResult(backend, data);
 		res.json(data.data);
 
 	} catch (error) {
@@ -1235,6 +1299,7 @@ app.post('/api/fix-code', async (req, res) => {
 			});
 		}
 
+		await accountChatResult(backend, data);
 		res.json(data.data);
 
 	} catch (error) {
@@ -1293,6 +1358,10 @@ app.post('/api/chatbots', async (req, res) => {
 			return;
 		}
 		const result = await completePreparedChatbot(process.env, prepared, chatbotCallLLM);
+		try {
+			const provider = budgetProvider(prepared.backend);
+			if (result?.body?.usage) await recordProviderUse(tokenEnv(), provider, { usage: result.body.usage });
+		} catch { /* ledger is best-effort */ }
 		res.status(result.status).json(result.body);
 	} catch (error) {
 		console.error('Chatbot error:', error);
@@ -1316,6 +1385,7 @@ app.post('/api/theme-chat', async (req, res) => {
 				error: data.data.error?.message || `API error: ${data.status}`
 			});
 		}
+		await accountChatResult(backend, data);
 		res.json(data.data);
 	} catch (error) {
 		console.error('Theme-chat error:', error);
@@ -1688,7 +1758,7 @@ app.post('/api/community-review', async (req, res) => {
 		if (!body || !Array.isArray(body.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
-		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend), { rateLimit: false });
+		const review = await reviewCommunityUpload(tokenEnv(), body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend), { rateLimit: false });
 		if (!review || review.pass) {
 			return res.json({ pass: true, model: review?.model || 'pre-scan', provider: review?.provider || null });
 		}
@@ -1715,7 +1785,7 @@ app.post('/api/community-scenes', async (req, res) => {
 		if (!sceneData || !sceneData.codeBlocks || !Array.isArray(sceneData.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
-		const review = await reviewCommunityUpload(process.env, sceneData.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
+		const review = await reviewCommunityUpload(tokenEnv(), sceneData.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
 		if (review && !review.pass) return res.status(review.status).json(review.body);
 		const id = newSceneId();
 		const name = sanitizeSceneName(sceneData.name);
@@ -2115,7 +2185,7 @@ app.put('/api/community-scenes/:id', async (req, res) => {
 		if (!body || !body.codeBlocks || !Array.isArray(body.codeBlocks)) {
 			return res.status(400).json({ error: 'Invalid scene data: missing codeBlocks array' });
 		}
-		const review = await reviewCommunityUpload(process.env, body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
+		const review = await reviewCommunityUpload(tokenEnv(), body.codeBlocks, requestClientIp(req), (_env, prompt, messages, maxTokens, backend) => callLLM(prompt, messages, maxTokens, backend));
 		if (review && !review.pass) return res.status(review.status).json(review.body);
 		const meta = await findCommunityBlob(id);
 		if (!meta) return res.status(404).json({ error: 'Scene not found' });

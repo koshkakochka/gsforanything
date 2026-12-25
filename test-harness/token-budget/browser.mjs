@@ -1,5 +1,5 @@
-// Token pill shows ChatGPT/OpenAI remaining even when the community pool is
-// used up. "Out of credits" is reserved for a provider billing flag.
+// Token pill shows ChatGPT/OpenAI usage reported by the API. A large used
+// count is not treated as a local cap, and chat is not locked.
 //   node test-harness/token-budget/browser.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,15 +31,15 @@ function contentType(file) {
 
 function budgetBody(openai) {
 	return {
-		total: openai.remaining,
+		total: openai.used,
 		providers: {
-			anthropic: { label: 'Anthropic', budget: 5000000, used: 0, remaining: 5000000, outOfCredits: false },
-			openai: { label: 'OpenAI', budget: 1000000, used: 1000000 - (openai.remaining || 0), remaining: openai.remaining, outOfCredits: !!openai.outOfCredits },
-			xai: { label: 'xAI', budget: 1000000, used: 0, remaining: 1000000, outOfCredits: false },
-			google: { label: 'Google', budget: 1000000, used: 0, remaining: 1000000, outOfCredits: false },
+			anthropic: { label: 'Anthropic', used: 0 },
+			openai: { label: 'OpenAI', used: openai.used },
+			xai: { label: 'xAI', used: 0 },
+			google: { label: 'Google', used: 0 },
 		},
 		models: {
-			'openai-sol': { provider: 'openai', label: 'OpenAI', remaining: openai.outOfCredits ? 0 : openai.remaining, outOfCredits: !!openai.outOfCredits },
+			'openai-sol': { provider: 'openai', label: 'OpenAI', used: openai.used },
 			agent: undefined,
 		},
 	};
@@ -107,17 +107,21 @@ async function readUi(page) {
 		state: document.getElementById('gs-token-pill')?.dataset.state || '',
 		group: [...document.querySelectorAll('#desktop-model-select optgroup')].map((g) => g.label),
 		rows: [...document.querySelectorAll('#gs-token-list li')].map((li) => [...li.children].map((el) => el.textContent.trim()).join(' ')),
+		block: typeof window.gsTokenBlockMessage === 'function' ? window.gsTokenBlockMessage('openai-sol') : '',
+		popup: document.getElementById('gs-token-pop')?.textContent || '',
 	}));
 }
 
-test('ChatGPT remaining tokens show on the pill, popup, and model group', { timeout: 120000 }, async () => {
-	const { server, browser, page, errors } = await openChat({ remaining: 555669, outOfCredits: false });
+test('ChatGPT used tokens show on the pill, popup, and model group', { timeout: 120000 }, async () => {
+	const { server, browser, page, errors } = await openChat({ used: 555669 });
 	try {
 		const ui = await readUi(page);
-		assert.equal(ui.pill, 'OpenAI: 556k left');
+		assert.equal(ui.pill, 'OpenAI: 556k used');
 		assert.equal(ui.state, '');
-		assert.ok(ui.group.includes('OpenAI · 556k left'), ui.group.join(' | '));
-		assert.ok(ui.rows.includes('OpenAI 556k left'), ui.rows.join(' | '));
+		assert.ok(ui.group.includes('OpenAI · 556k used'), ui.group.join(' | '));
+		assert.ok(ui.rows.includes('OpenAI 556k used'), ui.rows.join(' | '));
+		assert.equal(ui.pill.includes('left'), false);
+		assert.equal(ui.block, '');
 		assert.deepEqual(errors, []);
 	} finally {
 		await browser.close();
@@ -125,29 +129,18 @@ test('ChatGPT remaining tokens show on the pill, popup, and model group', { time
 	}
 });
 
-test('a used-up OpenAI pool shows 0 left, not out of credits', { timeout: 120000 }, async () => {
-	const { server, browser, page, errors } = await openChat({ remaining: 0, outOfCredits: false });
+test('a large used count is shown as usage, not a spent local cap', { timeout: 120000 }, async () => {
+	const { server, browser, page, errors } = await openChat({ used: 1_182_504 });
 	try {
 		const ui = await readUi(page);
-		assert.equal(ui.pill, 'OpenAI: 0 left');
-		assert.equal(ui.state, 'empty');
-		assert.ok(ui.group.includes('OpenAI · 0 left'), ui.group.join(' | '));
-		assert.ok(ui.rows.includes('OpenAI 0 left'), ui.rows.join(' | '));
+		assert.equal(ui.pill, 'OpenAI: 1.2M used');
+		assert.equal(ui.state, '');
+		assert.ok(ui.group.includes('OpenAI · 1.2M used'), ui.group.join(' | '));
+		assert.ok(ui.rows.includes('OpenAI 1.2M used'), ui.rows.join(' | '));
+		assert.equal(ui.pill.includes('0 left'), false);
 		assert.equal(ui.pill.includes('out of credits'), false);
-		assert.deepEqual(errors, []);
-	} finally {
-		await browser.close();
-		server.close();
-	}
-});
-
-test('a provider billing flag still reads out of credits', { timeout: 120000 }, async () => {
-	const { server, browser, page, errors } = await openChat({ remaining: 0, outOfCredits: true });
-	try {
-		const ui = await readUi(page);
-		assert.equal(ui.pill, 'OpenAI: out of credits');
-		assert.equal(ui.state, 'empty');
-		assert.ok(ui.rows.includes('OpenAI out of credits'), ui.rows.join(' | '));
+		assert.equal(ui.popup.includes('token pool'), false);
+		assert.equal(ui.block, '');
 		assert.deepEqual(errors, []);
 	} finally {
 		await browser.close();

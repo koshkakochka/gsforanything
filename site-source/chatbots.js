@@ -219,8 +219,6 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 
 	async function askModel(bot, onDelta) {
 		const backend = bot.pinnedModel || selectedModel();
-		const blocked = window.gsTokenBlockMessage?.(backend);
-		if (blocked) throw new Error(blocked);
 		const signal = chatbotAbort?.signal;
 		const response = await fetch("/api/chatbots", {
 			method: "POST",
