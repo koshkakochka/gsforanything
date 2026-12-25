@@ -1,6 +1,5 @@
-// Token-budget labels for the model-menu pill, provider popup, and optgroups.
-// Remaining is the community pool. "Out of credits" is only the provider flag:
-// a pool that has been used up still shows "0 left".
+// Token-usage labels for the model-menu pill, provider popup, and optgroups.
+// The count is the tokens each provider API has reported. There is no local cap.
 
 export function formatTokenCount(n) {
 	const v = Number(n);
@@ -18,22 +17,14 @@ export function formatTokenCount(n) {
 
 export function tokenStatusText(row) {
 	if (!row) return '';
-	if (row.outOfCredits) return 'out of credits';
-	if (row.remaining == null) return '';
-	if (row.remaining <= 0) return '0 left';
-	return `${formatTokenCount(row.remaining)} left`;
+	const used = Number(row.used);
+	if (!Number.isFinite(used) || used < 0) return '';
+	return `${formatTokenCount(used)} used`;
 }
 
 export function tokenPillView(row) {
 	if (!row) return { text: 'Tokens…', empty: false };
-	if (row.outOfCredits) return { text: `${row.label}: out of credits`, empty: true };
-	if (row.remaining == null) return { text: `${row.label}: tokens`, empty: false };
-	return {
-		text: `${row.label}: ${formatTokenCount(row.remaining)} left`,
-		empty: Number(row.remaining) <= 0,
-	};
-}
-
-export function tokenRowIsEmpty(row) {
-	return !!(row && (row.outOfCredits || row.remaining === 0));
+	const status = tokenStatusText(row);
+	if (!status) return { text: `${row.label}: tokens`, empty: false };
+	return { text: `${row.label}: ${status}`, empty: false };
 }

@@ -1007,7 +1007,6 @@
 			white-space: nowrap;
 			cursor: pointer;
 		}
-		#gs-token-pill[data-state="empty"] { color: #fecaca; border-color: rgba(248, 113, 113, 0.7); }
 		#gs-token-pop {
 			position: absolute;
 			z-index: 5;
@@ -1028,8 +1027,6 @@
 		#gs-token-pop p { margin: 0 0 8px; color: rgba(255, 255, 255, 0.7); }
 		#gs-token-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 		#gs-token-pop li { display: flex; justify-content: space-between; gap: 12px; }
-		#gs-token-pop .out { color: #fecaca; }
-
 		#desktop-agent-row {
 			display: flex; flex-direction: column; gap: 4px;
 			padding: 4px 10px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -4706,8 +4703,8 @@
 				<select id="desktop-model-select"></select>
 				<div id="gs-token-wrap">
 					<button type="button" id="gs-token-pill" aria-expanded="false" aria-controls="gs-token-pop">Tokens…</button>
-					<div id="gs-token-pop" hidden role="dialog" aria-label="Community token budget">
-						<p>Each provider shares one token pool across its models.</p>
+					<div id="gs-token-pop" hidden role="dialog" aria-label="Provider token usage">
+						<p>Tokens each provider API has reported across its models.</p>
 						<ul id="gs-token-list"></ul>
 					</div>
 				</div>
