@@ -296,5 +296,11 @@ export async function refreshProviderRemaining(env, fetchImpl = fetch) {
 export async function publicBudget(env, _request, backends) {
   const ledger = await readLedger(env);
   const snap = budgetSnapshot({ ledger });
-  return { ...snap, models: modelsFromBackends(backends, snap.providers) };
+  const models = modelsFromBackends(backends, snap.providers);
+  const used = new Set(Object.values(models).map((row) => row.provider));
+  const providers = {};
+  for (const [id, row] of Object.entries(snap.providers)) {
+    if (used.has(id)) providers[id] = row;
+  }
+  return { providers, models };
 }

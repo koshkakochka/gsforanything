@@ -8,7 +8,7 @@ the `server.js` API on Cloudflare:
 | Route | What |
 | --- | --- |
 | `POST /api/chat`, `/api/fix-code`, `/api/theme-chat` | LLM proxy (Claude / OpenAI / xAI Grok), prompts from `prompts.js`. Backend `agent` is refused here; that mode uses `/api/agent`. |
-| `GET /api/backends` | available models (depends on which secrets are set). `agent` is always available. |
+| `GET /api/backends` | available models. For now the public list is GPT 6.1 Sol (needs `OPENAI_API_KEY`) plus External agent. Hidden catalog keys stay in the Worker for community review failover. `agent` is always available. |
 | `/api/agent`, `/api/agent/sessions`, `/api/agent/pair`, `.../messages`, `.../events`, `.../stream`, `.../scene` | External-agent sessions. The window can hold several at once (main chat and chatbots). Pairing code from the GS window, bearer token after that. Chatbot messages may include `botId`. See `skills/gsforanything/SKILL.md`. |
 | `/api/community-scenes` (+ `/:id`, `/:id/context`, `/:id/hdri`) | Community scenes in KV `SCENES`; creation context stored under `scene:<id>:context`; a custom environment HDRI file (one-shot `PUT` right after the upload, max 20 MB) under `scene:<id>:hdri` |
 | `/api/community-themes`, `/api/save-scene`, `/api/load-scene`, `/api/prompts` | themes, private saves (KV), prompts |
@@ -30,7 +30,7 @@ No secrets live here. `CLAUDE_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `LLM_BA
 deploys. `TRIPO_API_KEY` is the same kind of secret for the Tripo generator
 (`npx wrangler secret put TRIPO_API_KEY --env dev` on gs-dev). The KV namespace id is not a secret.
 
-The token pill next to the model menu shows the remaining amount each provider API reported. There is no local token cap: chat uses whatever the upstream API allows, and a provider billing or quota error is returned when that API sends one. OpenAI, Anthropic, and xAI can report a current rate-limit remainder in response headers. xAI `GET /v1/api-key` is also checked for `remaining_balance` when that field is present. Gemini does not report a remaining amount. Those observations live in the `SCENES` KV key `token-ledger:v1`. Optional owner API: set secret `TOKEN_BUDGET_ADMIN`, then `POST /api/token-budget` with header `x-gs-budget-admin` and JSON `{ "provider": "anthropic"|"openai"|"xai"|"google", "resetUsed": true }`. That route answers 404 until the admin secret exists.
+The model menu does not show remaining tokens. There is no local token cap: chat uses whatever the upstream API allows, and a provider billing or quota error is returned when that API sends one. `GET /api/token-budget` still records provider remaining amounts in the `SCENES` KV key `token-ledger:v1` for the owner API. Optional owner API: set secret `TOKEN_BUDGET_ADMIN`, then `POST /api/token-budget` with header `x-gs-budget-admin` and JSON `{ "provider": "anthropic"|"openai"|"xai"|"google", "resetUsed": true }`. That route answers 404 until the admin secret exists.
 
 Deploy (Node ≥ 22, wrangler 4, logged in):
 

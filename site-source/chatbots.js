@@ -218,7 +218,9 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 	}
 
 	async function askModel(bot, onDelta) {
-		const backend = bot.pinnedModel || selectedModel();
+		const pinned = bot.pinnedModel || "";
+		const pinnedOk = pinned && pinned !== "agent" && [...(document.getElementById("gs-chatbots-model")?.options || [])].some((opt) => opt.value === pinned && !opt.disabled);
+		const backend = pinnedOk ? pinned : selectedModel();
 		const signal = chatbotAbort?.signal;
 		const response = await fetch("/api/chatbots", {
 			method: "POST",
@@ -452,7 +454,6 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			if (bot.abort === chatbotAbort) bot.abort = null;
 			if (ownedAbort) chatbotAbort = null;
 			render();
-			window.gsRefreshTokenBudget?.();
 		}
 	}
 
@@ -676,15 +677,19 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				modelSel.appendChild(opt);
 			}
 			window.gsRegroupModelSelect?.(modelSel);
-			window.gsRefreshTokenBudget?.();
 			const usable = (id) => id && id !== "ollama" && [...modelSel.options].some((opt) => opt.value === id && !opt.disabled);
 			const fallbackDefault = (data.default === "ollama" || data.default === "agent" ? "" : data.default) || "";
+			const staleCloud = !!(saved && saved !== "agent" && !usable(saved));
 			let wanted = CHATBOT_MODEL_DEFAULT;
 			if (usable(saved)) wanted = saved;
-			else if (savedAgent === "0") wanted = usable(CHATBOT_MODEL_FALLBACK) ? CHATBOT_MODEL_FALLBACK : (first || fallbackDefault || "");
+			else if (staleCloud || savedAgent === "0") wanted = usable(CHATBOT_MODEL_FALLBACK) ? CHATBOT_MODEL_FALLBACK : (first || fallbackDefault || "");
 			modelSel.value = usable(wanted) ? wanted : (usable(CHATBOT_MODEL_FALLBACK) ? CHATBOT_MODEL_FALLBACK : (first || fallbackDefault || ""));
 			if (useBox) useBox.checked = modelSel.value === "agent";
 			modelSel.disabled = false;
+			try {
+				if (modelSel.value) localStorage.setItem("gs.chatbots.model", modelSel.value);
+				if (useBox) localStorage.setItem("gs.chatbots.useAgent", useBox.checked ? "1" : "0");
+			} catch { /* storage blocked */ }
 		}).catch(() => {});
 		modelSel.addEventListener("change", () => syncAgentChoice(true));
 	}

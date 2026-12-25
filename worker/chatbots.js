@@ -1,9 +1,10 @@
 // One turn of an in-scene chatbot. The browser sends the bot's system prompt
 // and the recent messages. The key stays on the worker.
 import { createRateLimiter, clientIpFromHeaders } from "../site-source/sceneDescription.js";
+import { DEFAULT_CLOUD_BACKEND, resolvePublicBackend } from "../site-source/llmBackends.js";
 
 const chatbotLimit = createRateLimiter({ windowMs: 60_000, max: 20 });
-const FALLBACK_BACKEND = "openai-sol";
+const FALLBACK_BACKEND = DEFAULT_CLOUD_BACKEND;
 
 export function chatbotClientIp(request) {
 	const headers = {};
@@ -75,6 +76,8 @@ export function prepareChatbotTurn(env, body, ip) {
 	}
 	if (backend === "ollama") backend = (env?.LLM_BACKEND || FALLBACK_BACKEND).toLowerCase();
 	if (backend === "agent" || backend === "ollama") backend = FALLBACK_BACKEND;
+	backend = resolvePublicBackend(backend, FALLBACK_BACKEND);
+	if (backend === "agent") backend = FALLBACK_BACKEND;
 	return {
 		systemPrompt,
 		messages,
