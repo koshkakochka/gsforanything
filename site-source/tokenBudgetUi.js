@@ -1,5 +1,6 @@
-// Token-usage labels for the model-menu pill, provider popup, and optgroups.
-// The count is the tokens each provider API has reported. There is no local cap.
+// Remaining-amount labels for the model-menu pill, provider popup, and optgroups.
+// The number is whatever the provider API reported. A /min value is the current
+// rate-limit window, not an account balance. There is no local cap.
 
 export function formatTokenCount(n) {
 	const v = Number(n);
@@ -15,11 +16,22 @@ export function formatTokenCount(n) {
 	return String(Math.round(v));
 }
 
+export function formatUsd(n) {
+	const v = Number(n);
+	if (!Number.isFinite(v)) return '';
+	return `$${v.toFixed(2)}`;
+}
+
 export function tokenStatusText(row) {
 	if (!row) return '';
-	const used = Number(row.used);
-	if (!Number.isFinite(used) || used < 0) return '';
-	return `${formatTokenCount(used)} used`;
+	if (row.remaining == null) return row.remainingChecked ? 'not reported' : '';
+	if (row.remainingUnit === 'usd') return `${formatUsd(row.remaining)} left`;
+	const count = formatTokenCount(row.remaining);
+	if (!count) return '';
+	if (row.remainingKind === 'rate-limit') {
+		return row.remainingWindow === 'minute' ? `${count} left/min` : `${count} left in window`;
+	}
+	return `${count} left`;
 }
 
 export function tokenPillView(row) {

@@ -110,12 +110,12 @@ export async function completePreparedChatbot(env, prepared, callLLM) {
 	}
 	if (result?.error) {
 		const message = result.data?.error?.message || "The chatbot model failed.";
-		return { status: result.status || 502, body: { error: String(message).slice(0, 300) } };
+		return { status: result.status || 502, body: { error: String(message).slice(0, 300) }, headers: result.headers };
 	}
 	const text = chatbotModelText(result?.data).trim();
 	const toolCalls = Array.isArray(result?.data?.toolCalls) ? result.data.toolCalls.slice(0, 8) : [];
-	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." } };
-	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(result.data?.usage ? { usage: result.data.usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+	if (!text && !toolCalls.length) return { status: 502, body: { error: "The chatbot model returned nothing." }, headers: result.headers };
+	return { status: 200, body: { text: text.slice(0, 4000), model: prepared.backend, ...(result.data?.usage ? { usage: result.data.usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) }, headers: result.headers };
 }
 
 export async function handleChatbotTurn(env, body, ip, callLLM) {

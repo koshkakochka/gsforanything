@@ -12006,7 +12006,7 @@ function paintTokenBudget() {
 		const view = tokenPillView(selectedRow);
 		pill.textContent = view.text;
 		pill.dataset.state = view.empty ? 'empty' : '';
-		pill.title = 'Tokens the selected model’s provider API has reported. Open for each provider.';
+		pill.title = 'Remaining amount the selected model’s provider API reported. Open for each provider.';
 	}
 	if (list) {
 		list.innerHTML = '';
@@ -12015,7 +12015,7 @@ function paintTokenBudget() {
 			const name = document.createElement('span');
 			name.textContent = row.label;
 			const rest = document.createElement('span');
-			rest.textContent = tokenStatusText(row) || '0 used';
+			rest.textContent = tokenStatusText(row) || 'not reported';
 			li.append(name, rest);
 			list.appendChild(li);
 		}

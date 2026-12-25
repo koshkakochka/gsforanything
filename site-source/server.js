@@ -24,7 +24,7 @@ import { handleModelGenRequest } from '../worker/modelGenerators/http.js';
 import { handleVoiceRequest } from '../worker/voiceApi.js';
 import { reviewCommunityUpload } from '../worker/sceneReview.js';
 import { completePreparedChatbot, prepareChatbotTurn } from '../worker/chatbots.js';
-import { publicBudget, recordProviderUse, usageFromProviderBody } from '../worker/tokenBudget.js';
+import { publicBudget, recordProviderUse, refreshProviderRemaining, usageFromProviderBody } from '../worker/tokenBudget.js';
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
@@ -164,9 +164,12 @@ function withUsage(body, parsed) {
 
 async function accountChatResult(backend, result) {
 	const provider = budgetProvider(backend);
-	if (!provider || !result || result.error) return;
+	if (!provider || !result) return;
 	try {
-		await recordProviderUse(tokenEnv(), provider, { usage: result.data?.usage });
+		await recordProviderUse(tokenEnv(), provider, {
+			usage: result.error ? undefined : result.data?.usage,
+			headers: result.headers,
+		});
 	} catch { /* ledger is best-effort */ }
 }
 
@@ -656,7 +659,7 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 				try {
 					const parsed = JSON.parse(body);
 					if (apiRes.statusCode >= 400) {
-						resolve({ error: true, status: apiRes.statusCode, data: parsed });
+						resolve({ error: true, status: apiRes.statusCode, data: parsed, headers: apiRes.headers });
 					} else {
 						// Adaptive-thinking models (Fable 5.1) can put a "thinking"
 						// block before the "text" block - reorder so content[0] is
@@ -671,7 +674,7 @@ function callClaudeAPI(systemPrompt, messages, maxTokens = 16384, model = 'claud
 						}
 						const usage = usageFromProviderBody(parsed);
 						if (usage) parsed.usage = usage;
-						resolve({ error: false, data: parsed });
+						resolve({ error: false, data: parsed, headers: apiRes.headers });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response: ${body.slice(0, 200)}`));
@@ -718,11 +721,11 @@ function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, mode
 				try {
 					const parsed = JSON.parse(body);
 					if (apiRes.statusCode >= 400) {
-						resolve({ error: true, status: apiRes.statusCode, data: { error: { message: parsed.error?.message || body } } });
+						resolve({ error: true, status: apiRes.statusCode, data: { error: { message: parsed.error?.message || body } }, headers: apiRes.headers });
 					} else {
 						const toolCalls = toolCallsFromChatCompletion(parsed);
 						const text = parsed.choices?.[0]?.message?.content || '';
-						resolve({ error: false, data: withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed) });
+						resolve({ error: false, data: withUsage({ content: [{ text }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed), headers: apiRes.headers });
 					}
 				} catch (e) {
 					reject(new Error(`Invalid JSON response from ${label}: ${body.slice(0, 200)}`));
@@ -755,9 +758,9 @@ async function callOpenAIResponses(systemPrompt, messages, maxTokens, model, too
 	const text = await res.text();
 	let parsed;
 	try { parsed = JSON.parse(text); } catch { throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`); }
-	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+	if (!res.ok) return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } }, headers: res.headers };
 	const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
-	return { error: false, data: withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed) };
+	return { error: false, data: withUsage({ content: [{ text: answer }], ...(toolCalls.length ? { toolCalls } : {}) }, parsed), headers: res.headers };
 }
 
 async function callGeminiAPI(systemPrompt, messages, maxTokens, model, tools) {
@@ -771,8 +774,8 @@ async function callGeminiAPI(systemPrompt, messages, maxTokens, model, tools) {
 	try { parsed = JSON.parse(text); } catch {
 		throw new Error(`Invalid JSON response from Gemini: ${text.slice(0, 200)}`);
 	}
-	if (res.status >= 400) return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } } };
-	return { error: false, data: normalizeGeminiResponse(parsed) };
+	if (res.status >= 400) return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } }, headers: res.headers };
+	return { error: false, data: normalizeGeminiResponse(parsed), headers: res.headers };
 }
 
 function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL, tools) {
@@ -838,15 +841,15 @@ async function classifyStreamResponse(res, kind) {
 		let parsed = null;
 		try { parsed = JSON.parse(text); } catch { parsed = null; }
 		const message = parsed?.error?.message || parsed?.error || text.slice(0, 200) || `API error: ${res.status}`;
-		return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+		return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } }, headers: res.headers };
 	}
 	const ct = (res.headers.get('content-type') || '').toLowerCase();
 	if (ct.includes('application/json') && !ct.includes('text/event-stream')) {
 		const parsed = await res.json();
 		const normalized = kind === 'anthropic' ? normalizedAnthropic(parsed) : kind === 'responses' ? normalizedResponses(parsed) : kind === 'gemini' ? normalizeGeminiResponse(parsed) : normalizedOpenAI(parsed);
-		return { legacy: eventsFromLegacyChat(normalized) };
+		return { legacy: eventsFromLegacyChat(normalized), headers: res.headers };
 	}
-	return { kind, response: res };
+	return { kind, response: res, headers: res.headers };
 }
 
 async function fetchOpenAIStream(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools, signal) {
@@ -972,7 +975,7 @@ function pipeSse(req, res, source, abort, backend) {
 		} finally {
 			try {
 				const provider = budgetProvider(backend);
-				if (provider) await recordProviderUse(tokenEnv(), provider, { usage });
+				if (provider) await recordProviderUse(tokenEnv(), provider, { usage, headers: source.headers });
 			} catch { /* ledger is best-effort */ }
 			req.off?.('close', onClose);
 			if (!res.writableEnded) res.end();
@@ -985,6 +988,7 @@ async function streamChat(req, res, { prompt, messages, maxTokens, backend, tool
 	try {
 		const opened = await openChatStream(prompt, messages, maxTokens, backend, tools, abort.signal);
 		if (opened.error) {
+			await accountChatResult(backend, opened);
 			res.status(opened.status || 500).json({ error: opened.data?.error?.message || `API error: ${opened.status}` });
 			return;
 		}
@@ -1027,11 +1031,13 @@ app.get('/api/backends', (req, res) => {
 
 app.get('/api/token-budget', async (_req, res) => {
 	try {
+		try { await refreshProviderRemaining(tokenEnv()); }
+		catch { /* show the last saved remaining amounts if a probe throws */ }
 		const report = await publicBudget(tokenEnv(), null, getAvailableBackends());
 		res.set('Cache-Control', 'no-store');
 		res.json(report);
 	} catch (err) {
-		res.status(500).json({ error: err.message || 'Could not read token usage.' });
+		res.status(500).json({ error: err.message || 'Could not read remaining tokens.' });
 	}
 });
 
@@ -1242,6 +1248,7 @@ app.post('/api/chat', async (req, res) => {
 		const data = await callLLM(resolved.prompt, messages, 16384, backend, req.body.tools);
 
 		if (data.error) {
+			await accountChatResult(backend, data);
 			return res.status(data.status).json({
 				error: data.data.error?.message || `API error: ${data.status}`
 			});
@@ -1294,6 +1301,7 @@ app.post('/api/fix-code', async (req, res) => {
 		const data = await callLLM(FIX_CODE_PROMPT, fixMessages, 8192, backend);
 
 		if (data.error) {
+			await accountChatResult(backend, data);
 			return res.status(data.status).json({
 				error: data.data.error?.message || `API error: ${data.status}`
 			});
@@ -1361,6 +1369,7 @@ app.post('/api/chatbots', async (req, res) => {
 		try {
 			const provider = budgetProvider(prepared.backend);
 			if (result?.body?.usage) await recordProviderUse(tokenEnv(), provider, { usage: result.body.usage });
+			if (result?.headers) await recordProviderUse(tokenEnv(), provider, { headers: result.headers });
 		} catch { /* ledger is best-effort */ }
 		res.status(result.status).json(result.body);
 	} catch (error) {
@@ -1381,6 +1390,7 @@ app.post('/api/theme-chat', async (req, res) => {
 		}
 		const data = await callLLM(THEME_SYSTEM_PROMPT, messages, 4096, backend);
 		if (data.error) {
+			await accountChatResult(backend, data);
 			return res.status(data.status).json({
 				error: data.data.error?.message || `API error: ${data.status}`
 			});

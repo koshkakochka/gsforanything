@@ -16,7 +16,7 @@ import { AgentHub } from "./agentHubObject.js";
 import { handlePrimaryMcp, mcpToWorkerResponse, memoryMcpStore } from "../site-source/primaryMcp.js";
 import { createSecurityExhaustedCache, reviewCommunityUpload, SECURITY_REVIEW_POOL, uploadClientIp } from "./sceneReview.js";
 import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChatbotTurn } from "./chatbots.js";
-import { providerErrorText, publicBudget, recordProviderUse, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
+import { providerErrorText, publicBudget, recordProviderUse, refreshProviderRemaining, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
@@ -135,9 +135,12 @@ function budgetProvider(backend, env) {
 
 async function accountChatResult(env, backend, result) {
   const provider = budgetProvider(backend, env);
-  if (!provider || !result || result.error) return;
+  if (!provider || !result) return;
   try {
-    await recordProviderUse(env, provider, { usage: result.data?.usage });
+    await recordProviderUse(env, provider, {
+      usage: result.error ? undefined : result.data?.usage,
+      headers: result.headers,
+    });
   } catch { /* ledger is best-effort */ }
 }
 
@@ -197,7 +200,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
   } catch {
     throw new Error(`Invalid JSON response: ${text.slice(0, 200)}`);
   }
-  if (res.status >= 400) return { error: true, status: res.status, data: parsed };
+  if (res.status >= 400) return { error: true, status: res.status, data: parsed, headers: res.headers };
   const usage = usageFromProviderBody(parsed);
   const toolCalls = toolCallsFromAnthropic(parsed);
   if (toolCalls.length) parsed.toolCalls = toolCalls;
@@ -208,7 +211,7 @@ async function callClaudeAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     }
   }
   if (usage) parsed.usage = usage;
-  return { error: false, data: parsed };
+  return { error: false, data: parsed, headers: res.headers };
 }
 
 async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, hostname, tools) {
@@ -238,12 +241,12 @@ async function callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens
     throw new Error(`Invalid JSON response from ${label}: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) {
-    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } }, headers: res.headers };
   }
   const toolCalls = toolCallsFromChatCompletion(parsed);
   const answer = parsed.choices?.[0]?.message?.content || "";
   const usage = usageFromProviderBody(parsed);
-  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) }, headers: res.headers };
 }
 
 async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -270,11 +273,11 @@ async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, mo
     throw new Error(`Invalid JSON response from OpenAI: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) {
-    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } } };
+    return { error: true, status: res.status, data: { error: { message: parsed.error?.message || text } }, headers: res.headers };
   }
   const { text: answer, toolCalls } = toolCallsFromResponses(parsed);
   const usage = usageFromProviderBody(parsed);
-  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) } };
+  return { error: false, data: { content: [{ text: answer }], ...(usage ? { usage } : {}), ...(toolCalls.length ? { toolCalls } : {}) }, headers: res.headers };
 }
 
 async function callGeminiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -291,9 +294,9 @@ async function callGeminiAPI(apiKey, systemPrompt, messages, maxTokens, model, t
     throw new Error(`Invalid JSON response from Gemini: ${text.slice(0, 200)}`);
   }
   if (res.status >= 400) {
-    return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } } };
+    return { error: true, status: res.status, data: { error: { message: geminiErrorMessage(parsed, text) } }, headers: res.headers };
   }
-  return { error: false, data: normalizeGeminiResponse(parsed) };
+  return { error: false, data: normalizeGeminiResponse(parsed), headers: res.headers };
 }
 
 function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -408,15 +411,15 @@ async function classifyStreamResponse(res, kind) {
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
     const message = providerErrorText(parsed, text) || `API error: ${res.status}`;
-    return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } } };
+    return { error: true, status: res.status, data: { error: { message: String(message).slice(0, 300) } }, headers: res.headers };
   }
   const ct = (res.headers.get("content-type") || "").toLowerCase();
   if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
     const parsed = await res.json();
     const normalized = kind === "anthropic" ? normalizedAnthropic(parsed) : kind === "responses" ? normalizedResponses(parsed) : kind === "gemini" ? normalizeGeminiResponse(parsed) : normalizedOpenAI(parsed);
-    return { legacy: eventsFromLegacyChat(normalized) };
+    return { legacy: eventsFromLegacyChat(normalized), headers: res.headers };
   }
-  return { kind, response: res };
+  return { kind, response: res, headers: res.headers };
 }
 
 function normalizedResponses(parsed) {
@@ -559,7 +562,7 @@ function sseResponse(source, abort, request, env, provider) {
         }
       } finally {
         try {
-          if (provider) await recordProviderUse(env, provider, { usage });
+          if (provider) await recordProviderUse(env, provider, { usage, headers: source.headers });
         } catch { /* ledger is best-effort */ }
         request.signal.removeEventListener("abort", onAbort);
         try { controller.close(); } catch { /* closed */ }
@@ -921,6 +924,8 @@ async function handleApi(request, env) {
   }
 
   if (path === "/api/token-budget" && method === "GET") {
+    try { await refreshProviderRemaining(env); }
+    catch { /* show the last saved remaining amounts if a probe throws */ }
     const report = await publicBudget(env, request, getAvailableBackends(env));
     return json(report, 200, { "cache-control": "no-store" });
   }
@@ -996,6 +1001,7 @@ async function handleApi(request, env) {
     try {
       const provider = budgetProvider(prepared.backend, env);
       if (result?.body?.usage) await recordProviderUse(env, provider, { usage: result.body.usage });
+      if (result?.headers) await recordProviderUse(env, provider, { headers: result.headers });
     } catch { /* ledger is best-effort */ }
     return json(result.body, result.status);
   }

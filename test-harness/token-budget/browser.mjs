@@ -1,5 +1,5 @@
-// Token pill shows ChatGPT/OpenAI usage reported by the API. A large used
-// count is not treated as a local cap, and chat is not locked.
+// Token pill shows API-reported remaining amounts. A rate-limit remainder is
+// labeled as such, and a provider that reports nothing says not reported.
 //   node test-harness/token-budget/browser.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,15 +31,14 @@ function contentType(file) {
 
 function budgetBody(openai) {
 	return {
-		total: openai.used,
 		providers: {
-			anthropic: { label: 'Anthropic', used: 0 },
-			openai: { label: 'OpenAI', used: openai.used },
-			xai: { label: 'xAI', used: 0 },
-			google: { label: 'Google', used: 0 },
+			anthropic: { label: 'Anthropic', remaining: 80000, remainingKind: 'rate-limit', remainingUnit: 'tokens', remainingWindow: 'period', remainingChecked: true },
+			openai: { label: 'OpenAI', remaining: openai.remaining, remainingKind: openai.remaining == null ? null : 'rate-limit', remainingUnit: openai.remaining == null ? null : 'tokens', remainingWindow: openai.remaining == null ? null : 'minute', remainingChecked: true },
+			xai: { label: 'xAI', remaining: 12.5, remainingKind: 'account-credit', remainingUnit: 'usd', remainingChecked: true },
+			google: { label: 'Google', remaining: null, remainingChecked: true },
 		},
 		models: {
-			'openai-sol': { provider: 'openai', label: 'OpenAI', used: openai.used },
+			'openai-sol': { provider: 'openai', label: 'OpenAI', remaining: openai.remaining, remainingKind: 'rate-limit', remainingUnit: 'tokens', remainingWindow: 'minute', remainingChecked: true },
 			agent: undefined,
 		},
 	};
@@ -112,15 +111,18 @@ async function readUi(page) {
 	}));
 }
 
-test('ChatGPT used tokens show on the pill, popup, and model group', { timeout: 120000 }, async () => {
-	const { server, browser, page, errors } = await openChat({ used: 555669 });
+test('ChatGPT remaining rate-limit tokens show on the pill, popup, and model group', { timeout: 120000 }, async () => {
+	const { server, browser, page, errors } = await openChat({ remaining: 149984 });
 	try {
 		const ui = await readUi(page);
-		assert.equal(ui.pill, 'OpenAI: 556k used');
+		assert.equal(ui.pill, 'OpenAI: 150k left/min');
 		assert.equal(ui.state, '');
-		assert.ok(ui.group.includes('OpenAI · 556k used'), ui.group.join(' | '));
-		assert.ok(ui.rows.includes('OpenAI 556k used'), ui.rows.join(' | '));
-		assert.equal(ui.pill.includes('left'), false);
+		assert.ok(ui.group.includes('OpenAI · 150k left/min'), ui.group.join(' | '));
+		assert.ok(ui.rows.includes('OpenAI 150k left/min'), ui.rows.join(' | '));
+		assert.ok(ui.rows.includes('Anthropic 80k left in window'), ui.rows.join(' | '));
+		assert.ok(ui.rows.includes('xAI $12.50 left'), ui.rows.join(' | '));
+		assert.ok(ui.rows.includes('Google not reported'), ui.rows.join(' | '));
+		assert.equal(ui.pill.includes('used'), false);
 		assert.equal(ui.block, '');
 		assert.deepEqual(errors, []);
 	} finally {
@@ -129,17 +131,16 @@ test('ChatGPT used tokens show on the pill, popup, and model group', { timeout: 
 	}
 });
 
-test('a large used count is shown as usage, not a spent local cap', { timeout: 120000 }, async () => {
-	const { server, browser, page, errors } = await openChat({ used: 1_182_504 });
+test('a provider that reports no remaining amount says not reported', { timeout: 120000 }, async () => {
+	const { server, browser, page, errors } = await openChat({ remaining: null });
 	try {
 		const ui = await readUi(page);
-		assert.equal(ui.pill, 'OpenAI: 1.2M used');
+		assert.equal(ui.pill, 'OpenAI: not reported');
 		assert.equal(ui.state, '');
-		assert.ok(ui.group.includes('OpenAI · 1.2M used'), ui.group.join(' | '));
-		assert.ok(ui.rows.includes('OpenAI 1.2M used'), ui.rows.join(' | '));
-		assert.equal(ui.pill.includes('0 left'), false);
+		assert.ok(ui.rows.includes('OpenAI not reported'), ui.rows.join(' | '));
+		assert.equal(ui.pill.includes('used'), false);
 		assert.equal(ui.pill.includes('out of credits'), false);
-		assert.equal(ui.popup.includes('token pool'), false);
+		assert.equal(ui.popup.includes('account balance'), true);
 		assert.equal(ui.block, '');
 		assert.deepEqual(errors, []);
 	} finally {
