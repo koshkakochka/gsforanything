@@ -19,6 +19,7 @@ import { chatbotClientIp, chatbotModelText, completePreparedChatbot, prepareChat
 import { providerErrorText, publicBudget, recordProviderUse, refreshProviderRemaining, usageFromProviderBody, BUDGET_PROVIDERS } from "./tokenBudget.js";
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
+import { DEFAULT_CLOUD_BACKEND, exposedBackendEntries, resolvePublicBackend } from "../site-source/llmBackends.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from "../site-source/expoExport.js";
 import { forgetUserScene, handleAuthRequest, readSessionUser, rememberUserScene, sceneOwnedByUser } from "../site-source/userAccounts.js";
@@ -59,7 +60,7 @@ function newModelAssetId() {
 // handles /api/*, /primaryMCP (hosted MCP), the /s/:id and /e/:id share
 // routes, and redirects the retired /embed/:id route to /s/:id.
 
-const LLM_BACKEND_DEFAULT = "openai-sol";
+const LLM_BACKEND_DEFAULT = DEFAULT_CLOUD_BACKEND;
 const OPENAI_MODEL_DEFAULT = "gpt-6-astra";
 const OPENAI_SOL_MODEL = "gpt-6.1-sol";
 const FABLE_THINKING_BUDGET = 4096;
@@ -114,19 +115,24 @@ const BACKENDS = {
   agent: { provider: "agent", label: "External agent (Claude Code, Grok, …)" },
 };
 
-// A saved "ollama" choice is no longer in the menu. Use the configured
-// default cloud model so that request still gets an answer.
+// Public requests only use exposed models. Hidden or unknown ids fall back
+// to GPT 6.1 Sol. callLLM still accepts hidden catalog keys for scene review.
 function cloudBackend(requested, fallback) {
-  const fb = String(fallback || LLM_BACKEND_DEFAULT).toLowerCase();
-  const safe = fb === "ollama" || fb === "agent" ? LLM_BACKEND_DEFAULT : fb;
-  const chosen = String(requested || safe).toLowerCase();
-  return chosen === "ollama" ? safe : chosen;
+  return resolvePublicBackend(requested, fallback || LLM_BACKEND_DEFAULT);
+}
+
+function callBackend(requested, fallback) {
+  const chosen = String(requested || cloudBackend("", fallback)).toLowerCase();
+  if (chosen === "ollama") return cloudBackend("", fallback);
+  if (chosen === "agent") return "agent";
+  if (BACKENDS[chosen]) return chosen;
+  return cloudBackend("", fallback);
 }
 
 function budgetProvider(backend, env) {
   const chosen = cloudBackend(backend, env?.LLM_BACKEND);
   if (chosen === "agent") return null;
-  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "claude") return "anthropic";
   if (entry.provider === "openai" || entry.provider === "xai") return entry.provider;
   if (entry.provider === "gemini") return "google";
@@ -154,7 +160,7 @@ function providerHasKey(provider, env) {
 
 function getAvailableBackends(env) {
   const out = {};
-  for (const [id, b] of Object.entries(BACKENDS)) {
+  for (const [id, b] of exposedBackendEntries(BACKENDS)) {
     const available = providerHasKey(b.provider, env);
     out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
   }
@@ -314,7 +320,7 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
   if (toolDefs.length) {
     systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
   }
-  const chosen = cloudBackend(backend, env.LLM_BACKEND);
+  const chosen = callBackend(backend, env.LLM_BACKEND);
   if (chosen === "agent") {
     return Promise.resolve({
       error: true,
@@ -322,8 +328,8 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
       data: { error: { message: "External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session." } },
     });
   }
-  // Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
-  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  // Unknown keys fall back to GPT 6.1 Sol.
+  const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "openai") {
     if (!env.OPENAI_API_KEY) {
       return Promise.resolve({ error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } });
@@ -511,9 +517,9 @@ async function openChatStream(env, systemPrompt, messages, maxTokens, backend, t
   if (toolDefs.length) {
     systemPrompt += "\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.";
   }
-  const chosen = cloudBackend(backend, env.LLM_BACKEND);
+  const chosen = callBackend(backend, env.LLM_BACKEND);
   if (chosen === "agent") return callLLM(env, systemPrompt, messages, maxTokens, chosen, []);
-  const entry = BACKENDS[chosen] || BACKENDS.claude;
+  const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "openai") {
     if (!env.OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } };
     const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
@@ -1022,10 +1028,13 @@ async function handleApi(request, env) {
         }
         const maxTokens = path === "/api/chat" ? 16384 : 4096;
         const tools = path === "/api/chat" && Array.isArray(body.tools) ? body.tools : [];
-        if (body.stream) return streamChat(env, { prompt, messages: body.messages, maxTokens, backend: body.backend, tools }, request);
-        data = await callLLM(env, prompt, body.messages, maxTokens, body.backend, tools);
+        const backend = cloudBackend(body.backend, env.LLM_BACKEND);
+        if (body.stream) return streamChat(env, { prompt, messages: body.messages, maxTokens, backend, tools }, request);
+        data = await callLLM(env, prompt, body.messages, maxTokens, backend, tools);
+        body.backend = backend;
       } else {
-        const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = body;
+        const { failingCode, errorMessage, errorStack, attempt, priorFixes, sceneContext } = body;
+        const backend = cloudBackend(body.backend, env.LLM_BACKEND);
         if (!failingCode || !errorMessage) return json({ error: "failingCode and errorMessage are required" }, 400);
         let userContent = `The following vr-exec code block failed to execute.\n\n`;
         userContent += `**Error:** \`${errorMessage}\`\n`;
@@ -1046,6 +1055,7 @@ async function handleApi(request, env) {
           userContent += `\n\n${sceneContext.slice(0, 8000)}`;
         }
         data = await callLLM(env, FIX_CODE_PROMPT, [{ role: "user", content: userContent }], 8192, backend);
+        body.backend = backend;
       }
       if (data.error) {
         await accountChatResult(env, body.backend, data);

@@ -5,6 +5,7 @@ import {
   isCreditError,
   modelsFromBackends,
   providerErrorText,
+  publicBudget,
   remainingFromHeaders,
   remainingFromXaiKey,
   usageFromProviderBody,
@@ -76,5 +77,21 @@ assert.equal(models.claude.remaining, null);
 assert.equal(models.agent, undefined);
 assert.equal(models['gemini-flash'].provider, 'google');
 assert.equal(models['gemini-flash'].remainingChecked, true);
+
+const exposed = await publicBudget({
+  SCENES: {
+    get: async () => JSON.stringify({
+      openai: { remaining: 149984, remainingKind: 'rate-limit', remainingUnit: 'tokens', remainingWindow: 'minute', remainingCheckedAt: 1 },
+      anthropic: { remaining: 80000, remainingCheckedAt: 1 },
+    }),
+    put: async () => {},
+  },
+}, null, {
+  'openai-sol': { provider: 'openai', label: 'GPT6.1 Sol' },
+  agent: { provider: 'agent', label: 'Agent' },
+});
+assert.deepEqual(Object.keys(exposed.providers), ['openai']);
+assert.equal(exposed.models['openai-sol'].remaining, 149984);
+assert.equal(exposed.providers.anthropic, undefined);
 
 console.log('token-budget unit tests passed');

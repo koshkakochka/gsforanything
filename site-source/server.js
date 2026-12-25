@@ -28,6 +28,7 @@ import { publicBudget, recordProviderUse, refreshProviderRemaining, usageFromPro
 import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from './mcpChat.js';
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
+import { DEFAULT_CLOUD_BACKEND, exposedBackendEntries, resolvePublicBackend } from './llmBackends.js';
 import { readFile } from 'fs/promises';
 import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from './expoExport.js';
 
@@ -49,10 +50,11 @@ const PORT = process.env.PORT || 3000;
 // it. The server therefore always listens over HTTPS (self-signed cert,
 // generated on first run).
 
-// Which model backend to use by default: 'claude', 'openai', 'grok', or 'ollama'.
-// The client can override this per-request (see the model dropdown in the
-// chat UI) - this is just the fallback when a request doesn't specify one.
-const LLM_BACKEND = (process.env.LLM_BACKEND || 'openai').toLowerCase();
+// Which model backend to use by default. The public menu currently exposes
+// only GPT 6.1 Sol (plus External agent). Hidden catalog keys still resolve
+// inside callLLM so community review can fail over. LLM_BACKEND is remapped
+// through resolvePublicBackend when it names a hidden model.
+const LLM_BACKEND = (process.env.LLM_BACKEND || DEFAULT_CLOUD_BACKEND).toLowerCase();
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-astra';
 // Documented OpenAI chat-completions id (developers.openai.com/api/docs/models/gpt-6.1-sol).
 // Not overridden by OPENAI_MODEL, which only replaces the Astra default above.
@@ -102,11 +104,19 @@ const BACKENDS = {
 	agent: { provider: 'agent', label: 'External agent (Claude Code, Grok, …)' },
 };
 
-// A saved "ollama" choice is no longer in the menu. Use the configured default.
+// Public requests (chat, theme, fix-code, chatbot menu) only use exposed
+// models. A saved Claude / Grok / Gemini / other OpenAI id falls back to
+// GPT 6.1 Sol. callLLM still accepts hidden catalog keys for scene review.
 function cloudBackend(requested) {
-	const fb = (LLM_BACKEND === 'ollama' || LLM_BACKEND === 'agent') ? 'openai' : LLM_BACKEND;
-	const chosen = String(requested || fb).toLowerCase();
-	return chosen === 'ollama' ? fb : chosen;
+	return resolvePublicBackend(requested, LLM_BACKEND);
+}
+
+function callBackend(requested) {
+	const chosen = String(requested || cloudBackend()).toLowerCase();
+	if (chosen === 'ollama') return cloudBackend();
+	if (chosen === 'agent') return 'agent';
+	if (BACKENDS[chosen]) return chosen;
+	return cloudBackend();
 }
 
 function providerHasKey(provider) {
@@ -119,7 +129,7 @@ function providerHasKey(provider) {
 
 function getAvailableBackends() {
 	const out = {};
-	for (const [id, b] of Object.entries(BACKENDS)) {
+	for (const [id, b] of exposedBackendEntries(BACKENDS)) {
 		const available = providerHasKey(b.provider);
 		out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
 	}
@@ -150,7 +160,7 @@ function tokenEnv() {
 function budgetProvider(backend) {
 	const chosen = cloudBackend(backend);
 	if (chosen === 'agent') return null;
-	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
 	if (entry.provider === 'claude') return 'anthropic';
 	if (entry.provider === 'openai' || entry.provider === 'xai') return entry.provider;
 	if (entry.provider === 'gemini') return 'google';
@@ -795,14 +805,14 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 	if (toolDefs.length) {
 		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
 	}
-	const chosen = cloudBackend(backend);
+	const chosen = callBackend(backend);
 
 	if (chosen === 'agent') {
 		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session.' } } });
 	}
 
-	// Unknown keys fall back to Claude Sonnet 5 (the old default behavior).
-	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	// Unknown keys fall back to GPT 6.1 Sol.
+	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return Promise.resolve({ error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } });
 		return callOpenAIAPI(systemPrompt, messages, maxTokens, entry.model, toolDefs);
@@ -926,9 +936,9 @@ async function openChatStream(systemPrompt, messages, maxTokens, backend, tools,
 	if (toolDefs.length) {
 		systemPrompt += '\n\nMCP tools are available. Call one when it helps answer. Scene changes still go in a vr-exec block. Do not invent tool results.';
 	}
-	const chosen = cloudBackend(backend);
+	const chosen = callBackend(backend);
 	if (chosen === 'agent') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
-	const entry = BACKENDS[chosen] || BACKENDS.claude;
+	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } };
 		if (toolDefs.length) return fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
@@ -1230,7 +1240,8 @@ app.get('/api/p5-editor/:user/:id', async (req, res) => {
 // Proxy endpoint for the LLM chat backends
 app.post('/api/chat', async (req, res) => {
 	try {
-		const { messages, backend, systemPrompt } = req.body;
+		const { messages, systemPrompt } = req.body;
+		const backend = cloudBackend(req.body?.backend);
 
 		if (!messages || !Array.isArray(messages)) {
 			return res.status(400).json({ error: 'Messages array is required' });
@@ -1266,7 +1277,8 @@ app.post('/api/chat', async (req, res) => {
 // Error-correction endpoint: takes failing code + error and returns fixed code
 app.post('/api/fix-code', async (req, res) => {
 	try {
-		const { failingCode, errorMessage, errorStack, attempt, priorFixes, backend, sceneContext } = req.body;
+		const { failingCode, errorMessage, errorStack, attempt, priorFixes, sceneContext } = req.body;
+		const backend = cloudBackend(req.body?.backend);
 
 		if (!failingCode || !errorMessage) {
 			return res.status(400).json({ error: 'failingCode and errorMessage are required' });
@@ -1380,7 +1392,8 @@ app.post('/api/chatbots', async (req, res) => {
 
 app.post('/api/theme-chat', async (req, res) => {
 	try {
-		const { messages, backend } = req.body;
+		const { messages } = req.body;
+		const backend = cloudBackend(req.body?.backend);
 		if (!messages || !Array.isArray(messages)) {
 			return res.status(400).json({ error: 'Messages array is required' });
 		}

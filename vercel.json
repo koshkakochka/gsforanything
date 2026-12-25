@@ -35,7 +35,6 @@
           "site-source/llmStream.js",
           "site-source/gsSettings.js",
           "site-source/settingsRegistry.js",
-          "site-source/tokenBudgetUi.js",
           "site-source/examples/**",
           "site-source/webglGuard.js",
           "site-source/creationContext.js",

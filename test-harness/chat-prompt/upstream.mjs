@@ -31,7 +31,6 @@ async function scenario(H, base, captured) {
   const pr = await (await fetch(base + '/api/prompts')).json();
   ok(`${H} /api/prompts: systemPrompt, chatPromptRequired, maxCustomPromptChars`, pr.systemPrompt === prompts.SYSTEM_PROMPT && pr.chatPromptRequired === prompts.CHAT_PROMPT_REQUIRED && pr.maxCustomPromptChars === 40000 && pr.fixCodePrompt === prompts.FIX_CODE_PROMPT && pr.themePrompt === prompts.THEME_SYSTEM_PROMPT);
   const cases = [
-    ['claude-sonnet-55', 'api.anthropic.com', (b) => b.system],
     ['openai-sol', 'api.openai.com', (b) => b.messages[0].role === 'system' && b.messages[0].content]
   ];
   for (const [backend, host, sys] of cases) {
@@ -46,56 +45,56 @@ async function scenario(H, base, captured) {
     ok(`${H} ${backend}: messages pass through unchanged`, JSON.stringify(c[0]?.body.messages.filter(m => m.role !== 'system')) === JSON.stringify(msgs));
   }
   let n = captured().length;
-  let r = await post('/api/chat', { messages: msgs, backend: 'claude-sonnet-55', systemPrompt: '   \n ' });
-  ok(`${H} blank systemPrompt → default`, r.status === 200 && captured().slice(n)[0]?.body.system === prompts.SYSTEM_PROMPT);
+  let r = await post('/api/chat', { messages: msgs, backend: 'openai-sol', systemPrompt: '   \n ' });
+  ok(`${H} blank systemPrompt → default`, r.status === 200 && captured().slice(n)[0]?.body.messages?.[0]?.content === prompts.SYSTEM_PROMPT);
   n = captured().length;
-  r = await post('/api/chat', { messages: msgs, backend: 'claude-sonnet-55', systemPrompt: 'x'.repeat(40001) });
+  r = await post('/api/chat', { messages: msgs, backend: 'openai-sol', systemPrompt: 'x'.repeat(40001) });
   ok(`${H} over 40,000 chars → 400, no upstream call`, r.status === 400 && /too long/.test(r.json?.error || '') && captured().length === n, JSON.stringify(r.json));
-  r = await post('/api/chat', { messages: msgs, backend: 'claude-sonnet-55', systemPrompt: 'x'.repeat(40000) });
+  r = await post('/api/chat', { messages: msgs, backend: 'openai-sol', systemPrompt: 'x'.repeat(40000) });
   ok(`${H} exactly 40,000 chars is accepted`, r.status === 200);
   n = captured().length;
-  r = await post('/api/chat', { messages: msgs, backend: 'claude-sonnet-55', systemPrompt: { evil: 1 } });
+  r = await post('/api/chat', { messages: msgs, backend: 'openai-sol', systemPrompt: { evil: 1 } });
   ok(`${H} non-string systemPrompt → 400, no upstream call`, r.status === 400 && captured().length === n);
   n = captured().length;
-  r = await post('/api/theme-chat', { messages: msgs, backend: 'claude-sonnet-55', systemPrompt: CUSTOM });
-  ok(`${H} /api/theme-chat ignores systemPrompt (theme prompt)`, r.status === 200 && captured().slice(n)[0]?.body.system === prompts.THEME_SYSTEM_PROMPT);
+  r = await post('/api/theme-chat', { messages: msgs, backend: 'openai-sol', systemPrompt: CUSTOM });
+  ok(`${H} /api/theme-chat ignores systemPrompt (theme prompt)`, r.status === 200 && captured().slice(n)[0]?.body.messages?.[0]?.content === prompts.THEME_SYSTEM_PROMPT);
   n = captured().length;
-  r = await post('/api/fix-code', { failingCode: 'x(', errorMessage: 'SyntaxError', backend: 'claude-sonnet-55', systemPrompt: CUSTOM });
-  ok(`${H} /api/fix-code ignores systemPrompt (fix prompt)`, r.status === 200 && captured().slice(n)[0]?.body.system === prompts.FIX_CODE_PROMPT);
+  r = await post('/api/fix-code', { failingCode: 'x(', errorMessage: 'SyntaxError', backend: 'openai-sol', systemPrompt: CUSTOM });
+  ok(`${H} /api/fix-code ignores systemPrompt (fix prompt)`, r.status === 200 && captured().slice(n)[0]?.body.messages?.[0]?.content === prompts.FIX_CODE_PROMPT);
 }
 
 async function xaiScenario(H, base, captured) {
   const post = async (p, body) => { const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => null) }; };
   const listed = await (await fetch(base + '/api/backends')).json();
-  ok(`${H} /api/backends lists Grok 4.7 and Grok 4.3 as available xAI backends`,
-    listed.backends?.grok?.provider === 'xai' && listed.backends.grok.available === true && listed.backends.grok.label === 'Grok 4.7'
-    && listed.backends['grok-43']?.provider === 'xai' && listed.backends['grok-43'].available === true && listed.backends['grok-43'].label === 'Grok 4.3',
-    JSON.stringify({ grok: listed.backends?.grok, 'grok-43': listed.backends?.['grok-43'] }));
+  ok(`${H} /api/backends hides Grok even when XAI_API_KEY is set`,
+    listed.backends?.grok == null && listed.backends?.['grok-43'] == null && listed.backends?.['openai-sol']?.available === true,
+    JSON.stringify(listed.backends));
   let n = captured().length;
   let r = await post('/api/chat', { messages: msgs, backend: 'grok' });
   let c = captured().slice(n);
-  ok(`${H} grok: stubbed xAI reply from api.x.ai, model grok-4.7`,
-    r.status === 200 && r.json?.content?.[0]?.text === 'mock xai reply' && c.length === 1 && c[0].host === 'api.x.ai' && c[0].path === '/v1/chat/completions' && c[0].body.model === 'grok-4.7' && c[0].body.messages?.[0]?.role === 'system' && c[0].body.messages[0].content === prompts.SYSTEM_PROMPT,
+  ok(`${H} grok chat falls back to GPT 6.1 Sol`,
+    r.status === 200 && r.json?.content?.[0]?.text === 'mock openai reply' && c.length === 1 && c[0].host === 'api.openai.com' && c[0].body.model === 'gpt-6.1-sol',
     `${r.status} ${JSON.stringify(r.json).slice(0, 160)} ${c.length} ${JSON.stringify(c[0] && { host: c[0].host, path: c[0].path, model: c[0].body?.model }).slice(0, 160)}`);
   n = captured().length;
   r = await post('/api/chat', { messages: msgs, backend: 'grok-43', systemPrompt: CUSTOM });
   c = captured().slice(n);
-  ok(`${H} grok-43: stubbed xAI reply, model grok-4.3, custom prompt + required section`,
-    r.status === 200 && r.json?.content?.[0]?.text === 'mock xai reply' && c.length === 1 && c[0].host === 'api.x.ai' && c[0].body.model === 'grok-4.3' && c[0].body.messages?.[0]?.content === EXPECT,
+  ok(`${H} grok-43 chat falls back to GPT 6.1 Sol with the custom prompt`,
+    r.status === 200 && c.length === 1 && c[0].host === 'api.openai.com' && c[0].body.model === 'gpt-6.1-sol' && c[0].body.messages?.[0]?.content === EXPECT,
     `${r.status} ${c.length} ${c[0]?.body?.model}`);
 }
 
 async function xaiUnavailable(H, base, captured) {
   const listed = await (await fetch(base + '/api/backends')).json();
-  ok(`${H} /api/backends marks Grok unavailable when XAI_API_KEY is unset`,
-    listed.backends?.grok?.available === false && listed.backends['grok-43']?.available === false,
+  ok(`${H} /api/backends still hides Grok when XAI_API_KEY is unset`,
+    listed.backends?.grok == null && listed.backends?.['grok-43'] == null,
     JSON.stringify({ grok: listed.backends?.grok, 'grok-43': listed.backends?.['grok-43'] }));
   const n = captured().length;
   const r = await fetch(base + '/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: msgs, backend: 'grok' }) });
   const json = await r.json().catch(() => null);
-  ok(`${H} grok /api/chat → 400 and no upstream call when XAI_API_KEY is unset`,
-    r.status === 400 && /XAI_API_KEY/.test(json?.error?.message || json?.error || '') && captured().length === n,
-    `${r.status} ${JSON.stringify(json).slice(0, 160)} cap=${captured().length - n}`);
+  const calls = captured().slice(n);
+  ok(`${H} grok /api/chat falls back to GPT 6.1 Sol when XAI_API_KEY is unset`,
+    r.status === 200 && calls.length === 1 && calls[0].host === 'api.openai.com' && calls[0].body.model === 'gpt-6.1-sol',
+    `${r.status} ${JSON.stringify(json).slice(0, 160)} cap=${calls.length}`);
 }
 
 // ---------------------------------------------------------------- server.js
