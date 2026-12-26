@@ -2737,7 +2737,19 @@
 			font-weight: 600;
 			cursor: pointer;
 			pointer-events: auto;
+			touch-action: none;
+			user-select: none;
+			-webkit-user-select: none;
+			-webkit-touch-callout: none;
+			white-space: nowrap;
+			width: max-content;
 		}
+		#ui-toggle.gs-ui-toggle-armed,
+		#ui-toggle.dragging {
+			cursor: grabbing;
+			box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+		}
+		#ui-toggle.dragging { opacity: 0.94; }
 		#ui-toggle[hidden] { display: none !important; }
 
 		/* Status text is still updated by updateStatus(), but the pill is not shown. */
