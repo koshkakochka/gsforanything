@@ -15,6 +15,7 @@ the `server.js` API on Cloudflare:
 | `GET /api/p5-editor/:user/:id` | relay for p5 web editor projects (only `editor.p5js.org`; same validation as `server.js`) |
 | `GET /api/model-gen/providers`, `POST /api/model-gen/tasks`, `GET /api/model-gen/tasks/:id`, `GET /api/model-gen/files/:id` | Pluggable 3D generators (`worker/modelGenerators/`). Keys stay Worker secrets and are not sent to the browser. GLBs are cached in the SCENES KV (20 MB) and served from the files route. |
 | `GET /api/voice`, `POST /api/tts`, `POST /api/stt` | Grok Voice proxy (`worker/voiceApi.js`). `XAI_API_KEY` stays a Worker secret. TTS returns audio; STT returns `{ text }`. |
+| `GET /api/youtube`, `GET /api/youtube/search`, `/videos`, `/playlists`, `/playlistItems`, `/channels` | YouTube Data API v3 proxy (`worker/youtubeApi.js`). `YOUTUBE_API_KEY` stays a Worker secret. Cached and rate-limited. The IFrame Player API needs no key. |
 | `/s/*`, `/e/*` | share / editor links (`/embed/*` redirects to `/s/*`) |
 
 Files:
@@ -28,7 +29,10 @@ Files:
 No secrets live here. `CLAUDE_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `LLM_BACKEND` and
 `OPENAI_MODEL` are Worker secrets (`wrangler secret put …`) and persist across
 deploys. `TRIPO_API_KEY` is the same kind of secret for the Tripo generator
-(`npx wrangler secret put TRIPO_API_KEY --env dev` on gs-dev). The KV namespace id is not a secret.
+(`npx wrangler secret put TRIPO_API_KEY --env dev` on gs-dev). `YOUTUBE_API_KEY`
+is the same kind of secret for YouTube Data API search and metadata
+(`npx wrangler secret put YOUTUBE_API_KEY --env dev` on gs-dev). The IFrame
+Player API does not need that key. The KV namespace id is not a secret.
 
 The model menu does not show remaining tokens. There is no local token cap: chat uses whatever the upstream API allows, and a provider billing or quota error is returned when that API sends one. `GET /api/token-budget` still records provider remaining amounts in the `SCENES` KV key `token-ledger:v1` for the owner API. Optional owner API: set secret `TOKEN_BUDGET_ADMIN`, then `POST /api/token-budget` with header `x-gs-budget-admin` and JSON `{ "provider": "anthropic"|"openai"|"xai"|"google", "resetUsed": true }`. That route answers 404 until the admin secret exists.
 

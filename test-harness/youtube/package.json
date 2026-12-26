@@ -1,0 +1,9 @@
+{
+  "name": "gs-youtube-test",
+  "private": true,
+  "type": "module",
+  "description": "YouTube API dependency: IFrame helpers, Data API proxy, default-off lazy load",
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}

@@ -32,6 +32,7 @@ import { installChatbots } from './chatbots.js';
 import { installTts } from './tts.js';
 import { installStt } from './stt.js';
 import { installTripo } from './tripoScene.js';
+import { installYoutube } from './youtubeScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { installAccountUi } from './userAccountUi.js';
@@ -678,6 +679,7 @@ installTripo({
 		return loaded;
 	},
 });
+installYoutube();
 mountMcpSettings(document.getElementById('gs-mcp-panel'));
 mountMcpSettings(document.getElementById('gs-chatbots-mcp'));
 let backendLabels = {}; // id -> display label from /api/backends
@@ -3839,6 +3841,7 @@ function clearUserObjects() {
 		for (const [target, type, fn, opts] of rt.listeners) { try { target.removeEventListener(type, fn, opts); } catch { /* ignore */ } }
 	}
 	try { window.GS?.chatbots?.clear?.(); } catch (e) { console.error('chatbots clear failed:', e); }
+	try { window.GS?.youtube?.destroyAll?.(); } catch (e) { console.error('youtube clear failed:', e); }
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
 	scene2dLive = false;
@@ -6744,6 +6747,7 @@ function makeBlockApi(rt, hot) {
 		get stt() { return window.GS?.stt; },
 		get voice() { return window.GS?.voice; },
 		get tripo() { return window.GS?.tripo; },
+		get youtube() { return window.GS?.youtube; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
@@ -9886,7 +9890,7 @@ window.gsOrigin = {
 };
 
 // ============================================================================
-// Environment (2D / 3D) + Dependencies (THREE.js / ammo.js / p5.js / TTS / Tripo AI)
+// Environment (2D / 3D) + Dependencies (THREE.js / ammo.js / p5.js / TTS / Tripo AI / YouTube API)
 // ============================================================================
 // The dependency loader itself lives in index.html (it has to run before this
 // module so any dependency that is switched on is already downloading). This section adds:
@@ -9896,7 +9900,7 @@ window.gsOrigin = {
 //   - buildGsSettingsNote(): the short "editor settings" note that is sent
 //     with each chat request so the AI knows the chosen environment and the
 //     libraries it may use (see sendMessage / attemptAutoFix).
-// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo')`,
+// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube')`,
 // so saved/shared scenes still work if a viewer has a library switched off.
 const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
@@ -11459,7 +11463,7 @@ function buildGsSettingsNote() {
 	}
 	if (GS_DEPS) {
 		const deps = GS_DEPS.list.map((d) => `${d.name} ${d.builtIn ? '(always loaded)' : GS_DEPS.isEnabled(d.id) ? '(on)' : '(off)'}`);
-		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo')\`.`);
+		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube')\`.`);
 		if (GS_DEPS.isEnabled('tts')) {
 			lines.push('TTS dependency is on: `await GS.tts.speak(text, { voice, rate })` uses the in-browser meSpeak voice (it works with no speechSynthesis). `GS.tts.stop()` cuts it off. Voice input pauses while it speaks.');
 		} else if (GS_DEPS.isEnabled('voice')) {
@@ -11471,6 +11475,11 @@ function buildGsSettingsNote() {
 			lines.push('Tripo AI is on: `const model = await GS.tripo.textTo3D(prompt, { onProgress, rig, animation })` and `await GS.tripo.imageTo3D(url)` return a loaded THREE.Group (`userData.glbUrl`). `GS.tripo.rig(model)` adds a skeleton (rig-check, then auto-rig). `GS.tripo.animate(rigged, \'walk\')` retargets a preset. `rig: true` and `animation: \'walk\'` do that from textTo3D. `group.animations` are AnimationClips: `const mixer = new THREE.AnimationMixer(group); mixer.clipAction(group.animations[0]).play();` and `mixer.update(dt)` in gs.onUpdate. Add it with scene.add. Do not call Tripo yourself or put an API key in the scene. Repeated prompts are cached. About 4 new models, rigs, or animations every 10 minutes.');
 		} else {
 			lines.push('Tripo AI is off in Dependencies: do not call GS.tripo. Unique meshes use core.assets.generate3D only when the 3D asset generator toggle is on; otherwise build primitives.');
+		}
+		if (GS_DEPS.isEnabled('youtube')) {
+			lines.push('YouTube API is on: `const player = await GS.youtube.createPlayer(target, { videoId, autoplay, volume })` embeds a player (IFrame Player API, no key). Control it with `player.play()`, `pause()`, `seek(seconds)`, `setVolume(0-100)`, `mute()`, `unMute()`, `loadVideo(id)`, `loadPlaylist(id)`, and `player.on(\'stateChange\', fn)`. `GS.youtube.search(query)`, `getVideo(id)`, `getPlaylist(id)` and `getChannel(id)` use the Data API through this site. Do not put an API key in the scene. If YOUTUBE_API_KEY is missing, search fails and the player still works. Call `player.destroy()` or `GS.youtube.destroyAll()` in `gs.onDispose`; scene clear also destroys players.');
+		} else {
+			lines.push('YouTube API is off in Dependencies: do not call GS.youtube. Turn it on to embed or search YouTube.');
 		}
 		if (GS_DEPS.isEnabled('ammo')) {
 			lines.push("Physics: when the scene needs gravity, collisions, rigid bodies, ragdolls, vehicles or other physics, use ammo.js: `const Ammo = await gsRequire('ammo');` (already initialised and cached; never call Ammo() yourself). Create one btDiscreteDynamicsWorld (btDefaultCollisionConfiguration, btCollisionDispatcher, btDbvtBroadphase, btSequentialImpulseConstraintSolver), store it on window (e.g. window.physicsWorld) so later blocks reuse it, step it with world.stepSimulation(dt, 10) in a window._vrAnimations callback, and copy each body's motion-state transform onto its THREE mesh every frame. Free temporary Ammo objects with Ammo.destroy(). Units are metres; the floor is y = 0.");
