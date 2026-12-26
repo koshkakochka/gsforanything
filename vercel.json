@@ -79,6 +79,7 @@
           "site-source/photoCapture.js",
           "site-source/sbsRender.js",
           "site-source/passthroughTexture.js",
+          "site-source/uiToggleDrag.js",
           "site-source/technicalMode.js",
           "site-source/threejsAddons/**",
           "site-source/vendor_modules/**"
