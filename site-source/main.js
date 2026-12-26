@@ -4644,8 +4644,53 @@ async function presentCommunityUploadFailure(described) {
 	return null;
 }
 
+let communityPublishInFlight = false;
+let communityPublishingHandle = null;
+
+function showCommunityPublishingModal({ updating = false } = {}) {
+	hideCommunityPublishingModal();
+	communityPublishingHandle = openGsModal({
+		id: 'community-publishing-modal',
+		cardId: 'community-publishing-modal-inner',
+		title: 'Publishing...',
+		titleId: 'community-publishing-modal-title',
+		body: updating ? 'Updating this scene in Community.' : 'Uploading this scene to Community.',
+		closable: false,
+		showClose: false,
+		closeOnBackdrop: false,
+		actions: [],
+		onClose: () => { communityPublishingHandle = null; }
+	});
+	communityPublishingHandle.setBusy(true);
+	return communityPublishingHandle;
+}
+
+function hideCommunityPublishingModal() {
+	if (communityPublishingHandle && !communityPublishingHandle.closed) {
+		communityPublishingHandle.close('hide');
+	}
+	communityPublishingHandle = null;
+	const root = document.getElementById('community-publishing-modal');
+	if (root) {
+		root.classList.remove('visible');
+		root.hidden = true;
+		root.setAttribute('aria-hidden', 'true');
+	}
+}
+
 async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, updateTarget, updateOnly = false } = {}) {
 	if (displayOnlyMode) return null;
+	if (communityPublishInFlight) return null;
+	communityPublishInFlight = true;
+	try {
+		return await runCommunityScenePublish({ showShare, allowExport, updateTarget, updateOnly });
+	} finally {
+		hideCommunityPublishingModal();
+		communityPublishInFlight = false;
+	}
+}
+
+async function runCommunityScenePublish({ showShare = true, allowExport, updateTarget, updateOnly = false } = {}) {
 	const owned = updateTarget === undefined ? ownedUploadTarget() : updateTarget;
 	// Prefill for the name field: the loaded scene's title, else the name
 	// used for the last upload this session, else the old default.
@@ -4703,13 +4748,17 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 	const authorName = (account && (account.name || account.handle || account.username)) || communityDisplayName();
 	const payload = { ...sceneData, allowExport: allowExport !== false, ...(authorName ? { authorName } : {}) };
 	updateStatus(updateId ? 'Updating community upload...' : 'Uploading to community...', 'connecting');
+	showCommunityPublishingModal({ updating: !!updateId });
 	const url = updateId ? `/api/community-scenes/${encodeURIComponent(updateId)}` : '/api/community-scenes';
-	return fetch(url, {
-		method: updateId ? 'PUT' : 'POST',
-		headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload)
-	}).then(readCommunityUploadResponse).then(async ({ ok, status, data }) => {
+	try {
+		const res = await fetch(url, {
+			method: updateId ? 'PUT' : 'POST',
+			headers: updateId ? ownerHeaders(updateId, { 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		});
+		const { ok, status, data } = await readCommunityUploadResponse(res);
 		if (!ok || data.error) {
+			hideCommunityPublishingModal();
 			const described = describeCommunityUploadFailure({ updating: !!updateId, status, data, subject: 'scene' });
 			// Findings already have the Upload blocked dialog. A second gsAlert
 			// would sit behind it and show again after OK.
@@ -4757,19 +4806,21 @@ async function uploadCurrentSceneToCommunity({ showShare = true, allowExport, up
 		refreshCommunityScenes();
 		const share = sharePayloadFromMeta(data.scene || { name: uploadedName, id: sceneId }, { ...data, ownerKey: undefined });
 		lastUploadedShare = { sig: shareSignature(sceneData.codeBlocks), share };
+		hideCommunityPublishingModal();
 		if (problem) await gsAlert(problem.message, { title: problem.title });
 		if (showShare) showShareModal(share);
 		lastUploadedShare.hdriSig = uploadHdriSig;
 		lastUploadedShare.envSig = environmentShareSig();
 		return share;
-	}).catch(async (err) => {
+	} catch (err) {
+		hideCommunityPublishingModal();
 		await presentCommunityUploadFailure(describeCommunityUploadFailure({
 			updating: !!updateId,
 			error: err,
 			subject: 'scene',
 		}));
 		return null;
-	});
+	}
 }
 
 // Share tab / VR "Share link": the Community share link for the current
