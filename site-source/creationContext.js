@@ -1222,53 +1222,63 @@ function openPublishDialog(sceneData, pref, secretsInCode, resolve, { updateTarg
 		publishMode = null;
 		resolve(result);
 	};
+	let submitting = false;
 	const submit = async (mode) => {
-		if (busy || done) return;
-		sceneData.name = sanitizeSceneName(nameInput.value, DEFAULT_UPLOAD_NAME);
-		const tagged = genrePicker.getValue();
-		if (tagged.error) {
-			showPublishError(publishGenreBlockMessage(tagged.error));
-			// Page only: the VR field is painted off-screen, so a headset click
-			// opens the system keyboard through main.js instead of focusing here.
-			if (publishMode !== 'xr' && /sub-genre/i.test(String(tagged.error))) {
-				document.getElementById('gs-ctx-publish-subgenre')?.focus();
-			}
-			return;
-		}
-		showPublishError('');
-		sceneData.genre = tagged.genre;
-		sceneData.subGenre = tagged.subGenre;
-		if (mode === 'update' && updateTarget) {
-			sceneData.communityUpdateId = updateTarget.id;
-			sceneData.communityUpdateName = updateTarget.name || sceneData.name;
-			sceneData.communityUpdateVersion = updateTarget.version || 1;
-		} else {
-			delete sceneData.communityUpdateId;
-			delete sceneData.communityUpdateName;
-			delete sceneData.communityUpdateVersion;
-		}
-		if (hasContext) {
-			writePublishPref({ include: include.checked, files: includeFiles.checked });
-			if (include.checked) {
-				busy = true;
-				let packFailed = null;
-				try {
-					if (!packed) packed = await packContext({ sceneName: sceneData.name, includeFileContents: includeFiles.checked, purpose: 'publish' });
-				} catch (err) {
-					packFailed = err;
-					packed = null;
-				} finally { busy = false; }
-				if (packFailed) {
-					showPublishError(publishContextPackMessage(packFailed));
-					return;
+		if (busy || done || submitting) return;
+		submitting = true;
+		publishHandle?.setBusy(true);
+		try {
+			sceneData.name = sanitizeSceneName(nameInput.value, DEFAULT_UPLOAD_NAME);
+			const tagged = genrePicker.getValue();
+			if (tagged.error) {
+				showPublishError(publishGenreBlockMessage(tagged.error));
+				// Page only: the VR field is painted off-screen, so a headset click
+				// opens the system keyboard through main.js instead of focusing here.
+				if (publishMode !== 'xr' && /sub-genre/i.test(String(tagged.error))) {
+					document.getElementById('gs-ctx-publish-subgenre')?.focus();
 				}
-				if (packed) sceneData.creationContext = packed.envelope;
+				return;
+			}
+			showPublishError('');
+			sceneData.genre = tagged.genre;
+			sceneData.subGenre = tagged.subGenre;
+			if (mode === 'update' && updateTarget) {
+				sceneData.communityUpdateId = updateTarget.id;
+				sceneData.communityUpdateName = updateTarget.name || sceneData.name;
+				sceneData.communityUpdateVersion = updateTarget.version || 1;
 			} else {
-				delete sceneData.creationContext;
-				sceneData.creationContextOmitted = true;
+				delete sceneData.communityUpdateId;
+				delete sceneData.communityUpdateName;
+				delete sceneData.communityUpdateVersion;
+			}
+			if (hasContext) {
+				writePublishPref({ include: include.checked, files: includeFiles.checked });
+				if (include.checked) {
+					busy = true;
+					let packFailed = null;
+					try {
+						if (!packed) packed = await packContext({ sceneName: sceneData.name, includeFileContents: includeFiles.checked, purpose: 'publish' });
+					} catch (err) {
+						packFailed = err;
+						packed = null;
+					} finally { busy = false; }
+					if (packFailed) {
+						showPublishError(publishContextPackMessage(packFailed));
+						return;
+					}
+					if (packed) sceneData.creationContext = packed.envelope;
+				} else {
+					delete sceneData.creationContext;
+					sceneData.creationContextOmitted = true;
+				}
+			}
+			finish(sceneData);
+		} finally {
+			if (!done) {
+				submitting = false;
+				publishHandle?.setBusy(false);
 			}
 		}
-		finish(sceneData);
 	};
 	const defaultMode = updateOnly ? 'update' : 'new';
 	nameInput.addEventListener('keydown', (e) => {
