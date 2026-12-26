@@ -48,6 +48,7 @@ import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { initSceneExport } from './exporter.js';
+import { initUiToggleDrag } from './uiToggleDrag.js';
 import { createTwinSticks } from './twinSticks.js';
 import { createCameraControls, CAMERA_MODES, CAMERA_MODE_LABELS, STICK_MODES, normalizeCameraMode, isCustomCameraMode, ORBIT_TARGET, DEFAULT_CAMERA_POSITION, isTextEntry, clampPlayerHeight, PLAYER_HEIGHT_DEFAULT, PLAYER_HEIGHT_STEP, PLAYER_HEIGHT_MIN, PLAYER_HEIGHT_MAX } from './cameraControls.js';
 import { selectFocusEntries, fitPose, unionBoxes, DEFAULT_POSE } from './cameraRefocus.js';
@@ -935,6 +936,7 @@ let vrKeyboardTarget = null;  // the <input>/<textarea> VR typing edits
 let vrSystemKeyboard = false; // headset/system keyboard is the active VR text path
 let rayVisible = true;        // controller ray lines shown (cursor always shows)
 let uiCollapsed = false;      // all main panels hidden for an unobstructed scene
+let uiToggleDrag = null;      // hold-and-drag placement for #ui-toggle (set up later)
 
 // Menu light: a point light just above the VR menu window (a child of
 // panelAnchor, so it follows the menu in Fixed and Follow modes) that lights
@@ -8360,6 +8362,7 @@ function updateUiToggleDOM() {
 	if (btn) {
 		btn.textContent = 'Show UI';
 		btn.hidden = !uiCollapsed || displayOnlyMode;
+		if (!btn.hidden) uiToggleDrag?.place();
 	}
 	const vrBtn = document.getElementById('gs-vr-hud-toggle');
 	if (vrBtn) {
@@ -11829,8 +11832,9 @@ chatInput.addEventListener('keydown', (e) => {
 });
 
 // Restore-UI: the page-level Show UI button (visible only when collapsed).
+// A quick tap shows the UI; hold-and-drag moves the button (uiToggleDrag.js).
 const uiToggleBtn = document.getElementById('ui-toggle');
-if (uiToggleBtn) uiToggleBtn.addEventListener('click', toggleUi);
+uiToggleDrag = uiToggleBtn ? initUiToggleDrag({ button: uiToggleBtn, onActivate: toggleUi }) : null;
 
 // Speech-to-text: Web Speech API. The mic buttons stay disabled where the
 // browser has no SpeechRecognition.

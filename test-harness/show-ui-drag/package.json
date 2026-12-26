@@ -1,0 +1,9 @@
+{
+  "name": "gs-show-ui-drag-test",
+  "private": true,
+  "type": "module",
+  "description": "Hold-and-drag placement of the Show UI button: tap vs drag, clamp, persist, mouse and touch.",
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
