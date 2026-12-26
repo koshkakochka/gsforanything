@@ -10,6 +10,7 @@ import { commentsKey, effectiveSceneMode, handleCommunityExtras, listIdentityFie
 import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_PROMPT, THEME_SYSTEM_PROMPT } from "./prompts.js";
 import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { handleVoiceRequest } from "./voiceApi.js";
+import { handleYoutubeRequest } from "./youtubeApi.js";
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
@@ -919,6 +920,28 @@ async function handleApi(request, env) {
       return json({ error: "Model generator failed." }, 500);
     }
     if (result.bytes) return new Response(result.bytes, { status: result.status, headers: result.headers });
+    return json(result.json, result.status);
+  }
+
+  if (path === "/api/youtube" || path.startsWith("/api/youtube/")) {
+    let body = {};
+    if (method === "POST") {
+      body = await readJsonBody(request);
+      if (body == null) return json({ error: "Invalid JSON" }, 400);
+    }
+    let result;
+    try {
+      result = await handleYoutubeRequest({
+        method,
+        path,
+        query: Object.fromEntries(url.searchParams),
+        body,
+        env,
+        clientIp: uploadClientIp(request),
+      });
+    } catch {
+      return json({ error: "YouTube request failed." }, 500);
+    }
     return json(result.json, result.status);
   }
 

@@ -94,7 +94,8 @@ async function depState(p) {
 			tts: row('tts'),
 			stt: row('stt'),
 			voice: row('voice'),
-			tripo: row('tripo')
+			tripo: row('tripo'),
+			youtube: row('youtube')
 		};
 	});
 }
@@ -117,7 +118,7 @@ async function openDeps(p) {
 {
 	const { p, context, errors } = await openPage();
 	const ready = await openDeps(p);
-	check('fresh: Dependencies tab opens with the library rows', ready.n === 7 && ready.h > 80, ready);
+	check('fresh: Dependencies tab opens with the library rows', ready.n === 8 && ready.h > 80, ready);
 	const s = await depState(p);
 	check('fresh: ammo.js is still in the list', s.ids.includes('ammo') && s.ammo.present && s.ammo.name === 'ammo.js', s.ammo);
 	check('fresh: ammo.js defaultEnabled is false and checkbox is unchecked', s.ammo.defaultEnabled === false && s.ammo.checked === false && s.ammo.enabled === false && !s.ammo.disabled, s.ammo);
@@ -128,6 +129,7 @@ async function openDeps(p) {
 	check('fresh: Speech-to-text stays built-in and checked', s.ids.includes('stt') && s.stt.builtIn && s.stt.checked && s.stt.disabled && s.stt.enabled, s.stt);
 	check('fresh: Grok Voice is listed, off, and not loaded', s.ids.includes('voice') && s.voice.present && s.voice.name === 'Grok Voice' && s.voice.checked === false && s.voice.enabled === false && s.voice.status === 'idle', s.voice);
 	check('fresh: Tripo AI is listed, off, and not loaded', s.ids.includes('tripo') && s.tripo.present && s.tripo.name === 'Tripo AI' && s.tripo.checked === false && s.tripo.enabled === false && s.tripo.status === 'idle', s.tripo);
+	check('fresh: YouTube API is listed, off, and not loaded', s.ids.includes('youtube') && s.youtube.present && s.youtube.name === 'YouTube API' && s.youtube.checked === false && s.youtube.enabled === false && s.youtube.status === 'idle', s.youtube);
 	check('fresh: no gs.dependencies write until the user toggles something', s.stored == null, s.stored);
 	await p.screenshot({ path: `${SHOT_DIR}/deps-ammo-unchecked.png` });
 	check('fresh: no page errors', errors.length === 0, errors);
@@ -249,6 +251,7 @@ async function openDeps(p) {
 	check('settings note: TTS is off and still documents GS.tts', /In-browser TTS \(off\)/.test(text) && /TTS dependency is off/.test(text) && /GS\.tts\.speak/.test(text), text.slice(0, 1200));
 	check('settings note: Grok Voice is off and GS.stt still works with Whisper', /Grok Voice \(off\)/.test(text) && /GS\.stt\.listen/.test(text) && /Whisper/.test(text), text.slice(0, 1600));
 	check('settings note: Tripo AI is off', /Tripo AI \(off\)/.test(text) && /do not call GS\.tripo/.test(text), text.slice(0, 1200));
+	check('settings note: YouTube API is off', /YouTube API \(off\)/.test(text) && /do not call GS\.youtube/.test(text), text.slice(0, 1600));
 	await context.close();
 }
 
