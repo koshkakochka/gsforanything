@@ -55,7 +55,9 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 | `site-source/main.js` | The whole client app: scene setup, panels, input, speech, locomotion, and the vr-exec execution engine. |
 | `site-source/tts.js` | `GS.tts`: Grok Voice when that dependency is on, otherwise speechSynthesis or meSpeak. |
 | `site-source/stt.js` | `GS.stt`: Grok Voice STT when that dependency is on, otherwise in-browser Whisper. |
+| `site-source/youtubeScene.js` | `GS.youtube`: IFrame Player helpers and Data API calls when that dependency is on. |
 | `worker/voiceApi.js` | Server proxy for `/api/tts` and `/api/stt`. `XAI_API_KEY` never reaches the browser. |
+| `worker/youtubeApi.js` | Server proxy for `/api/youtube`. `YOUTUBE_API_KEY` never reaches the browser. The IFrame Player API needs no key. |
 | `site-source/chatPrompt.js` | Chat → Prompt: the editable Scene chat prompt. Loads the default from `/api/prompts`, keeps a saved edit in `localStorage` (`gs.customChatPrompt.v1`) and adds it to `/api/chat` requests as `systemPrompt` (Scene chat and community merges; Ollama gets it directly). Shows the required technical section and the read-only fix-code / theme prompts. |
 | `site-source/agentHub.js` | In-memory session hub for the external-agent API (pairing code, transcript, scene snapshot, long-poll). |
 | `site-source/agentApi.js` | HTTP routes under `/api/agent`, shared by `server.js` and the Worker. |
@@ -121,14 +123,17 @@ Night is a dark navy plus the `night` or `night-park` preset and dimmer default 
 
 ### Environment, Dependencies & game controllers
 
-- **Dependencies tab** lists THREE.js r180 (built in), **ammo.js** (on by
-  default) and **p5.js 1.11.13** (off by default). The loader is a classic
+- **Dependencies tab** lists THREE.js r180 (built in), **ammo.js** (off by
+  default), **p5.js 1.11.13** (off by default), In-browser TTS, Grok Voice,
+  Tripo AI and **YouTube API** (all off by default). The loader is a classic
   `<script>` in `index.html` that runs before `main.js` and injects a script
   tag for each library that is on (choices saved in `localStorage`
   `gs.dependencies`). ammo.js comes from the vendored
   `vendor_modules/three/examples/jsm/libs/ammo.wasm.js` with a jsDelivr
-  fallback; p5.js from jsDelivr with an unpkg fallback.
-- Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three')`
+  fallback; p5.js from jsDelivr with an unpkg fallback. YouTube stays lazy:
+  the IFrame Player script loads on first `GS.youtube.createPlayer`, and
+  Data API calls go through `/api/youtube`.
+- Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube')`
   (ammo.js is initialised once and cached), so saved scenes still work if a
   library is switched off.
 - **Environment → 2D / 3D** (`gs.sceneEnvironment`): 2D → p5.js or blank

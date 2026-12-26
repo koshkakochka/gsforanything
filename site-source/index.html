@@ -5222,15 +5222,16 @@
 	<!--
 		GS dependencies (see the Dependencies tab). This classic script runs
 		before main.js and injects the <script> tag for every library that is
-		switched on (ammo.js, p5.js, TTS, Grok Voice and Tripo AI are off by default;
+		switched on (ammo.js, p5.js, TTS, Grok Voice, Tripo AI and YouTube API are off by default;
 		THREE.js and speech-to-text helpers are built in). Local copies are tried first,
-		then a pinned CDN copy. TTS (meSpeak) and Tripo AI stay lazy: they load
+		then a pinned CDN copy. TTS (meSpeak), Tripo AI and YouTube API stay lazy: they load
 		on first use, not at startup. Scene code gets libraries with gsRequire():
 		  const Ammo = await gsRequire('ammo');  // initialised ammo.js (Bullet physics)
 		  const p5 = await gsRequire('p5');      // p5.js constructor (instance mode)
 		  const tts = await gsRequire('tts');    // GS.tts (meSpeak, when forced or needed)
 		  const stt = await gsRequire('stt');    // GS.stt (Grok Voice or Whisper)
 		  const tripo = await gsRequire('tripo'); // GS.tripo, when Tripo AI is on
+		  const youtube = await gsRequire('youtube'); // GS.youtube, when YouTube API is on
 		main.js adds the other page helpers scene code can use:
 		  gsCreateCanvasSurface({ context: '2d' | 'webgl2' })  // canvas on a panel in the scene
 		  await gsCreateP5Surface((p) => { ... })               // p5 sketch on a panel
@@ -5283,6 +5284,12 @@
 				description: 'When this is on, GS.tripo.textTo3D(prompt), imageTo3D(url), rig(model) and animate(rigged, name) run here. The API key never reaches the page. Results are cached and new jobs are rate-limited.',
 				src: 'proxied through /api/model-gen',
 				homepage: 'https://www.tripo3d.ai/'
+			},
+			{
+				id: 'youtube', name: 'YouTube API', version: 'IFrame Player and Data API v3', defaultEnabled: false, lazy: true, kind: 'api',
+				description: 'When this is on, GS.youtube.createPlayer embeds a YouTube video (IFrame Player API, no key) and GS.youtube.search / getVideo fetch metadata through this site. YOUTUBE_API_KEY never reaches the page. The player script loads on first use.',
+				src: 'iframe_api on first use; Data API proxied through /api/youtube',
+				homepage: 'https://developers.google.com/youtube'
 			}
 		];
 		var byId = {};

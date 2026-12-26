@@ -520,6 +520,7 @@ export function installGsSettings() {
 		if (dep.id === 'p5') aliases.push('p5 dependency');
 		if (dep.id === 'tripo') aliases.push('tripo', 'tripo ai');
 		if (dep.id === 'voice') aliases.push('grok voice', 'grok tts', 'grok stt', 'voice api', 'speech api');
+		if (dep.id === 'youtube') aliases.push('youtube', 'youtube api', 'youtube player', 'iframe player');
 		registerSetting({
 			id: `deps.${dep.id}`,
 			group: 'Dependencies',
