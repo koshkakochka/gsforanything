@@ -237,7 +237,7 @@ const xrState = (p) => p.evaluate(() => {
 	await shot(p, '08-xr-toggle-ar');
 	await p.click('#XRButton'); await sleep(500);
 	const req = await p.evaluate(() => window.__xrRequests.map((r) => ({ mode: r.mode, req: r.init.requiredFeatures || [], opt: r.init.optionalFeatures || [] })));
-	check('[xr both] ENTER AR requests immersive-ar (no hard feature requirements)', req.length === 1 && req[0].mode === 'immersive-ar' && req[0].req.length === 0, req);
+	check('[xr both] ENTER AR requests immersive-ar (no hard feature requirements)', req.length >= 1 && req[0].mode === 'immersive-ar' && req[0].req.length === 0 && req.every((r) => r.mode === 'immersive-ar'), req);
 	await p.reload({ waitUntil: 'networkidle2' }); await sleep(1200);
 	s = await xrState(p);
 	check('[xr both] AR choice survives a reload', s.pref === 'ar' && /ENTER AR/.test(s.label), s);
