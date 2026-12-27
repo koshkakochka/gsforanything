@@ -930,6 +930,50 @@
 		html.gs-phone #dchat-render-fov,
 		html.gs-phone #dchat-panel-render .gs-dock-btn { min-height: 44px; }
 
+		#dchat-mrc { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.12); }
+		#dchat-mrc .dchat-section-label { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--dchat-text-muted, rgba(255,255,255,0.72)); }
+		#dchat-mrc-note, #dchat-mrc-help, #dchat-mrc-status { font-size: 12px; color: var(--dchat-text-muted, rgba(255,255,255,0.72)); line-height: 1.45; margin: 0; }
+		#dchat-mrc-enable-row, .dchat-mrc-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+		#dchat-mrc-body { display: flex; flex-direction: column; gap: 10px; }
+		#dchat-mrc-body[hidden], #dchat-mrc-chroma-block[hidden] { display: none !important; }
+		#dchat-mrc-mode, #dchat-mrc input[type="number"], #dchat-mrc input[type="color"] {
+			width: 100%; max-width: 100%; min-height: 36px; box-sizing: border-box;
+			padding: 6px 10px; border-radius: 8px;
+			border: 1px solid var(--dchat-control-border, #70738c);
+			background: var(--dchat-input-bg, rgba(255,255,255,0.1));
+			color: var(--dchat-text); font-size: 14px;
+		}
+		#dchat-mrc input[type="color"] { padding: 4px; height: 36px; }
+		.dchat-mrc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+		.dchat-mrc-grid label, #dchat-mrc-chroma-block > label:not(.dchat-mrc-check) { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; }
+		#dchat-mrc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+		html.gs-phone #dchat-mrc-mode,
+		html.gs-phone #dchat-mrc input[type="number"],
+		html.gs-phone #dchat-panel-render .gs-dock-btn { min-height: 44px; }
+		html.gs-phone .dchat-mrc-grid { grid-template-columns: 1fr 1fr; }
+
+		body.gs-mrc-capture #desktop-chat,
+		body.gs-mrc-capture #gs-dock,
+		body.gs-mrc-capture #ui-toggle,
+		body.gs-mrc-capture #status,
+		body.gs-mrc-capture #gs-desktop-ui,
+		body.gs-mrc-capture #XRButton,
+		body.gs-mrc-capture #cardboard-btn,
+		body.gs-mrc-capture #mobile-xr-exit,
+		body.gs-mrc-capture #mobile-xr-walk {
+			display: none !important;
+		}
+		#gs-mrc-exit-capture {
+			position: fixed; top: 10px; right: 10px; z-index: 2147482000;
+			min-height: 36px; padding: 0 12px; border-radius: 10px;
+			border: 1px solid rgba(255,255,255,0.35);
+			background: rgba(20, 22, 32, 0.35); color: #fff;
+			font-size: 13px; font-weight: 600; cursor: pointer;
+			opacity: 0; transition: opacity 0.15s ease;
+		}
+		#gs-mrc-exit-capture:hover, #gs-mrc-exit-capture:focus { opacity: 1; }
+		#gs-mrc-exit-capture[hidden] { display: none !important; }
+
 		.dchat-panel { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border-radius: 0 0 var(--dchat-radius) var(--dchat-radius); }
 		.dchat-panel.active { display: flex; }
 		/* Full screen: the visual viewport (URL bar and keyboard included), not
@@ -4502,6 +4546,7 @@
 	<div id="overlay-root">
 		<div id="status" hidden></div>
 		<button id="ui-toggle" type="button" hidden>Show UI</button>
+	<button id="gs-mrc-exit-capture" type="button" hidden>Show UI</button>
 		<!-- VR-only windows (vrWindows.js): parked off-screen and painted into the headset. -->
 		<div id="gs-vr-hud" aria-hidden="true"><button id="gs-vr-hud-toggle" type="button" aria-pressed="false">Hide UI</button><span id="gs-vr-hud-mic" hidden></span></div>
 		<div id="gs-vr-keyboard" aria-hidden="true"></div>
@@ -5138,6 +5183,53 @@
 				</div>
 				<p id="dchat-render-status" aria-live="polite"></p>
 				<p id="dchat-render-help" class="dchat-controls-help">Screenshots download as PNG (JPEG if very large). Recordings use WebM (VP9 or VP8) or MP4, at about 12 fps, so the live scene — and an active VR session — stay smooth. Recording in VR uses a separate renderer and does not end the headset session. On a phone, the file goes to the usual download or share sheet.</p>
+
+				<div id="dchat-mrc">
+					<div class="dchat-section-label">Mixed Reality Capture</div>
+					<p id="dchat-mrc-note">PCVR desktop capture from a calibrated external camera. Off by default: no extra render passes and no webcam permission until you turn it on.</p>
+					<label id="dchat-mrc-enable-row"><input type="checkbox" id="dchat-mrc-enabled"> Enable Mixed Reality Capture</label>
+					<div id="dchat-mrc-body" hidden>
+						<label for="dchat-mrc-mode">Output mode</label>
+						<select id="dchat-mrc-mode" aria-label="MRC output mode">
+							<option value="spectator">External spectator camera</option>
+							<option value="quad">Quad-View (OBS / SteamVR / LIV)</option>
+							<option value="webcam">Webcam composite</option>
+						</select>
+						<div class="dchat-mrc-grid">
+							<label>X (m)<input type="number" id="dchat-mrc-x" step="0.01" value="0"></label>
+							<label>Y (m)<input type="number" id="dchat-mrc-y" step="0.01" value="1.5"></label>
+							<label>Z (m)<input type="number" id="dchat-mrc-z" step="0.01" value="2.2"></label>
+							<label>Pitch °<input type="number" id="dchat-mrc-rx" step="0.1" value="0"></label>
+							<label>Yaw °<input type="number" id="dchat-mrc-ry" step="0.1" value="0"></label>
+							<label>Roll °<input type="number" id="dchat-mrc-rz" step="0.1" value="0"></label>
+							<label>FOV °<input type="number" id="dchat-mrc-fov" min="10" max="170" step="1" value="60"></label>
+							<label>Depth offset (m)<input type="number" id="dchat-mrc-depth" step="0.01" value="0"></label>
+						</div>
+						<div id="dchat-mrc-actions">
+							<button type="button" id="dchat-mrc-use-desktop" class="gs-dock-btn">Use current desktop camera</button>
+							<button type="button" id="dchat-mrc-look-at" class="gs-dock-btn">Look at headset</button>
+							<button type="button" id="dchat-mrc-import" class="gs-dock-btn">Import externalcamera.cfg</button>
+							<button type="button" id="dchat-mrc-export" class="gs-dock-btn">Export externalcamera.cfg</button>
+						</div>
+						<label class="dchat-mrc-check"><input type="checkbox" id="dchat-mrc-follow"> Follow tracked camera controller</label>
+						<div id="dchat-mrc-chroma-block" hidden>
+							<label>Chroma key color<input type="color" id="dchat-mrc-chroma" value="#00ff00"></label>
+							<div class="dchat-mrc-grid">
+								<label>Similarity<input type="number" id="dchat-mrc-similarity" min="0" max="1" step="0.01" value="0.5"></label>
+								<label>Smoothness<input type="number" id="dchat-mrc-smoothness" min="0.001" max="1" step="0.01" value="0.08"></label>
+								<label>Spill suppression<input type="number" id="dchat-mrc-spill" min="0" max="1" step="0.01" value="0.1"></label>
+							</div>
+							<label class="dchat-mrc-check"><input type="checkbox" id="dchat-mrc-mirror"> Mirror webcam</label>
+							<button type="button" id="dchat-mrc-webcam" class="gs-dock-btn" aria-pressed="false">Start webcam</button>
+						</div>
+						<div id="dchat-mrc-actions">
+							<button type="button" id="dchat-mrc-capture" class="gs-dock-btn" aria-pressed="false">Hide UI / Capture Mode</button>
+							<button type="button" id="dchat-mrc-popout" class="gs-dock-btn">Pop out capture view</button>
+						</div>
+						<p id="dchat-mrc-status" aria-live="polite"></p>
+						<p id="dchat-mrc-help" class="dchat-controls-help">Quad-View is the LIV 2×2 layout for OBS: foreground over chroma, foreground mask, background, full camera. Capture Mode hides editor chrome so OBS can Window Capture a clean frame. Esc or the corner button leaves Capture Mode. Import and export use SteamVR / LIV externalcamera.cfg (x y z rx ry rz fov near far).</p>
+					</div>
+				</div>
 			</div>
 		</div>
 

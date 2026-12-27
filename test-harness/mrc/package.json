@@ -1,0 +1,10 @@
+{
+  "name": "gs-mrc-tests",
+  "private": true,
+  "type": "module",
+  "description": "PCVR Mixed Reality Capture tests for GS For Anything",
+  "dependencies": {
+    "iwer": "^2.7.0",
+    "puppeteer-core": "24.43.1"
+  }
+}

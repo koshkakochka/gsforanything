@@ -69,6 +69,7 @@ import { createOriginRotation, normalizeOriginRotation, isIdentityOriginRotation
 import { createSceneFit, DOME_MARGIN, FAR_MARGIN, isDomeObject } from './sceneFit.js';
 import { createPhotoCapture, askCameraBeforeXr, registerQuestPassthroughItem } from './photoCapture.js';
 import { createSbsRenderer, mountRenderTab } from './sbsRender.js';
+import { createMrcController, mountMrcUi } from './mrc.js';
 import * as gsTechnicalMode from './technicalMode.js';
 import * as gsCamPipeline from './passthroughTexture.js';
 // p5.js sketch import (paste / file / zip / URL -> panel in the scene). Self-contained;
@@ -12340,6 +12341,37 @@ const sbsRender = createSbsRenderer({
 });
 mountRenderTab(sbsRender);
 window.gsSbsRender = sbsRender;
+const mrc = createMrcController({
+	THREE,
+	getRenderer: () => renderer,
+	getScene: () => scene,
+	getDesktopCamera: () => camera,
+	hideSystemObjects: hideSystemObjectsForThumb,
+	keepBackground: keepHdriBackground,
+	requestFrames: (ms) => gsRequestFrames(ms),
+	ensurePreview: () => {
+		if (renderer.xr?.isPresenting) return;
+		// The default page is a flat 2D board that parks the WebGL canvas.
+		// MRC calibration needs the 3D view on the desktop.
+		if (sceneEnv.dim === '2d' && scene2dView === 'flat') {
+			setSceneModePreference('3d', { persist: false });
+		}
+		if (_webglParked) parkWebglCanvas(false);
+		applyRendererSize();
+		gsRequestFrames(2000);
+	},
+	getHmdPose: () => {
+		if (renderer.xr?.isPresenting) {
+			const xrCam = renderer.xr.getCamera();
+			const p = new THREE.Vector3();
+			xrCam.getWorldPosition(p);
+			return { x: p.x, y: p.y, z: p.z };
+		}
+		return { x: 0, y: 1.6, z: 0 };
+	},
+});
+mountMrcUi(mrc);
+window.gsMrc = mrc;
 
 // Passthrough / camera feed as a THREE.VideoTexture for scene code (shares the
 // chat preview's hidden <video> and stream; passthroughTexture.js).
@@ -15326,6 +15358,7 @@ function renderLoopBusy() {
 	if (performance.now() < _wakeUntil) return true;
 	if (window.gsTwinSticks?.active) return true;
 	if (typeof touchGame !== 'undefined' && touchGame?.active) return true;
+	if (window.gsMrc?.needsFrames?.()) return true;
 	return false;
 }
 
@@ -15339,7 +15372,7 @@ function scheduleRenderStop() {
 	});
 }
 
-function onRenderFrame(time) {
+function onRenderFrame(time, frame) {
 	const _gsPerfT0 = performance.now();
 	// Frame delta (seconds), clamped so a paused/backgrounded tab doesn't jump.
 	const dt = _locoPrevTime ? Math.min(0.1, (time - _locoPrevTime) / 1000) : 0;
@@ -15598,7 +15631,12 @@ function onRenderFrame(time) {
 	// An HDRI with "Use as background" on stays the background (see keepHdriBackground).
 	keepHdriBackground();
 
-	if (mobileXRMode === 'cardboard') {
+	const mrcOn = !!window.gsMrc?.isEnabled?.();
+	const mrcDesktopPreview = mrcOn && !renderer.xr.isPresenting && mobileXRMode !== 'cardboard';
+	if (mrcDesktopPreview) {
+		// MRC owns the desktop canvas while it is on (calibration preview).
+		window.gsMrc.present(frame);
+	} else if (mobileXRMode === 'cardboard') {
 		// Manual side-by-side stereo render (no OpenXR session to do this for us).
 		stereoCam.update(camera);
 		const w = _rendererSize.w, h = _rendererSize.h;
@@ -15613,6 +15651,8 @@ function onRenderFrame(time) {
 		renderer.setViewport(0, 0, w, h);
 	} else {
 		renderer.render(scene, camera);
+		// PCVR: keep the headset frame, replace the desktop mirror with MRC.
+		if (mrcOn && renderer.xr.isPresenting) window.gsMrc.present(frame);
 	}
 	window.gsPerf.rendered++;
 	window.gsPerf._end(_gsPerfT0);

@@ -70,6 +70,7 @@ The installable skill is `skills/gsforanything/` (`SKILL.md` plus `scripts/gs-ag
 | `site-source/sceneEnvironment.js` | Atmosphere saved with a scene and the `GS.environment` helpers: background colour, HDRI presets (CC0 Poly Haven 1k), fog, default light intensities, tone-mapping exposure. |
 | `site-source/exporter.js` | Share tab + 3D export: collects user content (plus the scene code's directional/point/spot lights; not GS's default rig, ambient or hemisphere), GLB and self-contained .gltf (GLTFExporter, KHR_lights_punctual), binary FBX 7.4 writer, OBJ+MTL+textures .zip, Blender .zip (.glb + `open_in_blender.py`), the export dialog and the Share tab content. Share link reuses main.js `shareCurrentScene()` → the Community share modal / upload flow. In VR the Share tab is used as-is inside the menu window. |
 | `site-source/webglGuard.js` | Creates the one WebGLRenderer: if the browser refuses WebGL it shows a "3D graphics are unavailable" page; on context loss it waits for one restore, then stops with a Reload button instead of looping. |
+| `site-source/mrc.js` | PCVR Mixed Reality Capture: calibrated external camera, HMD depth-plane split, Quad-View / webcam composite / spectator output, SteamVR `externalcamera.cfg`. Off by default. |
 | `site-source/threejsAddons/ARButton.js` | Enter-session button; requests the immersive WebXR session with `local-floor` + `dom-overlay`. |
 | `site-source/node_modules/three` | Three.js (loaded via the import map in `index.html`). |
 

@@ -8,6 +8,7 @@
 
 import { HDRI_PRESETS, normalizeHex } from './sceneEnvironment.js';
 import { FOV_MIN, FOV_MAX, FOV_DEFAULT } from './sbsRender.js';
+import { MRC_MODES, MRC_MODE_LABELS } from './mrc.js';
 import { CAMERA_MODES, CAMERA_MODE_LABELS, PLAYER_HEIGHT_MIN, PLAYER_HEIGHT_MAX } from './cameraControls.js';
 import { REMAP_STYLES, getKeys, setKey, keyLabel, parseKeyName, normalizeCode, keyOwner, resetStyle } from './controlBindings.js';
 import { CONTROLLER_STYLES, normalizePadBinding, normalizeXrBinding } from './inputBindings.js';
@@ -596,6 +597,174 @@ export function installGsSettings() {
 			const was = window.gsSbsRender?.isRecording?.();
 			btn.click();
 			return was ? 'Stopped the SBS recording.' : `Started an SBS recording at ${el('dchat-render-fov')?.value || FOV_DEFAULT}°.`;
+		},
+	});
+
+	registerSetting({
+		id: 'mrc.enabled',
+		group: 'Render',
+		label: 'Mixed Reality Capture',
+		type: 'boolean',
+		aliases: ['mixed reality capture', 'mrc', 'pcvr mrc', 'enable mrc'],
+		get: () => !!el('dchat-mrc-enabled')?.checked,
+		set: (on) => setBox('dchat-mrc-enabled', on),
+	});
+
+	registerSetting({
+		id: 'mrc.mode',
+		group: 'Render',
+		label: 'MRC output mode',
+		type: 'enum',
+		aliases: ['mrc mode', 'mrc output', 'quad view', 'webcam composite', 'spectator camera'],
+		options: MRC_MODES.map((id) => ({ id, label: MRC_MODE_LABELS[id] })),
+		get: () => el('dchat-mrc-mode')?.value || 'spectator',
+		set: (id) => {
+			const sel = el('dchat-mrc-mode');
+			if (!sel) return missing('MRC output mode');
+			if (![...sel.options].some((o) => o.value === id)) return { ok: false, error: 'Unknown MRC output mode.' };
+			sel.value = id;
+			sel.dispatchEvent(new Event('change', { bubbles: true }));
+			return id;
+		},
+	});
+
+	for (const axis of [
+		{ id: 'mrc.x', key: 'x', el: 'dchat-mrc-x', label: 'MRC camera X', aliases: ['mrc x', 'mrc camera x'] },
+		{ id: 'mrc.y', key: 'y', el: 'dchat-mrc-y', label: 'MRC camera Y', aliases: ['mrc y', 'mrc camera y'] },
+		{ id: 'mrc.z', key: 'z', el: 'dchat-mrc-z', label: 'MRC camera Z', aliases: ['mrc z', 'mrc camera z'] },
+		{ id: 'mrc.rx', key: 'rx', el: 'dchat-mrc-rx', label: 'MRC camera pitch', aliases: ['mrc pitch', 'mrc rx'] },
+		{ id: 'mrc.ry', key: 'ry', el: 'dchat-mrc-ry', label: 'MRC camera yaw', aliases: ['mrc yaw', 'mrc ry'] },
+		{ id: 'mrc.rz', key: 'rz', el: 'dchat-mrc-rz', label: 'MRC camera roll', aliases: ['mrc roll', 'mrc rz'] },
+	]) {
+		registerSetting({
+			id: axis.id,
+			group: 'Render',
+			label: axis.label,
+			type: 'number',
+			aliases: axis.aliases,
+			get: () => Number(el(axis.el)?.value ?? 0),
+			set: (n) => {
+				const input = el(axis.el);
+				if (!input) return missing(axis.label);
+				input.value = String(n);
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+				return Number(input.value);
+			},
+		});
+	}
+
+	registerSetting({
+		id: 'mrc.fov',
+		group: 'Render',
+		label: 'MRC camera FOV',
+		type: 'number',
+		min: 10,
+		max: 170,
+		unit: 'degrees',
+		aliases: ['mrc fov', 'external camera fov', 'mrc field of view'],
+		get: () => Number(el('dchat-mrc-fov')?.value ?? 60),
+		set: (n) => {
+			const input = el('dchat-mrc-fov');
+			if (!input) return missing('MRC camera FOV');
+			input.value = String(n);
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+			return Number(input.value);
+		},
+	});
+
+	registerSetting({
+		id: 'mrc.depthOffset',
+		group: 'Render',
+		label: 'MRC depth offset',
+		type: 'number',
+		unit: 'metres',
+		aliases: ['mrc depth offset', 'depth plane offset', 'mrc depth'],
+		get: () => Number(el('dchat-mrc-depth')?.value ?? 0),
+		set: (n) => {
+			const input = el('dchat-mrc-depth');
+			if (!input) return missing('MRC depth offset');
+			input.value = String(n);
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+			return Number(input.value);
+		},
+	});
+
+	registerSetting({
+		id: 'mrc.chromaColor',
+		group: 'Render',
+		label: 'MRC chroma key color',
+		type: 'string',
+		aliases: ['mrc chroma', 'chroma key', 'mrc key color'],
+		get: () => el('dchat-mrc-chroma')?.value || '#00ff00',
+		set: (v) => {
+			const input = el('dchat-mrc-chroma');
+			if (!input) return missing('MRC chroma key color');
+			input.value = String(v);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			return input.value;
+		},
+	});
+
+	registerSetting({
+		id: 'mrc.captureMode',
+		group: 'Render',
+		label: 'MRC capture mode',
+		type: 'boolean',
+		aliases: ['mrc capture mode', 'hide ui capture', 'mrc hide ui', 'clean capture'],
+		get: () => !!window.gsMrc?.isCaptureMode?.(),
+		set: (on) => {
+			window.gsMrc?.setCaptureMode?.(!!on);
+			window.gsMrc?.syncUi?.();
+			return !!window.gsMrc?.isCaptureMode?.();
+		},
+	});
+
+	registerAction({
+		id: 'mrc.importCfg',
+		group: 'Render',
+		label: 'Import externalcamera.cfg',
+		aliases: ['import externalcamera.cfg', 'import mrc camera', 'load external camera'],
+		run: async (args) => {
+			if (args?.text) {
+				const r = window.gsMrc?.importCfgText?.(args.text);
+				window.gsMrc?.syncUi?.();
+				return r?.ok ? 'Imported the external camera calibration.' : (r?.error || 'Import failed.');
+			}
+			if (!click('#dchat-mrc-import')) return { ok: false, error: 'The import button is not available.' };
+			return 'Choose an externalcamera.cfg file.';
+		},
+	});
+
+	registerAction({
+		id: 'mrc.exportCfg',
+		group: 'Render',
+		label: 'Export externalcamera.cfg',
+		aliases: ['export externalcamera.cfg', 'export mrc camera', 'save external camera'],
+		run: async () => {
+			if (!click('#dchat-mrc-export')) return { ok: false, error: 'The export button is not available.' };
+			return 'Exported externalcamera.cfg.';
+		},
+	});
+
+	registerAction({
+		id: 'mrc.useDesktopCamera',
+		group: 'Render',
+		label: 'Use current desktop camera',
+		aliases: ['use current desktop camera', 'mrc use desktop camera'],
+		run: async () => {
+			if (!click('#dchat-mrc-use-desktop')) return { ok: false, error: 'The desktop camera button is not available.' };
+			return 'MRC camera matched the desktop view.';
+		},
+	});
+
+	registerAction({
+		id: 'mrc.lookAtHeadset',
+		group: 'Render',
+		label: 'Look at headset',
+		aliases: ['look at headset', 'mrc look at headset', 'aim mrc camera'],
+		run: async () => {
+			if (!click('#dchat-mrc-look-at')) return { ok: false, error: 'The look-at-headset button is not available.' };
+			return 'MRC camera is looking at the headset.';
 		},
 	});
 

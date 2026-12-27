@@ -94,6 +94,12 @@ falls back to a plain `immersive-vr` session with a colored skybox instead
 of a see-through background (toggle/customize this under the **Environment**
 tab, or it switches automatically when a passthrough-less session starts).
 
+**Mixed Reality Capture (PCVR):** Render → Mixed Reality Capture is off by
+default. Turn it on to draw the desktop view from a calibrated external
+camera (SteamVR / LIV `externalcamera.cfg`), split foreground/background at
+the live headset depth plane, and output Quad-View, a webcam composite, or
+a clean spectator camera. Capture Mode hides editor chrome for OBS.
+
 For the PC's desktop browser to see the headset as a WebXR device at all,
 **all** of the following must be true when you load the page:
 
