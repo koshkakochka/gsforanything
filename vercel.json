@@ -80,6 +80,7 @@
           "site-source/gsModal.js",
           "site-source/photoCapture.js",
           "site-source/sbsRender.js",
+          "site-source/mrc.js",
           "site-source/passthroughTexture.js",
           "site-source/uiToggleDrag.js",
           "site-source/technicalMode.js",
