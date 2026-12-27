@@ -1,0 +1,9 @@
+{
+  "name": "gs-xr-session-test",
+  "private": true,
+  "type": "module",
+  "description": "XRButton immersive-vr session creation: no AR-only features, NotSupportedError fallback, in-flight lock, cleanup.",
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}

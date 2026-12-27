@@ -1158,12 +1158,31 @@ try { if (localStorage.getItem(XR_MODE_KEY) === 'ar') xrModePref = 'ar'; } catch
 const xrModeSupport = { vr: null, ar: null }; // null = still asking
 let xrSessionMode = null; // 'immersive-vr' | 'immersive-ar' while presenting
 let _xrSwitching = false; // a VR -> AR session switch is in flight (chooseXrMode)
+function describeXrStartFailure(err, mode) {
+	const label = mode === 'immersive-ar' ? 'AR' : 'VR';
+	const name = err && err.name;
+	if (name === 'InvalidStateError') {
+		return `Could not start ${label}: a headset session is already starting or running. Wait a few seconds and tap Enter ${label} again. If it stays stuck, reload the page. On Windows PCVR, confirm SteamVR, Meta Quest Link, or Virtual Desktop is running and is the active OpenXR runtime.`;
+	}
+	if (name === 'NotAllowedError' || name === 'SecurityError') {
+		return `The browser blocked the ${label} session. Tap Enter ${label} again to allow it.`;
+	}
+	if (name === 'NotSupportedError') {
+		return `Could not start ${label}. The browser or OpenXR runtime rejected the session. Connect the headset, start SteamVR / Meta Quest Link / Virtual Desktop, and set that app as the active OpenXR runtime. Then tap Enter ${label} again.`;
+	}
+	return `Could not start ${label}: ${(err && err.message) || err || 'unknown error'}`;
+}
 const xrEntryButton = XRButton.createButton(renderer, {
 	optionalFeatures: ['hit-test', 'dom-overlay', 'hand-tracking'],
 	domOverlay: { root: overlayRoot },
 	getMode: () => (effectiveXrMode() === 'ar' ? 'immersive-ar' : 'immersive-vr'),
 	onSupport: (sup) => { xrModeSupport.vr = !!sup.vr; xrModeSupport.ar = !!sup.ar; renderXrModeToggle(); renderDomEnv(); },
-	onSessionMode: (mode) => { xrSessionMode = mode; }
+	onSessionMode: (mode) => { xrSessionMode = mode; },
+	onSessionError: (err, mode) => {
+		const msg = describeXrStartFailure(err, mode);
+		updateStatus(msg, 'error');
+		gsAlert(msg, { title: mode === 'immersive-ar' ? 'Could not enter AR' : 'Could not enter VR' });
+	}
 });
 if (!('xr' in navigator)) { xrModeSupport.vr = false; xrModeSupport.ar = false; }
 // No-WebXR fallback is an <a> without an id; give it the same id for styling.

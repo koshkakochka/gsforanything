@@ -11,12 +11,107 @@
  *               refresh (default 'immersive-vr').
  *   onSupport({ vr, ar }): called once both isSessionSupported() answers are in.
  *   onSessionMode(mode): called with the mode right before renderer.xr.setSession.
+ *   onSessionError(err, mode): called when a button click fails to start a session.
  * button.gsRefreshMode() re-reads getMode() and updates the label.
  * button.gsSwitchTo(mode) ends the running session (if any) and requests
  *   `mode` right away, in the same user gesture (an XR controller select
  *   counts as one). Resolves once the new session is set; rejects with the
  *   requestSession error so the caller can fall back (one more tap).
+ *
+ * immersive-vr never receives AR-only session init (dom-overlay, hit-test,
+ * anchors, camera-access, depth-sensing, light-estimation, plane-detection,
+ * mesh-detection, or a domOverlay root). local-floor is optional so PCVR
+ * runtimes that only grant 'local' can still start. If the first
+ * requestSession rejects with NotSupportedError, the button retries once
+ * with a minimal configuration.
  */
+const AR_ONLY_FEATURES = [
+	'anchors',
+	'camera-access',
+	'depth-sensing',
+	'dom-overlay',
+	'hit-test',
+	'image-tracking',
+	'light-estimation',
+	'mesh-detection',
+	'plane-detection'
+];
+
+function uniqueFeatures( list ) {
+
+	const out = [];
+	for ( const f of list || [] ) {
+
+		if ( f && ! out.includes( f ) ) out.push( f );
+
+	}
+	return out;
+
+}
+
+function isArOnlyFeature( feature ) {
+
+	return AR_ONLY_FEATURES.includes( feature );
+
+}
+
+function isNotSupportedError( err ) {
+
+	return !! err && ( err.name === 'NotSupportedError' || /not supported/i.test( err.message || '' ) );
+
+}
+
+function sessionOptionsFor( mode, sessionInit, minimal ) {
+
+	if ( minimal ) {
+
+		return { optionalFeatures: [ 'local-floor' ] };
+
+	}
+
+	const extraReq = sessionInit.requiredFeatures || [];
+	const extraOpt = sessionInit.optionalFeatures || [];
+
+	if ( mode === 'immersive-vr' ) {
+
+		// local-floor stays optional: some SteamVR / OpenXR runtimes reject a
+		// required floor space even though they can start a plain VR session.
+		const requiredFeatures = uniqueFeatures( extraReq.filter( ( f ) => f !== 'local-floor' && ! isArOnlyFeature( f ) ) );
+		const optionalFeatures = uniqueFeatures( [
+			'local-floor',
+			'bounded-floor',
+			'layers',
+			...extraOpt.filter( ( f ) => ! isArOnlyFeature( f ) ),
+			...extraReq.filter( ( f ) => f === 'local-floor' )
+		] );
+		const opts = { optionalFeatures };
+		if ( requiredFeatures.length ) opts.requiredFeatures = requiredFeatures;
+		return opts;
+
+	}
+
+	const requiredFeatures = uniqueFeatures( extraReq.filter( ( f ) => f !== 'dom-overlay' || sessionInit.domOverlay ) );
+	const optionalFeatures = uniqueFeatures( [
+		'local-floor',
+		'layers',
+		'bounded-floor',
+		...extraOpt
+	] );
+	const opts = { optionalFeatures };
+	if ( requiredFeatures.length ) opts.requiredFeatures = requiredFeatures;
+	if ( sessionInit.domOverlay ) opts.domOverlay = sessionInit.domOverlay;
+	if ( sessionInit.depthSensing ) opts.depthSensing = sessionInit.depthSensing;
+	if ( sessionInit.trackedImages ) opts.trackedImages = sessionInit.trackedImages;
+	return opts;
+
+}
+
+function sameOptions( a, b ) {
+
+	return JSON.stringify( a ) === JSON.stringify( b );
+
+}
+
 class XRButton {
 
 	/**
@@ -31,7 +126,7 @@ class XRButton {
 	static createButton( renderer, sessionInit = {} ) {
 
 		const button = document.createElement( 'button' );
-		const { getMode, onSupport, onSessionMode, ...requestInit } = sessionInit;
+		const { getMode, onSupport, onSessionMode, onSessionError, ...requestInit } = sessionInit;
 		sessionInit = requestInit;
 		const support = { vr: false, ar: false };
 		const wantedMode = () => {
@@ -54,38 +149,92 @@ class XRButton {
 
 			let currentSession = null;
 			let currentMode = null;
+			let requestInFlight = null;
+
+			function clearSessionTracking() {
+
+				currentSession = null;
+				currentMode = null;
+				button.textContent = enterLabel();
+
+			}
+
+			async function endSessionQuietly( session ) {
+
+				if ( ! session || typeof session.end !== 'function' ) return;
+				try {
+
+					await session.end();
+
+				} catch ( err ) {
+
+					console.warn( 'XR session end after a failed start:', err );
+
+				}
+
+			}
 
 			async function onSessionStarted( session ) {
 
 				session.addEventListener( 'end', onSessionEnded );
 
+				// Track the session before setSession so a second click cannot
+				// call requestSession while this immersive session is live.
+				currentSession = session;
+
 				// Use 'local-floor' so the world origin sits at the real floor
 				// (y=0 = ground). With plain 'local', the origin is wherever
 				// the headset is at session start, which puts y=0 at eye level.
-				// An AR session may not grant local-floor (it is optional
-				// there); fall back to 'local' then.
+				// Fall back to 'local' when the runtime did not grant local-floor.
 				const features = session.enabledFeatures;
 				const floor = ! features || features.includes( 'local-floor' );
 				if ( renderer.xr && renderer.xr.setReferenceSpaceType ) {
+
 					renderer.xr.setReferenceSpaceType( floor ? 'local-floor' : 'local' );
+
 				}
 
 				if ( typeof onSessionMode === 'function' ) onSessionMode( currentMode );
-				await renderer.xr.setSession( session );
-				button.textContent = currentMode === 'immersive-ar' ? 'EXIT AR' : 'EXIT VR';
+				try {
 
-				currentSession = session;
+					await renderer.xr.setSession( session );
+
+				} catch ( err ) {
+
+					session.removeEventListener( 'end', onSessionEnded );
+					await endSessionQuietly( session );
+					clearSessionTracking();
+					throw err;
+
+				}
+
+				button.textContent = currentMode === 'immersive-ar' ? 'EXIT AR' : 'EXIT VR';
 
 			}
 
 			function onSessionEnded() {
 
-				currentSession.removeEventListener( 'end', onSessionEnded );
+				if ( currentSession ) currentSession.removeEventListener( 'end', onSessionEnded );
 
-				button.textContent = enterLabel();
+				clearSessionTracking();
 
-				currentSession = null;
-				currentMode = null;
+			}
+
+			async function requestSessionWithFallback( mode ) {
+
+				const preferred = sessionOptionsFor( mode, sessionInit, false );
+				try {
+
+					return await navigator.xr.requestSession( mode, preferred );
+
+				} catch ( err ) {
+
+					const minimal = sessionOptionsFor( mode, sessionInit, true );
+					if ( ! isNotSupportedError( err ) || sameOptions( preferred, minimal ) ) throw err;
+					console.warn( 'XR session request failed (' + mode + '), retrying with a minimal configuration:', err );
+					return await navigator.xr.requestSession( mode, minimal );
+
+				}
 
 			}
 
@@ -104,35 +253,6 @@ class XRButton {
 
 			};
 
-			// Request useful optional features when available.
-			// 'local-floor' must be in requiredFeatures or optionalFeatures
-			// for setReferenceSpaceType('local-floor') to succeed; otherwise
-			// the UA falls back to 'local' silently.
-			const vrOptions = {
-				...sessionInit,
-				requiredFeatures: [
-					'local-floor',
-					...( sessionInit.requiredFeatures || [] )
-				],
-				optionalFeatures: [
-					'layers',
-					'bounded-floor',
-					...( sessionInit.optionalFeatures || [] )
-				]
-			};
-			// immersive-ar (Quest 3 passthrough, ARCore phones): local-floor is
-			// optional, so devices that only do 'local' still start.
-			const arOptions = {
-				...sessionInit,
-				requiredFeatures: [ ...( sessionInit.requiredFeatures || [] ) ],
-				optionalFeatures: [
-					'local-floor',
-					'layers',
-					'bounded-floor',
-					...( sessionInit.optionalFeatures || [] )
-				]
-			};
-
 			button.onmouseenter = function () {
 
 				button.style.opacity = '1.0';
@@ -147,22 +267,36 @@ class XRButton {
 
 			function startSession( mode ) {
 
-				currentMode = mode;
-				return navigator.xr.requestSession( mode, mode === 'immersive-ar' ? arOptions : vrOptions ).then( onSessionStarted ).catch( function ( err ) {
+				if ( requestInFlight ) return requestInFlight;
 
-					currentMode = null;
+				currentMode = mode;
+				requestInFlight = requestSessionWithFallback( mode ).then( onSessionStarted ).catch( function ( err ) {
+
+					if ( currentSession === null ) currentMode = null;
 					console.warn( 'XR session request failed (' + mode + '):', err );
 					throw err;
 
+				} ).finally( function () {
+
+					requestInFlight = null;
+
 				} );
+				return requestInFlight;
 
 			}
 
 			button.onclick = function () {
 
+				if ( requestInFlight ) return;
+
 				if ( currentSession === null ) {
 
-					startSession( wantedMode() ).catch( function () {} );
+					const mode = wantedMode();
+					startSession( mode ).catch( function ( err ) {
+
+						if ( typeof onSessionError === 'function' ) onSessionError( err, mode );
+
+					} );
 
 				} else {
 
@@ -183,6 +317,7 @@ class XRButton {
 					throw new DOMException( mode + ' is not supported', 'NotSupportedError' );
 
 				}
+				if ( requestInFlight ) await requestInFlight.catch( function () {} );
 				const s = currentSession;
 				if ( s ) {
 
@@ -315,4 +450,4 @@ class XRButton {
 
 }
 
-export { XRButton };
+export { XRButton, sessionOptionsFor };
