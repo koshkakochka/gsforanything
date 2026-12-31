@@ -1097,6 +1097,58 @@ export function installGsSettings() {
 		},
 	});
 
+	registerAction({
+		id: 'chat.recordAudio',
+		group: 'Chat',
+		label: 'Record audio',
+		aliases: ['record audio', 'record a voice clip', 'record scene audio'],
+		run: () => {
+			const btn = el('desktop-record-audio');
+			if (!btn || btn.hidden || btn.disabled) return { ok: false, error: 'Audio recording needs GPT 6.3 Astra.' };
+			btn.click();
+			return 'Recording audio.';
+		},
+	});
+
+	registerAction({
+		id: 'chat.recordVideo',
+		group: 'Chat',
+		label: 'Record video',
+		aliases: ['record video', 'record a clip', 'record scene video'],
+		run: () => {
+			const btn = el('desktop-record-video');
+			if (!btn || btn.hidden || btn.disabled) return { ok: false, error: 'Video recording needs GPT 6.3 Astra.' };
+			btn.click();
+			return 'Recording video.';
+		},
+	});
+
+	registerAction({
+		id: 'chatbots.recordAudio',
+		group: 'Chatbots',
+		label: 'Record chatbot audio',
+		aliases: ['record chatbot audio', 'record audio for chatbots'],
+		run: () => {
+			const btn = el('gs-chatbots-record-audio');
+			if (!btn || btn.hidden || btn.disabled) return { ok: false, error: 'Audio recording needs GPT 6.3 Astra.' };
+			btn.click();
+			return 'Recording chatbot audio.';
+		},
+	});
+
+	registerAction({
+		id: 'chatbots.recordVideo',
+		group: 'Chatbots',
+		label: 'Record chatbot video',
+		aliases: ['record chatbot video', 'record video for chatbots'],
+		run: () => {
+			const btn = el('gs-chatbots-record-video');
+			if (!btn || btn.hidden || btn.disabled) return { ok: false, error: 'Video recording needs GPT 6.3 Astra.' };
+			btn.click();
+			return 'Recording chatbot video.';
+		},
+	});
+
 	registerSetting({
 		id: 'chatbots.useAgent',
 		group: 'Chatbots',

@@ -1,4 +1,4 @@
-// Scene, Chatbots, and Themes model menus show only GPT 6.1 Sol.
+// Scene, Chatbots, and Themes model menus show GPT 6.1 Sol and GPT 6.3 Astra.
 // A saved Claude/Grok/Gemini/other OpenAI chatbot model falls back to Sol.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,6 +37,7 @@ async function listen() {
 				? {
 					backends: {
 						'openai-sol': { label: 'GPT6.1 Sol', provider: 'openai', available: true },
+						'openai-astra': { label: 'GPT6.3 Astra', provider: 'openai', available: true, audio: true, video: true },
 						agent: { label: 'External agent', provider: 'agent', available: true },
 					},
 					default: 'openai-sol',
@@ -59,7 +60,7 @@ async function listen() {
 	return { server, base: `http://127.0.0.1:${server.address().port}` };
 }
 
-test('model menus list only GPT 6.1 Sol and a stale chatbot model falls back', { timeout: 120000 }, async () => {
+test('model menus list GPT 6.1 Sol and GPT 6.3 Astra and a stale chatbot model falls back', { timeout: 120000 }, async () => {
 	const { server, base } = await listen();
 	const browser = await puppeteer.launch({
 		executablePath: process.env.CHROME || '/usr/bin/google-chrome',
@@ -88,9 +89,10 @@ test('model menus list only GPT 6.1 Sol and a stale chatbot model falls back', {
 			groups: [...document.querySelectorAll('#desktop-model-select optgroup, #gs-chatbots-model optgroup')].map((g) => g.label),
 		}));
 		const sceneIds = ui.scene.map((row) => row.value);
-		assert.deepEqual(sceneIds.filter((id) => id !== 'agent'), ['openai-sol']);
-		assert.equal(ui.scene.some((row) => /claude|grok|gemini|luna|astra/i.test(row.label + row.value)), false, JSON.stringify(ui.scene));
-		assert.deepEqual(ui.bots.map((row) => row.value).filter((id) => id !== 'agent'), ['openai-sol']);
+		assert.deepEqual(sceneIds.filter((id) => id !== 'agent'), ['openai-sol', 'openai-astra']);
+		assert.equal(ui.scene.some((row) => /claude|grok|gemini|luna/i.test(row.label + row.value)), false, JSON.stringify(ui.scene));
+		assert.equal(ui.scene.some((row) => row.value === 'openai-astra' && /GPT6\.3 Astra/.test(row.label)), true, JSON.stringify(ui.scene));
+		assert.deepEqual(ui.bots.map((row) => row.value).filter((id) => id !== 'agent'), ['openai-sol', 'openai-astra']);
 		assert.equal(ui.botValue, 'openai-sol');
 		assert.equal(ui.saved, 'openai-sol');
 		assert.equal(ui.pill, false);

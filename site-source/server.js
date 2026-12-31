@@ -30,6 +30,7 @@ import { handleMcpProxy, messagesForProvider, responsesRequest, toolCallsFromAnt
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, sseHeaders } from './llmStream.js';
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from './geminiChat.js';
 import { DEFAULT_CLOUD_BACKEND, exposedBackendEntries, resolvePublicBackend } from './llmBackends.js';
+import { applyAvToMessages, messagesHaveAv, messagesHaveVideo, readUploadBytes, rejectAvIfUnsupported, uploadOpenAIUserFile, validateAvUpload, withVideoTool, AUDIO_FILE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES } from './chatMedia.js';
 import { readFile } from 'fs/promises';
 import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from './expoExport.js';
 
@@ -51,8 +52,8 @@ const PORT = process.env.PORT || 3000;
 // it. The server therefore always listens over HTTPS (self-signed cert,
 // generated on first run).
 
-// Which model backend to use by default. The public menu currently exposes
-// only GPT 6.1 Sol (plus External agent). Hidden catalog keys still resolve
+// Which model backend to use by default. The public menu exposes GPT 6.1 Sol
+// and GPT 6.3 Astra (plus External agent). Hidden catalog keys still resolve
 // inside callLLM so community review can fail over. LLM_BACKEND is remapped
 // through resolvePublicBackend when it names a hidden model.
 const LLM_BACKEND = (process.env.LLM_BACKEND || DEFAULT_CLOUD_BACKEND).toLowerCase();
@@ -60,6 +61,8 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-astra';
 // Documented OpenAI chat-completions id (developers.openai.com/api/docs/models/gpt-6.1-sol).
 // Not overridden by OPENAI_MODEL, which only replaces the Astra default above.
 const OPENAI_SOL_MODEL = 'gpt-6.1-sol';
+// Documented OpenAI id (developers.openai.com/api/docs/models/gpt-6.3-astra).
+const OPENAI_ASTRA_MODEL = 'gpt-6.3-astra';
 
 // API keys - each backend is only usable if its key is configured. This
 // intentionally does NOT exit at startup when a key is missing: unlike the
@@ -91,6 +94,7 @@ const BACKENDS = {
 	fable: { provider: 'claude', model: 'claude-fable-5-1', label: 'Claude (Fable 5.1)' },
 	claude: { provider: 'claude', model: 'claude-sonnet-5', label: 'Claude (Sonnet 5)' },
 	'openai-sol': { provider: 'openai', model: OPENAI_SOL_MODEL, label: 'GPT6.1 Sol' },
+	'openai-astra': { provider: 'openai', model: OPENAI_ASTRA_MODEL, label: 'GPT6.3 Astra', audio: true, video: true },
 	'openai-6-sol': { provider: 'openai', model: 'gpt-6-sol', label: 'GPT6 Sol' },
 	'openai-luna': { provider: 'openai', model: 'gpt-6-luna', label: 'GPT6 Luna' },
 	// OPENAI_MODEL env override applies to this key only.
@@ -107,7 +111,8 @@ const BACKENDS = {
 
 // Public requests (chat, theme, fix-code, chatbot menu) only use exposed
 // models. A saved Claude / Grok / Gemini / other OpenAI id falls back to
-// GPT 6.1 Sol. callLLM still accepts hidden catalog keys for scene review.
+// GPT 6.1 Sol. GPT 6.3 Astra stays selected. callLLM still accepts hidden
+// catalog keys for scene review.
 function cloudBackend(requested) {
 	return resolvePublicBackend(requested, LLM_BACKEND);
 }
@@ -132,7 +137,7 @@ function getAvailableBackends() {
 	const out = {};
 	for (const [id, b] of exposedBackendEntries(BACKENDS)) {
 		const available = providerHasKey(b.provider);
-		out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
+		out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}), ...(b.audio ? { audio: true } : {}), ...(b.video ? { video: true } : {}) };
 	}
 	return out;
 }
@@ -765,7 +770,7 @@ async function callOpenAIResponses(systemPrompt, messages, maxTokens, model, too
 			max_output_tokens: maxTokens,
 			reasoning: { effort: 'low' },
 			input,
-			tools: flatTools,
+			tools: withVideoTool([...(flatTools || []), ...((tools || []).filter((tool) => tool && tool.type === 'video_read'))], messages),
 		}),
 	});
 	const text = await res.text();
@@ -791,10 +796,17 @@ async function callGeminiAPI(systemPrompt, messages, maxTokens, model, tools) {
 	return { error: false, data: normalizeGeminiResponse(parsed), headers: res.headers };
 }
 
+function openaiNeedsResponses(messages, tools) {
+	return (Array.isArray(tools) && tools.length) || messagesHaveAv(messages) || messagesHaveVideo(messages);
+}
+
 function callOpenAIAPI(systemPrompt, messages, maxTokens = 16384, model = OPENAI_MODEL, tools) {
 	// GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
-	if (Array.isArray(tools) && tools.length) return callOpenAIResponses(systemPrompt, messages, maxTokens, model, tools);
-	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, 'api.openai.com', tools);
+	// Audio and video also go through Responses, matching OpenAI's Astra docs.
+	const mediaMessages = applyAvToMessages(messages);
+	const mediaTools = withVideoTool(tools, mediaMessages);
+	if (openaiNeedsResponses(mediaMessages, mediaTools)) return callOpenAIResponses(systemPrompt, mediaMessages, maxTokens, model, mediaTools);
+	return callOpenAICompatibleAPI(OPENAI_API_KEY, systemPrompt, mediaMessages, maxTokens, model, 'api.openai.com', mediaTools);
 }
 
 function callXaiAPI(systemPrompt, messages, maxTokens = 16384, model = 'grok-4.7', tools) {
@@ -813,6 +825,9 @@ function callLLM(systemPrompt, messages, maxTokens = 16384, backend, tools) {
 	if (chosen === 'agent') {
 		return Promise.resolve({ error: true, status: 400, data: { error: { message: 'External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session.' } } });
 	}
+
+	const avError = rejectAvIfUnsupported(chosen, messages);
+	if (avError) return Promise.resolve({ error: true, status: 400, data: { error: { message: avError } } });
 
 	// Unknown keys fall back to GPT 6.1 Sol.
 	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
@@ -900,7 +915,7 @@ async function fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, mod
 			reasoning: { effort: 'low' },
 			stream: true,
 			input,
-			tools: flatTools
+			tools: withVideoTool([...(flatTools || []), ...((tools || []).filter((tool) => tool && tool.type === 'video_read'))], messages)
 		})
 	});
 	return classifyStreamResponse(res, 'responses');
@@ -941,11 +956,15 @@ async function openChatStream(systemPrompt, messages, maxTokens, backend, tools,
 	}
 	const chosen = callBackend(backend);
 	if (chosen === 'agent') return callLLM(systemPrompt, messages, maxTokens, chosen, []);
+	const avError = rejectAvIfUnsupported(chosen, messages);
+	if (avError) return { error: true, status: 400, data: { error: { message: avError } } };
 	const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
 	if (entry.provider === 'openai') {
 		if (!OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'OPENAI_API_KEY is not configured on the server.' } } };
-		if (toolDefs.length) return fetchOpenAIResponsesStream(systemPrompt, messages, maxTokens, entry.model, toolDefs, signal);
-		return fetchOpenAIStream(OPENAI_API_KEY, systemPrompt, messages, maxTokens, entry.model, 'api.openai.com', [], signal);
+		const mediaMessages = applyAvToMessages(messages);
+		const mediaTools = withVideoTool(toolDefs, mediaMessages);
+		if (openaiNeedsResponses(mediaMessages, mediaTools)) return fetchOpenAIResponsesStream(systemPrompt, mediaMessages, maxTokens, entry.model, mediaTools, signal);
+		return fetchOpenAIStream(OPENAI_API_KEY, systemPrompt, mediaMessages, maxTokens, entry.model, 'api.openai.com', [], signal);
 	}
 	if (entry.provider === 'xai') {
 		if (!XAI_API_KEY) return { error: true, status: 400, data: { error: { message: 'XAI_API_KEY is not configured on the server.' } } };
@@ -1022,7 +1041,8 @@ function chatbotCallLLM(_env, prompt, messages, maxTokens, backend, tools) {
 async function streamPreparedChatbot(req, res, prepared) {
 	const abort = new AbortController();
 	try {
-		const opened = await openChatStream(prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
+		const mediaTurn = (prepared.messages || []).some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === 'input_audio' || part?.type === 'input_video_reference'));
+		const opened = await openChatStream(prepared.systemPrompt, prepared.messages, mediaTurn ? 4096 : 600, prepared.backend, prepared.tools, abort.signal);
 		if (opened.error) {
 			res.status(opened.status || 502).json({ error: String(opened.data?.error?.message || 'The chatbot model failed.').slice(0, 300) });
 			return;
@@ -1259,6 +1279,24 @@ app.get('/api/p5-editor/:user/:id', async (req, res) => {
 		res.json({ name: data.name, files: data.files, user: data.user && { username: data.user.username } });
 	} catch (err) {
 		res.status(502).json({ error: `Could not reach the p5 editor: ${err.message}` });
+	}
+});
+
+app.post('/api/chat-media', express.raw({ type: () => true, limit: Math.max(AUDIO_FILE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES) }), async (req, res) => {
+	try {
+		const name = String(req.headers['x-gs-filename'] || 'upload.bin').slice(0, 180);
+		const kind = String(req.headers['x-gs-media-kind'] || '');
+		const type = String(req.headers['content-type'] || '');
+		const bytes = req.body;
+		const size = Buffer.isBuffer(bytes) ? bytes.length : 0;
+		const check = validateAvUpload({ name, type, size, kind: kind === 'audio' || kind === 'video' ? kind : undefined });
+		if (!check.ok) return res.status(size > Math.max(AUDIO_FILE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES) ? 413 : 400).json({ error: check.error });
+		if (!OPENAI_API_KEY) return res.status(400).json({ error: 'OPENAI_API_KEY is not configured on the server.' });
+		const uploaded = await uploadOpenAIUserFile(OPENAI_API_KEY, bytes, name, check.mediaType);
+		if (!uploaded.ok) return res.status(uploaded.status || 502).json({ error: uploaded.error });
+		res.json({ fileId: uploaded.fileId, kind: check.kind, mediaType: check.mediaType, name, bytes: size });
+	} catch (err) {
+		res.status(502).json({ error: err.message || 'Could not upload that recording.' });
 	}
 });
 

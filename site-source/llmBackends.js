@@ -6,7 +6,7 @@
 export const DEFAULT_CLOUD_BACKEND = 'openai-sol';
 
 // Dropdown / GET /api/backends order. External agent is not a cloud model.
-export const EXPOSED_BACKEND_IDS = ['openai-sol', 'agent'];
+export const EXPOSED_BACKEND_IDS = ['openai-sol', 'openai-astra', 'agent'];
 
 export function isExposedBackend(id) {
 	return EXPOSED_BACKEND_IDS.includes(String(id || '').toLowerCase());
@@ -18,7 +18,7 @@ export function isPublicCloudBackend(id) {
 }
 
 // Chat, theme, fix-code, chatbots, and saved menu choices land here.
-// Hidden or unknown ids fall back to GPT 6.1 Sol. External agent stays.
+// Hidden or unknown ids fall back to GPT 6.1 Sol. GPT 6.3 Astra stays when chosen. External agent stays.
 export function resolvePublicBackend(requested, fallback = DEFAULT_CLOUD_BACKEND) {
 	const chosen = String(requested || '').toLowerCase();
 	if (chosen === 'agent') return 'agent';

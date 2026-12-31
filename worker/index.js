@@ -21,6 +21,7 @@ import { providerErrorText, publicBudget, recordProviderUse, refreshProviderRema
 import { encodeSseEvent, eventsFromLegacyChat, normalizeAnthropicStream, normalizeGeminiStream, normalizeOpenAIStream, normalizeResponsesStream, normalizeWorkersAiStream, sseHeaders } from "../site-source/llmStream.js";
 import { GEMINI_FLASH_MODEL, geminiErrorMessage, geminiRequestBody, geminiUrl, normalizeGeminiResponse } from "../site-source/geminiChat.js";
 import { DEFAULT_CLOUD_BACKEND, exposedBackendEntries, resolvePublicBackend } from "../site-source/llmBackends.js";
+import { applyAvToMessages, messagesHaveAv, messagesHaveVideo, readUploadBytes, rejectAvIfUnsupported, uploadOpenAIUserFile, validateAvUpload, withVideoTool, AUDIO_FILE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES } from "../site-source/chatMedia.js";
 import { handleMcpProxy, messagesForProvider, resolveHostDoh, responsesRequest, toolCallsFromAnthropic, toolCallsFromChatCompletion, toolCallsFromResponses, toolsForProvider } from "../site-source/mcpChat.js";
 import { adsRequested, applyOfflineScene, collectExternalUrls, generateExpoProject, offlineScenePayload, withInlinedHdri, zipFiles } from "../site-source/expoExport.js";
 import { forgetUserScene, handleAuthRequest, readSessionUser, rememberUserScene, sceneOwnedByUser } from "../site-source/userAccounts.js";
@@ -64,6 +65,7 @@ function newModelAssetId() {
 const LLM_BACKEND_DEFAULT = DEFAULT_CLOUD_BACKEND;
 const OPENAI_MODEL_DEFAULT = "gpt-6-astra";
 const OPENAI_SOL_MODEL = "gpt-6.1-sol";
+const OPENAI_ASTRA_MODEL = "gpt-6.3-astra";
 const FABLE_THINKING_BUDGET = 4096;
 const SCENE_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
 
@@ -101,6 +103,7 @@ const BACKENDS = {
   fable: { provider: "claude", model: "claude-fable-5-1", label: "Claude (Fable 5.1)" },
   claude: { provider: "claude", model: "claude-sonnet-5", label: "Claude (Sonnet 5)" },
   "openai-sol": { provider: "openai", model: OPENAI_SOL_MODEL, label: "GPT6.1 Sol" },
+  "openai-astra": { provider: "openai", model: OPENAI_ASTRA_MODEL, label: "GPT6.3 Astra", audio: true, video: true },
   "openai-6-sol": { provider: "openai", model: "gpt-6-sol", label: "GPT6 Sol" },
   "openai-luna": { provider: "openai", model: "gpt-6-luna", label: "GPT6 Luna" },
   openai: { provider: "openai", model: null, label: "GPT6 Astra" },
@@ -163,7 +166,7 @@ function getAvailableBackends(env) {
   const out = {};
   for (const [id, b] of exposedBackendEntries(BACKENDS)) {
     const available = providerHasKey(b.provider, env);
-    out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}) };
+    out[id] = { label: b.label, provider: b.provider, available, ...(b.local ? { local: true } : {}), ...(b.audio ? { audio: true } : {}), ...(b.video ? { video: true } : {}) };
   }
   return out;
 }
@@ -269,7 +272,7 @@ async function callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, mo
       max_output_tokens: maxTokens,
       reasoning: { effort: "low" },
       input,
-      tools: flatTools,
+      tools: withVideoTool([...(flatTools || []), ...((tools || []).filter((tool) => tool && tool.type === "video_read"))], messages),
     }),
   });
   const text = await res.text();
@@ -306,10 +309,17 @@ async function callGeminiAPI(apiKey, systemPrompt, messages, maxTokens, model, t
   return { error: false, data: normalizeGeminiResponse(parsed), headers: res.headers };
 }
 
+function openaiNeedsResponses(messages, tools) {
+  return (Array.isArray(tools) && tools.length) || messagesHaveAv(messages) || messagesHaveVideo(messages);
+}
+
 function callOpenAIAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
   // GPT-6 Astra and GPT-6.1 Sol reject function tools on Chat Completions.
-  if (Array.isArray(tools) && tools.length) return callOpenAIResponses(apiKey, systemPrompt, messages, maxTokens, model, tools);
-  return callOpenAICompatibleAPI(apiKey, systemPrompt, messages, maxTokens, model, "api.openai.com");
+  // Audio and video also go through Responses, matching OpenAI's Astra docs.
+  const mediaMessages = applyAvToMessages(messages);
+  const mediaTools = withVideoTool(tools, mediaMessages);
+  if (openaiNeedsResponses(mediaMessages, mediaTools)) return callOpenAIResponses(apiKey, systemPrompt, mediaMessages, maxTokens, model, mediaTools);
+  return callOpenAICompatibleAPI(apiKey, systemPrompt, mediaMessages, maxTokens, model, "api.openai.com");
 }
 
 function callXaiAPI(apiKey, systemPrompt, messages, maxTokens, model, tools) {
@@ -328,6 +338,10 @@ function callLLM(env, systemPrompt, messages, maxTokens, backend, tools, options
       status: 400,
       data: { error: { message: "External agent mode does not call a cloud model. Pair an agent at /api/agent and post its reply to the session." } },
     });
+  }
+  const avError = rejectAvIfUnsupported(chosen, messages);
+  if (avError) {
+    return Promise.resolve({ error: true, status: 400, data: { error: { message: avError } } });
   }
   // Unknown keys fall back to GPT 6.1 Sol.
   const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
@@ -473,7 +487,7 @@ async function fetchOpenAIResponsesStream(apiKey, systemPrompt, messages, maxTok
       reasoning: { effort: "low" },
       stream: true,
       input,
-      tools: flatTools,
+      tools: withVideoTool([...(flatTools || []), ...((tools || []).filter((tool) => tool && tool.type === "video_read"))], messages),
     }),
   });
   return classifyStreamResponse(res, "responses");
@@ -520,12 +534,16 @@ async function openChatStream(env, systemPrompt, messages, maxTokens, backend, t
   }
   const chosen = callBackend(backend, env.LLM_BACKEND);
   if (chosen === "agent") return callLLM(env, systemPrompt, messages, maxTokens, chosen, []);
+  const avError = rejectAvIfUnsupported(chosen, messages);
+  if (avError) return { error: true, status: 400, data: { error: { message: avError } } };
   const entry = BACKENDS[chosen] || BACKENDS[DEFAULT_CLOUD_BACKEND];
   if (entry.provider === "openai") {
     if (!env.OPENAI_API_KEY) return { error: true, status: 400, data: { error: { message: "OPENAI_API_KEY is not configured on the server." } } };
     const model = entry.model || env.OPENAI_MODEL || OPENAI_MODEL_DEFAULT;
-    if (toolDefs.length) return fetchOpenAIResponsesStream(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, toolDefs, signal);
-    return fetchOpenAIStream(env.OPENAI_API_KEY, systemPrompt, messages, maxTokens, model, "api.openai.com", [], signal);
+    const mediaMessages = applyAvToMessages(messages);
+    const mediaTools = withVideoTool(toolDefs, mediaMessages);
+    if (openaiNeedsResponses(mediaMessages, mediaTools)) return fetchOpenAIResponsesStream(env.OPENAI_API_KEY, systemPrompt, mediaMessages, maxTokens, model, mediaTools, signal);
+    return fetchOpenAIStream(env.OPENAI_API_KEY, systemPrompt, mediaMessages, maxTokens, model, "api.openai.com", [], signal);
   }
   if (entry.provider === "xai") {
     if (!env.XAI_API_KEY) return { error: true, status: 400, data: { error: { message: "XAI_API_KEY is not configured on the server." } } };
@@ -622,7 +640,8 @@ async function streamPreparedChatbot(env, prepared, request) {
         return null;
       }
     }
-    const opened = await openChatStream(env, prepared.systemPrompt, prepared.messages, 600, prepared.backend, prepared.tools, abort.signal);
+    const mediaTurn = (prepared.messages || []).some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === "input_audio" || part?.type === "input_video_reference"));
+    const opened = await openChatStream(env, prepared.systemPrompt, prepared.messages, mediaTurn ? 4096 : 600, prepared.backend, prepared.tools, abort.signal);
     if (opened.error) {
       await accountChatResult(env, prepared.backend, opened);
       return json({ error: String(opened.data?.error?.message || "The chatbot model failed.").slice(0, 300) }, opened.status || 502);
@@ -1015,6 +1034,21 @@ async function handleApi(request, env) {
     } catch (err) {
       return json({ error: `Could not reach the p5 editor: ${err.message}` }, 502);
     }
+  }
+
+  if (method === "POST" && path === "/api/chat-media") {
+    const name = String(request.headers.get("x-gs-filename") || "upload.bin").slice(0, 180);
+    const kindHeader = String(request.headers.get("x-gs-media-kind") || "");
+    const type = String(request.headers.get("content-type") || "");
+    const maxBytes = Math.max(AUDIO_FILE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES);
+    const read = await readUploadBytes(request, maxBytes);
+    if (!read.ok) return json({ error: read.error }, read.status);
+    const check = validateAvUpload({ name, type, size: read.bytes.byteLength, kind: kindHeader === "audio" || kindHeader === "video" ? kindHeader : undefined });
+    if (!check.ok) return json({ error: check.error }, 400);
+    if (!env.OPENAI_API_KEY) return json({ error: "OPENAI_API_KEY is not configured on the server." }, 400);
+    const uploaded = await uploadOpenAIUserFile(env.OPENAI_API_KEY, read.bytes, name, check.mediaType);
+    if (!uploaded.ok) return json({ error: uploaded.error }, uploaded.status || 502);
+    return json({ fileId: uploaded.fileId, kind: check.kind, mediaType: check.mediaType, name, bytes: read.bytes.byteLength });
   }
 
   if (method === "POST" && path === "/api/chatbots") {

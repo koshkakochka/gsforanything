@@ -8,7 +8,8 @@ the `server.js` API on Cloudflare:
 | Route | What |
 | --- | --- |
 | `POST /api/chat`, `/api/fix-code`, `/api/theme-chat` | LLM proxy (Claude / OpenAI / xAI Grok), prompts from `prompts.js`. Backend `agent` is refused here; that mode uses `/api/agent`. |
-| `GET /api/backends` | available models. For now the public list is GPT 6.1 Sol (needs `OPENAI_API_KEY`) plus External agent. Hidden catalog keys stay in the Worker for community review failover. `agent` is always available. |
+| `GET /api/backends` | available models. The public list is GPT 6.1 Sol and GPT 6.3 Astra (needs `OPENAI_API_KEY`) plus External agent. Hidden catalog keys stay in the Worker for community review failover. `agent` is always available. |
+| `POST /api/chat-media` | upload an audio or video recording for GPT 6.3 Astra. The Worker sends the file to OpenAI with the server key and returns a file id. |
 | `/api/agent`, `/api/agent/sessions`, `/api/agent/pair`, `.../messages`, `.../events`, `.../stream`, `.../scene` | External-agent sessions. The window can hold several at once (main chat and chatbots). Pairing code from the GS window, bearer token after that. Chatbot messages may include `botId`. See `skills/gsforanything/SKILL.md`. |
 | `/api/community-scenes` (+ `/:id`, `/:id/context`, `/:id/hdri`) | Community scenes in KV `SCENES`; creation context stored under `scene:<id>:context`; a custom environment HDRI file (one-shot `PUT` right after the upload, max 20 MB) under `scene:<id>:hdri` |
 | `/api/community-themes`, `/api/save-scene`, `/api/load-scene`, `/api/prompts` | themes, private saves (KV), prompts |

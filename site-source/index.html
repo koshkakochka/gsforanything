@@ -3678,7 +3678,12 @@
 			opacity: 0.7;
 			margin-left: 1px;
 		}
-		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex: 0 0 auto; align-items: flex-end; }
+		#gs-chatbots-form { display: flex; gap: 6px; padding: 8px 10px 10px; flex: 0 0 auto; align-items: flex-end; flex-wrap: wrap; }
+		#gs-chatbots-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 10px 8px; }
+		.gs-av-note { margin: 0 12px 8px; font-size: 12px; color: rgba(255,255,255,0.72); }
+		#desktop-record-audio, #desktop-record-video, #gs-chatbots-attach, #gs-chatbots-record-audio, #gs-chatbots-record-video {
+			min-height: 44px; min-width: 44px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff;
+		}
 		#gs-chatbots-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0; }
 		#gs-chatbots-pair, #gs-chatbots-use-agent-label { min-height: 44px; }
 		#gs-chatbots-pair { padding: 0 12px; border-radius: 8px; border: 1px solid #6d7088; background: #3a3c4e; color: #fff; font-weight: 700; }
@@ -4705,8 +4710,14 @@
 			</div>
 			<div id="gs-chatbots-subtabs" role="tablist" aria-label="Chatbots"></div>
 			<div id="gs-chatbots-log" role="log" aria-live="polite"></div>
+			<div id="gs-chatbots-attachments" hidden></div>
+			<p id="gs-chatbots-av-note" class="gs-av-note" hidden></p>
 			<form id="gs-chatbots-form">
 				<select id="gs-chatbots-target" aria-label="Which chatbot to address"></select>
+				<input type="file" id="gs-chatbots-attach-input" multiple accept="image/*,audio/*,video/mp4,video/webm,.mp3,.wav,.ogg,.m4a,.webm,.mp4" hidden />
+				<button type="button" id="gs-chatbots-attach" title="Attach an image, audio, or video">📎</button>
+				<button type="button" id="gs-chatbots-record-audio" title="Record audio for GPT 6.3 Astra" hidden>🎙️</button>
+				<button type="button" id="gs-chatbots-record-video" title="Record video for GPT 6.3 Astra" hidden>🎥</button>
 				<textarea id="gs-chatbots-input" rows="2" placeholder="Message the chatbots" aria-label="Message the chatbots"></textarea>
 				<button type="submit" id="gs-chatbots-send">Send</button>
 			</form>
@@ -4769,10 +4780,13 @@
 				<!-- Live camera preview (📷, photoCapture.js): between the bubbles and the button row. -->
 				<div id="gs-camera-panel" hidden></div>
 				<div id="desktop-attachments" hidden></div>
+				<p id="desktop-av-note" class="gs-av-note" hidden></p>
 				<div id="desktop-chat-input-row">
-					<input type="file" id="desktop-attach-input" multiple accept="image/*,audio/*,.pdf,application/pdf,.txt,.md,.markdown,.json,.js,.jsx,.ts,.tsx,.py,.csv,.html,.htm,.css,.xml,.yaml,.yml,.log,.c,.cpp,.h,.hpp,.java,.go,.rs,.sh,.sql,.ini,.toml,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm" hidden />
+					<input type="file" id="desktop-attach-input" multiple accept="image/*,.pdf,application/pdf,.txt,.md,.markdown,.json,.js,.jsx,.ts,.tsx,.py,.csv,.html,.htm,.css,.xml,.yaml,.yml,.log,.c,.cpp,.h,.hpp,.java,.go,.rs,.sh,.sql,.ini,.toml" hidden />
 					<div id="desktop-chat-tools-row">
-						<button id="desktop-attach-button" title="Attach context files (images, text, PDF, audio)">📎</button>
+						<button id="desktop-attach-button" title="Attach context files (images, text, PDF, audio, video)">📎</button>
+						<button type="button" id="desktop-record-audio" title="Record audio for GPT 6.3 Astra" hidden>🎙️</button>
+						<button type="button" id="desktop-record-video" title="Record video for GPT 6.3 Astra" hidden>🎥</button>
 						<button type="button" id="desktop-camera-button" title="Take a photo with the camera" aria-label="Take a photo" aria-pressed="false" aria-controls="gs-camera-panel">📷</button>
 						<button id="desktop-mic-button" title="Toggle always-on voice input">🎤</button>
 					</div>
