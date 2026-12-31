@@ -592,13 +592,16 @@ function responsesContent(content) {
 	return content.map((part) => {
 		if (typeof part === 'string') return { type: 'input_text', text: part };
 		if (part?.type === 'text' || part?.type === 'input_text') return { type: 'input_text', text: part.text || '' };
+		if (part?.type === 'input_image' && part.image_url) return { type: 'input_image', image_url: part.image_url };
+		if (part?.type === 'input_audio' && (part.file_id || part.audio_url)) return part.file_id ? { type: 'input_audio', file_id: part.file_id } : { type: 'input_audio', audio_url: part.audio_url, ...(part.format ? { format: part.format } : {}) };
+		if (part?.type === 'input_video_reference' && part.file_id) return { type: 'input_video_reference', execution: 'server', file_id: part.file_id };
 		const url = part?.image_url?.url || (typeof part?.image_url === 'string' ? part.image_url : '');
 		if (url) return { type: 'input_image', image_url: url };
 		return { type: 'input_text', text: '' };
-	}).filter((part) => part.text || part.image_url);
+	}).filter((part) => part.text || part.image_url || part.file_id || part.audio_url);
 }
 
-// GPT-6.1 Sol and GPT-6 Astra only accept function tools on /v1/responses.
+// GPT-6.1 Sol, GPT-6 Astra, and GPT-6.3 Astra only accept function tools on /v1/responses.
 export function responsesRequest(systemPrompt, messages, tools) {
 	const input = [];
 	if (systemPrompt) input.push({ role: 'system', content: systemPrompt });

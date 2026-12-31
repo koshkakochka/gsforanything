@@ -5,10 +5,13 @@
 
 import { callEnabledTool, enabledToolDefs, fillMcpCall, MCP_MAX_STEPS } from "./mcpChat.js";
 import { isAbortError, iterateNormalizedSse } from "./llmStream.js";
+import { AV_UNSUPPORTED_MESSAGE, backendSupportsAv, classifyAv } from "./chatMedia.js";
+import { ensureAvUploaded, recordClip, rejectAvFiles, syncAvControls } from "./chatMediaUi.js";
 
 const COLORS = ["#f472b6", "#38bdf8", "#a3e635", "#fbbf24", "#c4b5fd", "#fb7185", "#2dd4bf", "#fdba74"];
 const CHATBOT_MODEL_DEFAULT = "agent";
 const CHATBOT_MODEL_FALLBACK = "openai-sol";
+let pendingBotAttachments = [];
 const GENERATED = ["Nova", "Pip", "Lumen", "Moss", "Quinn", "Wren", "Sable", "Indy"];
 
 export function splitEmotion(raw) {
@@ -169,6 +172,12 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				fillMcpCall(details, row.mcpCall);
 				body.appendChild(details);
 			} else body.textContent = row.text;
+			if (row.attachments?.length) {
+				const note = document.createElement("div");
+				note.className = "gs-chatbot-attach-note";
+				note.textContent = row.attachments.map((att) => `${att.kind}: ${att.name || att.kind}`).join(", ");
+				body.appendChild(note);
+			}
 			item.append(who, body);
 			box.appendChild(item);
 		}
@@ -233,7 +242,7 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				messages: bot.messages.filter((message) => !message.pending && !message.streaming).map((message) => {
 					if (message.role === "tool") return { role: "tool", toolCallId: message.toolCallId, name: message.name, content: message.text, isError: !!message.mcpCall?.error };
 					if (message.toolCalls) return { role: "assistant", content: message.text || "", toolCalls: message.toolCalls };
-					return { role: message.role === "user" ? "user" : "assistant", content: message.text };
+					return { role: message.role === "user" ? "user" : "assistant", content: message.text, ...(message.attachments?.length ? { attachments: message.attachments.map((att) => ({ kind: att.kind, fileId: att.fileId, name: att.name, mediaType: att.mediaType, ...(att.base64 ? { base64: att.base64 } : {}) })) } : {}) };
 				}),
 				tools: botUsesMcp(bot) ? enabledToolDefs() : [],
 			}),
@@ -347,7 +356,8 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 
 	async function ask(bot, text, pendingMessage) {
 		if (pendingMessage) pendingMessage.pending = false;
-		else pushBotMessage(bot, { role: "user", text, ts: Date.now() });
+		else pushBotMessage(bot, { role: "user", text, ts: Date.now(), attachments: bot._pendingAttachments || undefined });
+		delete bot._pendingAttachments;
 		render();
 		emit(bot, "thinking", { text });
 		if (bot.speak) window.GS?.tts?.stop?.();
@@ -595,23 +605,46 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 			event.preventDefault();
 			const field = input();
 			const text = String(field?.value || "").trim();
-			if (!text) return;
+			const staged = pendingBotAttachments.slice();
+			if (!text && !staged.length) return;
+			const model = selectedModel();
+			if (staged.some((att) => att.kind === "audio" || att.kind === "video") && !backendSupportsAv(model) && !useAgent()) {
+				const note = document.getElementById("gs-chatbots-av-note");
+				if (note) { note.hidden = false; note.textContent = AV_UNSUPPORTED_MESSAGE; }
+				return;
+			}
 			const chosen = view === "group" ? (target()?.value || "*") : view;
 			const recipients = chosen === "*" ? ordered() : [bots.get(chosen)].filter(Boolean);
 			if (!recipients.length) return;
 			if (field) field.value = "";
-			if (sending) {
-				const pendingByBot = new Map();
-				for (const bot of recipients) {
-					const message = { role: "user", text, ts: Date.now(), pending: true };
-					bot.messages.push(message);
-					pendingByBot.set(bot, message);
+			pendingBotAttachments = [];
+			renderBotAttachments();
+			const startSend = async () => {
+				if (staged.some((att) => att.kind === "audio" || att.kind === "video") && !useAgent()) {
+					try { await ensureAvUploaded(staged); }
+					catch (err) {
+						pendingBotAttachments = staged;
+						renderBotAttachments();
+						throw err;
+					}
 				}
-				chatbotSendQueue.push({ text, recipients, pendingByBot });
-				render();
-				return;
-			}
-			void runChatbotSend(text, recipients, null);
+				for (const bot of recipients) bot._pendingAttachments = staged;
+				if (sending) {
+					const pendingByBot = new Map();
+					for (const bot of recipients) {
+						const message = { role: "user", text: text || "(see attached recording)", ts: Date.now(), pending: true, attachments: staged };
+						bot.messages.push(message);
+						pendingByBot.set(bot, message);
+					}
+					chatbotSendQueue.push({ text: text || "(see attached recording)", recipients, pendingByBot });
+					render();
+					return;
+				}
+				await runChatbotSend(text || "(see attached recording)", recipients, null);
+			};
+			void startSend().catch((err) => {
+				window.gsAlert?.(err.message || "Could not send that recording.");
+			});
 		});
 	}
 	input()?.addEventListener("keydown", (event) => {
@@ -691,7 +724,102 @@ export function installChatbots({ getBackend, getAgent } = {}) {
 				if (useBox) localStorage.setItem("gs.chatbots.useAgent", useBox.checked ? "1" : "0");
 			} catch { /* storage blocked */ }
 		}).catch(() => {});
-		modelSel.addEventListener("change", () => syncAgentChoice(true));
+		modelSel.addEventListener("change", () => {
+			syncAgentChoice(true);
+			syncChatbotAvControls();
+		});
+	}
+
+	function renderBotAttachments() {
+		const row = document.getElementById("gs-chatbots-attachments");
+		if (!row) return;
+		row.innerHTML = "";
+		row.hidden = pendingBotAttachments.length === 0;
+		for (const att of pendingBotAttachments) {
+			const chip = document.createElement("div");
+			chip.className = "dchat-attach-thumb";
+			chip.dataset.kind = att.kind;
+			chip.dataset.name = att.name;
+			chip.textContent = `${att.kind}: ${att.name}`;
+			const remove = document.createElement("button");
+			remove.type = "button";
+			remove.className = "dchat-attachment-remove";
+			remove.textContent = "×";
+			remove.addEventListener("click", () => {
+				pendingBotAttachments = pendingBotAttachments.filter((item) => item.id !== att.id);
+				renderBotAttachments();
+			});
+			chip.appendChild(remove);
+			row.appendChild(chip);
+		}
+	}
+
+	function syncChatbotAvControls() {
+		const model = document.getElementById("gs-chatbots-model")?.value || "";
+		syncAvControls({
+			backend: model,
+			attachInput: document.getElementById("gs-chatbots-attach-input"),
+			recordButtons: [document.getElementById("gs-chatbots-record-audio"), document.getElementById("gs-chatbots-record-video")],
+			noteEl: document.getElementById("gs-chatbots-av-note"),
+			acceptWhenOn: "image/*,audio/*,video/mp4,video/webm,.mp3,.wav,.ogg,.m4a,.webm,.mp4,.pcm",
+			acceptWhenOff: "image/*",
+		});
+	}
+
+	async function stageChatbotFiles(fileList) {
+		const files = [...(fileList || [])];
+		const model = document.getElementById("gs-chatbots-model")?.value || "";
+		const blocked = rejectAvFiles(files, model);
+		if (blocked) {
+			const note = document.getElementById("gs-chatbots-av-note");
+			if (note) { note.hidden = false; note.textContent = blocked; }
+			return;
+		}
+		for (const file of files) {
+			if (pendingBotAttachments.length >= 4) break;
+			const av = classifyAv(file.name, file.type);
+			const kind = av === "audio" || av === "video" ? av : (String(file.type || "").startsWith("image/") ? "image" : "");
+			if (!kind) continue;
+			const rec = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: file.name, kind, mediaType: file.type, size: file.size, file };
+			if (kind === "image") {
+				const dataUrl = await new Promise((resolve, reject) => {
+					const reader = new FileReader();
+					reader.onload = () => resolve(reader.result);
+					reader.onerror = () => reject(reader.error);
+					reader.readAsDataURL(file);
+				});
+				rec.base64 = String(dataUrl).split(",")[1] || "";
+			}
+			pendingBotAttachments.push(rec);
+		}
+		renderBotAttachments();
+	}
+
+	document.getElementById("gs-chatbots-attach")?.addEventListener("click", () => document.getElementById("gs-chatbots-attach-input")?.click());
+	document.getElementById("gs-chatbots-attach-input")?.addEventListener("change", (event) => {
+		void stageChatbotFiles(event.target.files);
+		event.target.value = "";
+	});
+	async function recordForChatbots(kind) {
+		try {
+			const file = await recordClip(kind);
+			await stageChatbotFiles([file]);
+		} catch (err) {
+			const note = document.getElementById("gs-chatbots-av-note");
+			if (note) { note.hidden = false; note.textContent = err.message || "Recording failed."; }
+		}
+	}
+	document.getElementById("gs-chatbots-record-audio")?.addEventListener("click", () => { void recordForChatbots("audio"); });
+	document.getElementById("gs-chatbots-record-video")?.addEventListener("click", () => { void recordForChatbots("video"); });
+	syncChatbotAvControls();
+	if (modelSel) {
+		const wait = setInterval(() => {
+			if (modelSel.options.length) {
+				syncChatbotAvControls();
+				clearInterval(wait);
+			}
+		}, 200);
+		setTimeout(() => clearInterval(wait), 8000);
 	}
 
 	window.GS = window.GS || {};

@@ -37,6 +37,7 @@ async function listen() {
 				? {
 					backends: {
 						'openai-sol': { label: 'GPT6.1 Sol', provider: 'openai', available: true },
+						'openai-astra': { label: 'GPT6.3 Astra', provider: 'openai', available: true },
 						agent: { label: 'External agent', provider: 'agent', available: true },
 					},
 					default: 'openai-sol',
@@ -96,7 +97,7 @@ test('model menu has no token badge, popup, or remaining-token labels', { timeou
 		assert.equal(/tokens|left\/min|not reported|left in window/i.test(ui.rowText), false, ui.rowText);
 		assert.ok(ui.groups.every((label) => !/left|not reported|tokens/i.test(label)), ui.groups.join(' | '));
 		assert.ok(ui.options.every((label) => !/left\/min|not reported/i.test(label)), ui.options.join(' | '));
-		assert.deepEqual(ui.values.filter((id) => id !== 'agent'), ['openai-sol']);
+		assert.deepEqual(ui.values.filter((id) => id !== 'agent'), ['openai-sol', 'openai-astra']);
 		assert.equal(ui.values.includes('claude'), false);
 		assert.equal(ui.values.includes('grok'), false);
 		assert.equal(ui.values.includes('gemini-flash'), false);

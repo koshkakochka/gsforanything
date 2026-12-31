@@ -6,7 +6,7 @@
 // Events: {type:'delta', text} | {type:'tool_call', id, name, arguments}
 //       | {type:'done', usage} | {type:'error', message}
 //
-// Providers that stream here: OpenAI (including GPT 6.1 Sol), xAI (OpenAI-compatible),
+// Providers that stream here: OpenAI (including GPT 6.1 Sol and GPT 6.3 Astra), xAI (OpenAI-compatible),
 // Anthropic, Gemini, Ollama NDJSON, and Cloudflare Workers AI. The non-streaming
 // JSON reply stays a fallback: iterateNormalizedSse turns it into one delta plus done.
 

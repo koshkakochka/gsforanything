@@ -34,7 +34,8 @@ if (want('static')) {
   ok('static: Files tab button is gone', !/data-tab="files"/.test(html) && !/dchat-panel-files/.test(html) && !/id="dchat-files-upload"/.test(html));
   ok('static: files-picker modal and library picker buttons are gone', !/files-picker-modal/.test(html) && !/desktop-files-picker-button/.test(html) && !/theme-files-picker-button/.test(html));
   ok('static: chat has an attach control and drop/paste handlers', /id="desktop-attach-button"/.test(html) && /id="desktop-attach-input"/.test(html) && /initChatFileDrop\(\)/.test(main) && /addEventListener\('paste'/.test(main));
-  ok('static: attach accept includes images, text, PDF, and audio', /id="desktop-attach-input"[^>]*accept="[^"]*\.pdf[^"]*audio\//.test(html) || /id="desktop-attach-input"[^>]*accept="[^"]*audio\/\*[^"]*\.pdf/.test(html));
+  ok('static: attach accept includes images, text, and PDF', /id="desktop-attach-input"[^>]*accept="[^"]*\.pdf/.test(html));
+  ok('static: Astra record controls exist for Chat and Chatbots', /id="desktop-record-audio"/.test(html) && /id="desktop-record-video"/.test(html) && /id="gs-chatbots-record-audio"/.test(html) && /id="gs-chatbots-record-video"/.test(html));
   ok('static: thumbnail renderer covers text, pdf, image, audio, and unknown files', /kind === 'pdf'/.test(main) && /kind === 'audio'/.test(main) && /dchat-attach-thumb/.test(main) && /dchat-attach-play/.test(main));
 }
 
@@ -57,13 +58,16 @@ async function open(vp, { mobile = false } = {}) {
   p.on('request', (req) => {
     const u = new URL(req.url());
     if (u.pathname === '/api/backends') {
-      return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ backends: { claude: { label: 'Claude', provider: 'claude', available: true } }, default: 'claude' }) });
+      return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ backends: { 'openai-astra': { label: 'GPT6.3 Astra', provider: 'openai', available: true, audio: true, video: true }, claude: { label: 'Claude', provider: 'claude', available: true } }, default: 'openai-astra' }) });
     }
     if (u.pathname === '/api/community-themes') {
       return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ themes: [] }) });
     }
     if (u.pathname === '/api/community-scenes') {
       return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ scenes: [] }) });
+    }
+    if (u.pathname === '/api/chat-media' && req.method() === 'POST') {
+      return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ fileId: 'file-chatfiles1', kind: 'audio', mediaType: 'audio/wav', name: 'tone.wav' }) });
     }
     if (u.pathname === '/api/chat' && req.method() === 'POST') {
       let body = {};
@@ -79,6 +83,8 @@ async function open(vp, { mobile = false } = {}) {
   });
   await p.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 60000 });
   await p.waitForFunction(() => window.gsSessionCode && document.getElementById('desktop-attach-input'), { timeout: 30000 });
+  await p.waitForFunction(() => document.getElementById('desktop-model-select')?.options.length > 0, { timeout: 30000 });
+  await p.select('#desktop-model-select', 'openai-astra');
   await sleep(800);
   return p;
 }
@@ -252,7 +258,7 @@ try {
     ok('desktop: sending posts to stubbed /api/chat', !!req && Array.isArray(req.messages), req && Object.keys(req));
     ok('desktop: text file content reaches /api/chat', /THE QUICK CONTEXT FOX/.test(blob), blob.slice(0, 400));
     ok('desktop: PDF extracted text reaches /api/chat', /GS PDF CONTEXT PAGE/.test(blob) || /hello\.pdf/.test(blob), blob.includes('hello.pdf'));
-    ok('desktop: audio is described in the /api/chat request', /tone\.wav/.test(blob) && /Audio file/.test(blob), /tone\.wav/.test(blob));
+    ok('desktop: audio is sent as an Astra input_audio part', /input_audio/.test(blob) && /file-chatfiles1/.test(blob), blob.slice(0, 400));
     const hasImage = /"type"\s*:\s*"image"/.test(blob) || /image_url/.test(blob) || /photo\.png/.test(blob);
     ok('desktop: photo is sent as an image content part', hasImage, blob.slice(0, 300));
 

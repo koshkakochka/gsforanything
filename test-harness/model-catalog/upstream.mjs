@@ -15,19 +15,21 @@ const ok = (name, cond, extra = '') => {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const msgs = [{ role: 'user', content: 'a red cube' }];
 
-function listedOnlySol(listed) {
+function listedPublicModels(listed) {
 	const ids = Object.keys(listed?.backends || {});
-	return ids.length === 2
+	return ids.length === 3
 		&& ids.includes('openai-sol')
+		&& ids.includes('openai-astra')
 		&& ids.includes('agent')
 		&& listed.backends['openai-sol']?.label === 'GPT6.1 Sol'
+		&& listed.backends['openai-astra']?.label === 'GPT6.3 Astra'
 		&& listed.default === 'openai-sol'
-		&& !ids.some((id) => /claude|grok|gemini|luna|astra|fable/i.test(id) || id === 'openai');
+		&& !ids.some((id) => /claude|grok|gemini|luna|fable/i.test(id) || id === 'openai');
 }
 
 async function scenario(label, base, captured) {
 	const listed = await (await fetch(base + '/api/backends')).json();
-	ok(`${label} /api/backends lists only GPT 6.1 Sol and External agent`, listedOnlySol(listed), JSON.stringify(listed));
+	ok(`${label} /api/backends lists GPT 6.1 Sol, GPT 6.3 Astra, and External agent`, listedPublicModels(listed), JSON.stringify(listed));
 	const budget = await (await fetch(base + '/api/token-budget')).json();
 	ok(`${label} /api/token-budget providers are OpenAI only`,
 		budget?.providers && Object.keys(budget.providers).every((id) => id === 'openai') && !budget.providers.anthropic && !budget.providers.xai && !budget.providers.google,
@@ -39,6 +41,14 @@ async function scenario(label, base, captured) {
 	let calls = captured().slice(n);
 	ok(`${label} openai-sol chat uses api.openai.com gpt-6.1-sol`,
 		res.status === 200 && calls.length === 1 && calls[0].host === 'api.openai.com' && calls[0].body.model === 'gpt-6.1-sol',
+		`${res.status} ${JSON.stringify(json).slice(0, 120)} ${JSON.stringify(calls[0] && { host: calls[0].host, model: calls[0].body?.model })}`);
+
+	n = captured().length;
+	res = await fetch(base + '/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: msgs, backend: 'openai-astra' }) });
+	json = await res.json().catch(() => null);
+	calls = captured().slice(n);
+	ok(`${label} openai-astra chat uses api.openai.com gpt-6.3-astra`,
+		res.status === 200 && calls.length === 1 && calls[0].host === 'api.openai.com' && calls[0].body.model === 'gpt-6.3-astra',
 		`${res.status} ${JSON.stringify(json).slice(0, 120)} ${JSON.stringify(calls[0] && { host: calls[0].host, model: calls[0].body?.model })}`);
 
 	for (const backend of ['claude', 'claude-sonnet-55', 'grok', 'gemini-flash', 'openai', 'openai-luna']) {

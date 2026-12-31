@@ -29,6 +29,8 @@ import { gsAlert, gsConfirm, gsPrompt, configureDialogs, dialogCard, refreshDial
 import { describeCommunityUploadFailure, parseCommunityUploadBody, publishedWithProblems } from './communityUploadError.js';
 import { completeSnippets, dedupeFindings, formatLineLabel, scanSceneCode, sceneSource } from './sceneSecurity.js';
 import { installChatbots } from './chatbots.js';
+import { backendSupportsAv, classifyAv, AV_UNSUPPORTED_MESSAGE } from './chatMedia.js';
+import { ensureAvUploaded, recordClip, rejectAvFiles, syncAvControls } from './chatMediaUi.js';
 import { installTts } from './tts.js';
 import { installStt } from './stt.js';
 import { installTripo } from './tripoScene.js';
@@ -711,6 +713,7 @@ function getActiveModelDisplayName() {
 		fable: 'Claude Fable',
 		openai: 'GPT6 Astra',
 		'openai-sol': 'GPT6.1 Sol',
+		'openai-astra': 'GPT6.3 Astra',
 		'openai-6-sol': 'GPT6 Sol',
 		'openai-luna': 'GPT6 Luna',
 		'claude-opus-55': 'Claude Opus 5.5',
@@ -7394,7 +7397,21 @@ async function readAudioAttachment(file) {
 		dataUrl,
 		duration,
 		waveform,
-		size: file.size
+		size: file.size,
+		file
+	};
+}
+
+async function readVideoAttachment(file) {
+	const dataUrl = await readFileAsDataURL(file);
+	return {
+		id: newAttachmentId(),
+		name: file.name,
+		kind: 'video',
+		mediaType: file.type || 'video/mp4',
+		dataUrl,
+		size: file.size,
+		file
 	};
 }
 
@@ -7422,6 +7439,9 @@ async function readFileAsAttachment(file) {
 	if (isPdfFile(file)) {
 		const buf = await readFileAsArrayBuffer(file);
 		return readPdfAttachment(file, buf);
+	}
+	if (classifyAv(file.name, file.type) === 'video' || String(file.type || '').startsWith('video/')) {
+		return readVideoAttachment(file);
 	}
 	if (isAudioFile(file)) {
 		return readAudioAttachment(file);
@@ -7479,6 +7499,7 @@ function attachmentKindLabel(att) {
 		const dur = formatDuration(att.duration);
 		return dur ? `Audio · ${dur}` : 'Audio';
 	}
+	if (att.kind === 'video') return 'Video';
 	return 'File';
 }
 
@@ -7530,6 +7551,11 @@ function renderAttachmentThumb(att, { removable = false, onRemove = null } = {})
 		const pre = document.createElement('pre');
 		pre.textContent = textSnippet(att.text, 220) || att.name || '';
 		preview.appendChild(pre);
+	} else if (att.kind === 'video') {
+		const icon = document.createElement('span');
+		icon.className = 'dchat-attach-icon';
+		icon.textContent = '🎬';
+		preview.appendChild(icon);
 	} else if (att.kind === 'audio') {
 		const box = document.createElement('div');
 		box.className = 'dchat-attach-audio';
@@ -7657,13 +7683,20 @@ async function addAttachmentsTo(fileList, target) {
 	// Copy immediately: a <input type="file"> change handler may clear
 	// input.value, which empties the live FileList mid-loop.
 	const files = [...(fileList || [])];
+	const blocked = dest === 'scene' ? rejectAvFiles(files, selectedBackend) : '';
+	if (blocked) {
+		updateStatus(blocked, 'error');
+		return;
+	}
 	for (const file of files) {
 		if (attachmentsFor(dest).length >= MAX_ATTACHMENTS) {
 			updateStatus(`Only ${MAX_ATTACHMENTS} attachments at a time`, 'error');
 			break;
 		}
-		if (file.size > MAX_ATTACHMENT_BYTES) {
-			updateStatus(`"${file.name}" is too large (max ${MAX_ATTACHMENT_BYTES / (1024 * 1024)}MB)`, 'error');
+		const avKind = classifyAv(file.name, file.type);
+		const avLimit = avKind === 'video' ? 80 * 1024 * 1024 : avKind === 'audio' ? 100 * 1024 * 1024 : MAX_ATTACHMENT_BYTES;
+		if (file.size > avLimit) {
+			updateStatus(`"${file.name}" is too large (max ${Math.round(avLimit / (1024 * 1024))}MB)`, 'error');
 			continue;
 		}
 		try {
@@ -7768,10 +7801,20 @@ function buildUserContent(userMessage, attachments, backend) {
 	for (const att of attachments) text += contextTextForAttachment(att);
 
 	const images = attachments.filter(a => a.kind === 'image');
+	const recordings = attachments.filter(a => (a.kind === 'audio' || a.kind === 'video') && a.fileId);
 	if (backendProvider(backend) === 'agent') {
 		return { content: textForAgent(userMessage, text, attachments) };
 	}
-	if (images.length === 0) return { content: text };
+	if (images.length === 0 && recordings.length === 0) return { content: text };
+	if (backendSupportsAv(backend) && recordings.length) {
+		const parts = [{ type: 'text', text: text || '(see attached recording)' }];
+		for (const att of images) parts.push({ type: 'image_url', image_url: { url: `data:${att.mediaType};base64,${att.base64}` } });
+		for (const att of recordings) {
+			if (att.kind === 'audio') parts.push({ type: 'input_audio', file_id: att.fileId });
+			if (att.kind === 'video') parts.push({ type: 'input_video_reference', execution: 'server', file_id: att.fileId });
+		}
+		return { content: parts };
+	}
 
 	const provider = backendProvider(backend);
 	if (provider === 'ollama') {
@@ -7970,6 +8013,19 @@ async function sendMessage(userMessage, queued) {
 	} else {
 		if (!text.trim() && pendingAttachments.length === 0) return;
 		try { applyPromptSceneMode(text); } catch (err) { console.error('scene mode decision failed:', err); }
+		if (pendingAttachments.some((att) => att.kind === 'audio' || att.kind === 'video')) {
+			if (!backendSupportsAv(selectedBackend)) {
+				updateStatus(AV_UNSUPPORTED_MESSAGE, 'error');
+				return;
+			}
+			try {
+				updateStatus('Uploading recording...', '');
+				await ensureAvUploaded(pendingAttachments);
+			} catch (err) {
+				updateStatus(err.message || 'Could not upload that recording.', 'error');
+				return;
+			}
+		}
 		// Fold attachments into this message, then clear the staging area - see
 		// buildUserContent() for how each attachment kind/backend is shaped.
 		attachments = pendingAttachments;
@@ -7987,6 +8043,13 @@ async function sendMessage(userMessage, queued) {
 		}
 	}
 
+	if (queued && attachments.some((att) => att.kind === 'audio' || att.kind === 'video') && backendSupportsAv(selectedBackend)) {
+		try { await ensureAvUploaded(attachments); }
+		catch (err) {
+			updateStatus(err.message || 'Could not upload that recording.', 'error');
+			return;
+		}
+	}
 	const { content: userContent, images: ollamaImages } = buildUserContent(text, attachments, selectedBackend);
 	const turnBackend = selectedBackend;
 	const turnModel = getActiveModelDisplayName();
@@ -12003,6 +12066,7 @@ async function initModelSelect() {
 		}
 		agentLink?.syncBackend(selectedBackend);
 		syncThemeAgentNote();
+		syncSceneAvControls();
 	} catch (err) {
 		console.error('Failed to load /api/backends:', err);
 	}
@@ -12070,7 +12134,19 @@ desktopModelSelect?.addEventListener('change', () => {
 	selectedBackend = next;
 	agentLink?.syncBackend(selectedBackend);
 	syncThemeAgentNote();
+	syncSceneAvControls();
 });
+
+function syncSceneAvControls() {
+	syncAvControls({
+		backend: selectedBackend,
+		attachInput: desktopAttachInput,
+		recordButtons: [document.getElementById('desktop-record-audio'), document.getElementById('desktop-record-video')],
+		noteEl: document.getElementById('desktop-av-note'),
+		acceptWhenOn: 'image/*,audio/*,video/mp4,video/webm,.pdf,application/pdf,.txt,.md,.markdown,.json,.js,.jsx,.ts,.tsx,.py,.csv,.html,.htm,.css,.xml,.yaml,.yml,.log,.c,.cpp,.h,.hpp,.java,.go,.rs,.sh,.sql,.ini,.toml,.mp3,.wav,.ogg,.m4a,.webm,.mp4,.pcm',
+		acceptWhenOff: 'image/*,.pdf,application/pdf,.txt,.md,.markdown,.json,.js,.jsx,.ts,.tsx,.py,.csv,.html,.htm,.css,.xml,.yaml,.yml,.log,.c,.cpp,.h,.hpp,.java,.go,.rs,.sh,.sql,.ini,.toml',
+	});
+}
 
 let agentSceneRevision = 0;
 function collectAgentSceneState({ loaded = false } = {}) {
@@ -12339,6 +12415,22 @@ desktopSendButton.addEventListener('click', onDesktopSendClick);
 initChatTextarea(desktopChatInput, sendDesktopChatInput);
 
 desktopAttachButton?.addEventListener('click', () => desktopAttachInput.click());
+async function recordForScene(kind) {
+	if (!backendSupportsAv(selectedBackend)) {
+		updateStatus(AV_UNSUPPORTED_MESSAGE, 'error');
+		return;
+	}
+	try {
+		updateStatus(kind === 'video' ? 'Recording video...' : 'Recording audio...', '');
+		const file = await recordClip(kind);
+		await addAttachmentsTo([file], 'scene');
+		updateStatus('', '');
+	} catch (err) {
+		updateStatus(err.message || 'Recording failed.', 'error');
+	}
+}
+document.getElementById('desktop-record-audio')?.addEventListener('click', () => { void recordForScene('audio'); });
+document.getElementById('desktop-record-video')?.addEventListener('click', () => { void recordForScene('video'); });
 // 📷 Take a photo (photoCapture.js): a captured photo is attached exactly like
 // one picked with 📎 (addAttachments). In VR the preview video is drawn live
 // on the menu window.

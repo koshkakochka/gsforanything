@@ -67,7 +67,7 @@ async function xaiScenario(H, base, captured) {
   const post = async (p, body) => { const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => null) }; };
   const listed = await (await fetch(base + '/api/backends')).json();
   ok(`${H} /api/backends hides Grok even when XAI_API_KEY is set`,
-    listed.backends?.grok == null && listed.backends?.['grok-43'] == null && listed.backends?.['openai-sol']?.available === true,
+    listed.backends?.grok == null && listed.backends?.['grok-43'] == null && listed.backends?.['openai-sol']?.available === true && listed.backends?.['openai-astra']?.available === true,
     JSON.stringify(listed.backends));
   let n = captured().length;
   let r = await post('/api/chat', { messages: msgs, backend: 'grok' });
