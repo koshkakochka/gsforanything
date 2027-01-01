@@ -522,6 +522,7 @@ export function installGsSettings() {
 		if (dep.id === 'tripo') aliases.push('tripo', 'tripo ai');
 		if (dep.id === 'voice') aliases.push('grok voice', 'grok tts', 'grok stt', 'voice api', 'speech api');
 		if (dep.id === 'youtube') aliases.push('youtube', 'youtube api', 'youtube player', 'iframe player');
+		if (dep.id === 'imageGen') aliases.push('image generation', 'image gen', 'gpt-image', 'gpt-image-2.5-flare', 'flare', 'generate image');
 		registerSetting({
 			id: `deps.${dep.id}`,
 			group: 'Dependencies',

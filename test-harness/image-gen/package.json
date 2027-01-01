@@ -1,0 +1,9 @@
+{
+  "name": "gs-image-gen-test",
+  "private": true,
+  "type": "module",
+  "description": "Image generation dependency: gpt-image-2.5-flare proxy, default-off lazy load",
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  }
+}

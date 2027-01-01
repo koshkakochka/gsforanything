@@ -11,6 +11,7 @@ import { CHAT_PROMPT_REQUIRED, FIX_CODE_PROMPT, MAX_CUSTOM_PROMPT_CHARS, SYSTEM_
 import { handleModelGenRequest } from "./modelGenerators/http.js";
 import { handleVoiceRequest } from "./voiceApi.js";
 import { handleYoutubeRequest } from "./youtubeApi.js";
+import { handleImageGenRequest } from "./imageGenApi.js";
 import { createAgentHub } from "../site-source/agentHub.js";
 import { workerAgentResponse } from "../site-source/agentApi.js";
 import { AgentHub } from "./agentHubObject.js";
@@ -960,6 +961,27 @@ async function handleApi(request, env) {
       });
     } catch {
       return json({ error: "YouTube request failed." }, 500);
+    }
+    return json(result.json, result.status);
+  }
+
+  if (path === "/api/image-gen" || path.startsWith("/api/image-gen/")) {
+    let body = {};
+    if (method === "POST") {
+      body = await readJsonBody(request);
+      if (body == null) return json({ error: "Invalid JSON" }, 400);
+    }
+    let result;
+    try {
+      result = await handleImageGenRequest({
+        method,
+        path,
+        body,
+        env,
+        clientIp: uploadClientIp(request),
+      });
+    } catch {
+      return json({ error: "Image generation failed." }, 500);
     }
     return json(result.json, result.status);
   }
