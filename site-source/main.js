@@ -35,6 +35,7 @@ import { installTts } from './tts.js';
 import { installStt } from './stt.js';
 import { installTripo } from './tripoScene.js';
 import { installYoutube } from './youtubeScene.js';
+import { installImageGen } from './imageGenScene.js';
 import { mountMcpSettings, fillMcpCall, enabledToolDefs, callEnabledTool, messagesForProvider, toolsForProvider, toolCallsFromChatCompletion, MCP_MAX_STEPS } from './mcpChat.js';
 import { installGsSettings, sceneToolDefs, runSceneTool, GS_SETTING_TOOL_NAME, settingsPromptSection, applyGsSettingText } from './gsSettings.js';
 import { installAccountUi } from './userAccountUi.js';
@@ -683,6 +684,7 @@ installTripo({
 	},
 });
 installYoutube();
+installImageGen();
 mountMcpSettings(document.getElementById('gs-mcp-panel'));
 mountMcpSettings(document.getElementById('gs-chatbots-mcp'));
 let backendLabels = {}; // id -> display label from /api/backends
@@ -3865,6 +3867,7 @@ function clearUserObjects() {
 	}
 	try { window.GS?.chatbots?.clear?.(); } catch (e) { console.error('chatbots clear failed:', e); }
 	try { window.GS?.youtube?.destroyAll?.(); } catch (e) { console.error('youtube clear failed:', e); }
+	try { window.GS?.imageGen?.disposeAll?.(); } catch (e) { console.error('image generation clear failed:', e); }
 	try { gsDesktopUi.clear(); } catch (e) { console.error('desktop ui clear failed:', e); }
 	try { scene2dRuntime?.resetContent(); } catch (e) { console.error('2d reset failed:', e); }
 	scene2dLive = false;
@@ -6771,6 +6774,7 @@ function makeBlockApi(rt, hot) {
 		get voice() { return window.GS?.voice; },
 		get tripo() { return window.GS?.tripo; },
 		get youtube() { return window.GS?.youtube; },
+		get imageGen() { return window.GS?.imageGen; },
 		get '2d'() {
 			ensureScene2dFromCode();
 			return scene2dApi;
@@ -9983,7 +9987,7 @@ window.gsOrigin = {
 //   - buildGsSettingsNote(): the short "editor settings" note that is sent
 //     with each chat request so the AI knows the chosen environment and the
 //     libraries it may use (see sendMessage / attemptAutoFix).
-// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube')`,
+// Scene code gets libraries with `await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube' | 'imageGen')`,
 // so saved/shared scenes still work if a viewer has a library switched off.
 const GS_DEPS = window.GS_DEPS || null;
 if (GS_DEPS) GS_DEPS.modules.three = THREE;
@@ -11546,7 +11550,7 @@ function buildGsSettingsNote() {
 	}
 	if (GS_DEPS) {
 		const deps = GS_DEPS.list.map((d) => `${d.name} ${d.builtIn ? '(always loaded)' : GS_DEPS.isEnabled(d.id) ? '(on)' : '(off)'}`);
-		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube')\`.`);
+		lines.push(`Dependencies on this page: ${deps.join(', ')}. Get a library with \`await gsRequire('ammo' | 'p5' | 'three' | 'tts' | 'stt' | 'voice' | 'tripo' | 'youtube' | 'imageGen')\`.`);
 		if (GS_DEPS.isEnabled('tts')) {
 			lines.push('TTS dependency is on: `await GS.tts.speak(text, { voice, rate })` uses the in-browser meSpeak voice (it works with no speechSynthesis). `GS.tts.stop()` cuts it off. Voice input pauses while it speaks.');
 		} else if (GS_DEPS.isEnabled('voice')) {
@@ -11563,6 +11567,11 @@ function buildGsSettingsNote() {
 			lines.push('YouTube API is on: `const player = await GS.youtube.createPlayer(target, { videoId, autoplay, volume })` embeds a player (IFrame Player API, no key). Control it with `player.play()`, `pause()`, `seek(seconds)`, `setVolume(0-100)`, `mute()`, `unMute()`, `loadVideo(id)`, `loadPlaylist(id)`, and `player.on(\'stateChange\', fn)`. `GS.youtube.search(query)`, `getVideo(id)`, `getPlaylist(id)` and `getChannel(id)` use the Data API through this site. Do not put an API key in the scene. If YOUTUBE_API_KEY is missing, search fails and the player still works. Call `player.destroy()` or `GS.youtube.destroyAll()` in `gs.onDispose`; scene clear also destroys players.');
 		} else {
 			lines.push('YouTube API is off in Dependencies: do not call GS.youtube. Turn it on to embed or search YouTube.');
+		}
+		if (GS_DEPS.isEnabled('imageGen')) {
+			lines.push('Image generation is on: `const image = await GS.imageGen.generate(prompt, { size, quality, background, outputFormat })` returns `{ dataUrl, objectUrl, url }`. `await image.texture()` makes a THREE.Texture. `await GS.imageGen.edit(prompt, { images, mask })` edits with reference images. Model gpt-image-2.5-flare. Do not put an API key in the scene. Repeated prompts are cached. About 4 new images every 10 minutes. Call `image.revoke()` or `GS.imageGen.disposeAll()` in `gs.onDispose`; scene clear also revokes object URLs.');
+		} else {
+			lines.push('Image generation is off in Dependencies: do not call GS.imageGen. Turn it on to generate images with gpt-image-2.5-flare.');
 		}
 		if (GS_DEPS.isEnabled('ammo')) {
 			lines.push("Physics: when the scene needs gravity, collisions, rigid bodies, ragdolls, vehicles or other physics, use ammo.js: `const Ammo = await gsRequire('ammo');` (already initialised and cached; never call Ammo() yourself). Create one btDiscreteDynamicsWorld (btDefaultCollisionConfiguration, btCollisionDispatcher, btDbvtBroadphase, btSequentialImpulseConstraintSolver), store it on window (e.g. window.physicsWorld) so later blocks reuse it, step it with world.stepSimulation(dt, 10) in a window._vrAnimations callback, and copy each body's motion-state transform onto its THREE mesh every frame. Free temporary Ammo objects with Ammo.destroy(). Units are metres; the floor is y = 0.");
